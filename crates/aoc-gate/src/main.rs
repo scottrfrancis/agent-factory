@@ -1,0 +1,534 @@
+//! The `aoc-gate` helper on hasami. It takes no free arguments: `build`
+//! checks the next build result in the factory repo, and `puzzle` checks the
+//! next puzzle result in the data repo. One pass per run. It wires the real
+//! clean container (Docker with the toolchain image and no network), `gh`,
+//! git, `cargo mutants` and `aoc-intake part2` into the library, and prints
+//! one validated word: the verdict, `idle`, `stopped` or `failed`.
+//!
+//! Environment, from `~/.config/agent-factory/env`: `GH_TOKEN` (the bot
+//! account), `AOC_SESSION` and `AOC_USER_AGENT` for the puzzle path, and
+//! optionally `AF_HOME` (default `~/af`, which holds `STOP`, the ledger, the
+//! record and the intake cache), `AF_TOOLCHAIN_IMAGE` (default
+//! `af-toolchain:stage0`) and `AOC_INTAKE_BIN` (default `aoc-intake`).
+
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use aoc_client::{Client, Curl};
+use aoc_gate::{
+    BuildChecks, BuildJob, Change, ChangeKind, Checkout, Error, Gate, Github, Intake, Mutant, PuzzleJob, RunOutput,
+    Sandbox, ThreadComment, other_candidates, parse_missed, pending_result,
+};
+use factory_core::{BuildIssue, HASAMI_ACCOUNT, PuzzleIssue, SCOTT_ACCOUNT};
+use serde_json::Value;
+
+const FACTORY_REPO: &str = "scottrfrancis/agent-factory";
+const DATA_REPO: &str = "scottrfrancis/agent-factory-data";
+const DEFAULT_IMAGE: &str = "af-toolchain:stage0";
+/// The runtime limit for a puzzle binary on the gate's input.
+const RUN_LIMIT: Duration = Duration::from_secs(60);
+/// Memory for a solution binary's container, in MiB.
+const RUN_MEMORY_MB: u64 = 4096;
+/// The most output read from a solution binary.
+const OUTPUT_CAP: u64 = 1024 * 1024;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.as_slice() {
+        [a] if a == "build" => run_build(),
+        [a] if a == "puzzle" => run_puzzle(),
+        _ => {
+            println!("usage");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(word) => {
+            println!("{word}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            // Errors carry commands and statuses, never puzzle text or pages.
+            eprintln!("{e}");
+            println!("failed");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+struct Env {
+    af: PathBuf,
+    image: String,
+}
+
+fn env() -> Result<Env, Error> {
+    let home = std::env::var("HOME").map_err(|_| host("HOME is not set"))?;
+    let af = std::env::var("AF_HOME").map_or_else(|_| Path::new(&home).join("af"), PathBuf::from);
+    let image = std::env::var("AF_TOOLCHAIN_IMAGE").unwrap_or_else(|_| DEFAULT_IMAGE.to_string());
+    Ok(Env { af, image })
+}
+
+fn run_build() -> Result<String, Error> {
+    let env = env()?;
+    let gate = Gate::new(env.af.clone());
+    if poller::stop_requested(&env.af) {
+        return Ok("stopped".into());
+    }
+    let issues = list_issues(FACTORY_REPO, "build")?;
+    for issue in issues {
+        let Ok(body) = BuildIssue::parse(&issue.author, &issue.body) else { continue };
+        let Some(result) = pending_result(&issue.comments) else { continue };
+        if result.kind != "build" {
+            continue;
+        }
+        let job = BuildJob { issue: issue.number, id: body.id.clone(), title: issue.title.clone(), result };
+        let work = workdir(&env.af, &format!("{}", job.id))?;
+        let checks = GitChecks::prepare(&work, &env.image, &job)?;
+        let gh = GhGithub { repo: FACTORY_REPO };
+        let out = gate.check_build(&checks, &gh, &job)?;
+        let _ = fs::remove_dir_all(&work);
+        return Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped));
+    }
+    Ok("idle".into())
+}
+
+fn run_puzzle() -> Result<String, Error> {
+    let env = env()?;
+    let gate = Gate::new(env.af.clone());
+    if poller::stop_requested(&env.af) {
+        return Ok("stopped".into());
+    }
+    let issues = list_issues(DATA_REPO, "puzzle")?;
+    for issue in issues {
+        let Ok(body) = PuzzleIssue::parse(&issue.author, &issue.body) else { continue };
+        let Some(result) = pending_result(&issue.comments) else { continue };
+        if result.kind != "puzzle" || result.part != Some(body.part) {
+            continue;
+        }
+        let input_path = env.af.join("cache/aoc/2026").join(format!("day-{:02}", body.day)).join("input.txt");
+        let input = fs::read_to_string(&input_path).map_err(|e| host(&format!("{}: {e}", input_path.display())))?;
+        let others = other_candidates(&issue.comments, body.part, &result.rig);
+        let job = PuzzleJob { issue: issue.number, day: body.day, part: body.part, result, input, limit: RUN_LIMIT, others };
+        let work = workdir(&env.af, &format!("day-{:02}", body.day))?;
+        git(&work, &["clone", "-q", &format!("https://github.com/{DATA_REPO}.git"), "."])?;
+        let sandbox = DockerSandbox { repo: work.clone(), image: env.image.clone(), day: body.day };
+        let client = Client::new(Curl, &required("AOC_SESSION")?, &required("AOC_USER_AGENT")?);
+        let gh = GhGithub { repo: DATA_REPO };
+        let intake = IntakeBin;
+        let out = gate.check_puzzle(&client, &sandbox, &gh, &intake, &job)?;
+        let _ = fs::remove_dir_all(&work);
+        return Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped));
+    }
+    Ok("idle".into())
+}
+
+/// A verdict word from the fixed list, or `stopped` or `idle`.
+fn word(verdict: Option<&str>, stopped: bool) -> String {
+    match verdict {
+        Some(w) if factory_core::thread::VERDICT_RESULTS.contains(&w) && !stopped => w.to_string(),
+        Some(w) if factory_core::thread::VERDICT_RESULTS.contains(&w) => format!("{w} stopped"),
+        _ if stopped => "stopped".into(),
+        _ => "idle".into(),
+    }
+}
+
+// ---------- issues ----------
+
+struct Issue {
+    number: u64,
+    title: String,
+    author: String,
+    body: String,
+    comments: Vec<ThreadComment>,
+}
+
+fn list_issues(repo: &str, label: &str) -> Result<Vec<Issue>, Error> {
+    let text = cmd(
+        "gh",
+        &[
+            "issue", "list", "--repo", repo, "--label", label, "--state", "open", "--limit", "200", "--json",
+            "number,title,body,author,comments",
+        ],
+        None,
+        None,
+    )?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| host(&format!("gh issue list: {e}")))?;
+    let login = |v: &Value| v["author"]["login"].as_str().unwrap_or_default().to_string();
+    let mut issues: Vec<Issue> = v
+        .as_array()
+        .ok_or_else(|| host("gh issue list: not an array"))?
+        .iter()
+        .filter_map(|i| {
+            Some(Issue {
+                number: i["number"].as_u64()?,
+                title: i["title"].as_str()?.to_string(),
+                author: login(i),
+                body: i["body"].as_str()?.to_string(),
+                comments: i["comments"]
+                    .as_array()?
+                    .iter()
+                    .map(|c| ThreadComment { author: login(c), body: c["body"].as_str().unwrap_or_default().to_string() })
+                    .collect(),
+            })
+        })
+        .collect();
+    issues.sort_by_key(|i| i.number);
+    // Only the expected accounts open these issues.
+    issues.retain(|i| i.author == SCOTT_ACCOUNT || i.author == HASAMI_ACCOUNT);
+    Ok(issues)
+}
+
+// ---------- GitHub ----------
+
+struct GhGithub {
+    repo: &'static str,
+}
+
+impl Github for GhGithub {
+    fn post_comment(&self, issue: u64, body: &str) -> Result<(), Error> {
+        cmd("gh", &["issue", "comment", &issue.to_string(), "--repo", self.repo, "--body-file", "-"], None, Some(body))
+            .map(drop)
+    }
+
+    fn merge_pr(&self, branch: &str, title: &str) -> Result<(), Error> {
+        let body = "Checked by the gate in its own clean container.";
+        let url = cmd(
+            "gh",
+            &["pr", "create", "--repo", self.repo, "--base", "main", "--head", branch, "--title", title, "--body-file", "-"],
+            None,
+            Some(body),
+        )?;
+        let url = url.lines().last().unwrap_or_default().trim().to_string();
+        if !url.starts_with("https://github.com/") {
+            return Err(host("gh pr create printed no PR URL"));
+        }
+        cmd("gh", &["pr", "merge", &url, "--repo", self.repo, "--squash", "--delete-branch"], None, None).map(drop)
+    }
+
+    fn close_issue(&self, issue: u64) -> Result<(), Error> {
+        cmd("gh", &["issue", "close", &issue.to_string(), "--repo", self.repo], None, None).map(drop)
+    }
+
+    fn open_issue(&self, title: &str, body: &str) -> Result<(), Error> {
+        cmd("gh", &["issue", "create", "--repo", self.repo, "--title", title, "--body-file", "-"], None, Some(body))
+            .map(drop)
+    }
+}
+
+// ---------- intake ----------
+
+struct IntakeBin;
+
+impl Intake for IntakeBin {
+    fn run_part2(&self, _day: u8) -> Result<(), Error> {
+        // Intake takes no free arguments and finds the day from the clock.
+        let bin = std::env::var("AOC_INTAKE_BIN").unwrap_or_else(|_| "aoc-intake".to_string());
+        cmd(&bin, &["part2"], None, None).map(drop)
+    }
+}
+
+// ---------- the build path's checks ----------
+
+struct GitChecks {
+    work: PathBuf,
+    image: String,
+    base: String,
+    commit: String,
+}
+
+impl GitChecks {
+    /// Clones the factory repo and fetches the result's branch, which must
+    /// hold the named commit.
+    fn prepare(work: &Path, image: &str, job: &BuildJob) -> Result<Self, Error> {
+        git(work, &["clone", "-q", &format!("https://github.com/{FACTORY_REPO}.git"), "."])?;
+        git(work, &["fetch", "-q", "origin", &job.result.branch])?;
+        git(work, &["merge-base", "--is-ancestor", &job.result.commit, "FETCH_HEAD"])?;
+        Ok(GitChecks {
+            work: work.to_path_buf(),
+            image: image.to_string(),
+            base: job.result.base.clone(),
+            commit: job.result.commit.clone(),
+        })
+    }
+
+    fn checkout(&self, checkout: Checkout, tests: &[String]) -> Result<(), Error> {
+        git(&self.work, &["checkout", "-q", "-f", &self.commit])?;
+        git(&self.work, &["clean", "-fdxq"])?;
+        if checkout == Checkout::BaseWithTests {
+            git(&self.work, &["checkout", "-q", &self.base])?;
+            let mut args = vec!["checkout", "-q", self.commit.as_str(), "--"];
+            args.extend(tests.iter().map(String::as_str));
+            git(&self.work, &args)?;
+        }
+        Ok(())
+    }
+
+    /// Runs cargo in a clean container with no network over the checkout.
+    fn cargo(&self, args: &[&str]) -> Result<(bool, String), Error> {
+        let mount = format!("type=bind,src={},dst=/work", self.work.display());
+        let mut argv = vec![
+            "run", "--rm", "--network", "none", "--memory", "8g", "-e", "CARGO_NET_OFFLINE=true", "--mount", &mount,
+            "--workdir", "/work", &self.image, "cargo",
+        ];
+        argv.extend_from_slice(args);
+        status("docker", &argv, None)
+    }
+
+    /// The workspace members' directories, relative to the root.
+    fn members(&self) -> Result<Option<Vec<String>>, Error> {
+        let (ok, out) = self.cargo(&["metadata", "--offline", "--no-deps", "--format-version", "1"])?;
+        if !ok {
+            return Ok(None);
+        }
+        let v: Value = serde_json::from_str(&out).map_err(|e| host(&format!("cargo metadata: {e}")))?;
+        let root = v["workspace_root"].as_str().unwrap_or("/work").to_string();
+        Ok(Some(
+            v["packages"]
+                .as_array()
+                .map(|ps| {
+                    ps.iter()
+                        .filter_map(|p| p["manifest_path"].as_str())
+                        .filter_map(|m| m.strip_prefix(&format!("{root}/"))?.strip_suffix("/Cargo.toml").map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        ))
+    }
+}
+
+impl BuildChecks for GitChecks {
+    fn main_head(&self) -> Result<String, Error> {
+        Ok(git(&self.work, &["rev-parse", "origin/main"])?.trim().to_string())
+    }
+
+    fn changes(&self, base: &str, commit: &str) -> Result<Vec<Change>, Error> {
+        let out = git(&self.work, &["diff", "--no-renames", "--name-status", base, commit])?;
+        out.lines()
+            .map(|l| {
+                let (status, path) = l.split_once('\t').ok_or_else(|| host("git diff: bad line"))?;
+                let kind = match status.chars().next() {
+                    Some('A') => ChangeKind::Added,
+                    Some('D') => ChangeKind::Deleted,
+                    _ => ChangeKind::Modified,
+                };
+                Ok(Change { path: path.to_string(), kind })
+            })
+            .collect()
+    }
+
+    fn acceptance_passes(&self, checkout: Checkout, tests: &[String]) -> Result<bool, Error> {
+        self.checkout(checkout, tests)?;
+        // Every acceptance test must really run: its crate must be a member.
+        let Some(members) = self.members()? else { return Ok(false) };
+        for t in tests {
+            let Some((dir, file)) = t.split_once("/tests/") else { return Ok(false) };
+            if !members.iter().any(|m| m == dir) {
+                return Ok(false);
+            }
+            let krate = dir.trim_start_matches("crates/");
+            let stem = file.trim_end_matches(".rs");
+            if !self.cargo(&["test", "--offline", "-q", "-p", krate, "--test", stem])?.0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn workspace_builds(&self, commit: &str) -> Result<bool, Error> {
+        debug_assert_eq!(commit, self.commit);
+        self.checkout(Checkout::Commit, &[])?;
+        Ok(self.cargo(&["test", "--offline", "--workspace", "-q", "--no-run"])?.0)
+    }
+
+    fn workspace_passes(&self, commit: &str) -> Result<bool, Error> {
+        debug_assert_eq!(commit, self.commit);
+        self.checkout(Checkout::Commit, &[])?;
+        Ok(self.cargo(&["test", "--offline", "--workspace", "-q"])?.0)
+    }
+
+    fn mutants(&self, commit: &str, crates: &[String]) -> Result<Vec<Mutant>, Error> {
+        debug_assert_eq!(commit, self.commit);
+        self.checkout(Checkout::Commit, &[])?;
+        let mut args = vec!["mutants", "--no-shuffle", "--output", "/work/target"];
+        for c in crates {
+            args.push("--package");
+            args.push(c);
+        }
+        // cargo mutants exits non-zero when mutants survive; read its report.
+        self.cargo(&args)?;
+        let missed = self.work.join("target/mutants.out/missed.txt");
+        let text = fs::read_to_string(&missed).map_err(|e| host(&format!("{}: {e}", missed.display())))?;
+        Ok(parse_missed(&text))
+    }
+}
+
+// ---------- the puzzle sandbox ----------
+
+struct DockerSandbox {
+    /// A clone of the data repo.
+    repo: PathBuf,
+    image: String,
+    day: u8,
+}
+
+impl DockerSandbox {
+    fn crate_dir(&self, rig: &str) -> String {
+        format!("2026/rigs/{rig}/day-{:02}", self.day)
+    }
+
+    fn checkout(&self, commit: &str) -> Result<(), Error> {
+        git(&self.repo, &["fetch", "-q", "origin", commit]).or_else(|_| Ok::<_, Error>(String::new()))?;
+        git(&self.repo, &["checkout", "-q", "-f", commit])?;
+        git(&self.repo, &["clean", "-fdq", "-e", "target/"]).map(drop)
+    }
+
+    fn cargo(&self, rig: &str, args: &[&str]) -> Result<(bool, String), Error> {
+        let mount = format!("type=bind,src={},dst=/work", self.repo.display());
+        let workdir = format!("/work/{}", self.crate_dir(rig));
+        let mut argv = vec![
+            "run", "--rm", "--network", "none", "--memory", "8g", "-e", "CARGO_NET_OFFLINE=true", "--mount", &mount,
+            "--workdir", &workdir, &self.image, "cargo",
+        ];
+        argv.extend_from_slice(args);
+        status("docker", &argv, None)
+    }
+
+    /// The host path of the crate's release binary, from `cargo metadata`.
+    fn binary(&self, rig: &str) -> Result<PathBuf, Error> {
+        let (ok, out) = self.cargo(rig, &["metadata", "--offline", "--no-deps", "--format-version", "1"])?;
+        if !ok {
+            return Err(Error::Build("cargo metadata failed".into()));
+        }
+        let v: Value = serde_json::from_str(&out).map_err(|e| host(&format!("cargo metadata: {e}")))?;
+        let manifest = format!("/work/{}/Cargo.toml", self.crate_dir(rig));
+        let target = v["target_directory"].as_str().ok_or_else(|| host("cargo metadata: no target"))?;
+        let bin = v["packages"]
+            .as_array()
+            .and_then(|ps| ps.iter().find(|p| p["manifest_path"].as_str() == Some(manifest.as_str())))
+            .and_then(|p| p["targets"].as_array())
+            .and_then(|ts| ts.iter().find(|t| t["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == "bin"))))
+            .and_then(|t| t["name"].as_str())
+            .ok_or_else(|| Error::Build("the crate has no binary".into()))?;
+        let rel = Path::new(target).join("release").join(bin);
+        let rel = rel.strip_prefix("/work").map_err(|_| host("target outside the checkout"))?;
+        Ok(self.repo.join(rel))
+    }
+}
+
+impl Sandbox for DockerSandbox {
+    fn build(&self, commit: &str, rig: &str) -> Result<f64, Error> {
+        self.checkout(commit)?;
+        let start = Instant::now();
+        let (ok, _) = self.cargo(rig, &["build", "--release", "--offline"])?;
+        let seconds = start.elapsed().as_secs_f64();
+        if !ok {
+            return Err(Error::Build(format!("cargo build failed for {rig}")));
+        }
+        self.binary(rig)?;
+        Ok(seconds)
+    }
+
+    fn run(&self, commit: &str, rig: &str, input: &str, limit: Duration) -> Result<RunOutput, Error> {
+        let binary = self.binary(rig)?;
+        let case = self.repo.join(format!(".gate-case-{commit}-{rig}"));
+        fs::create_dir_all(&case).map_err(|e| host(&e.to_string()))?;
+        fs::write(case.join("input.txt"), input).map_err(|e| host(&e.to_string()))?;
+        let name = format!("af-gate-{rig}-{}", &commit[..12.min(commit.len())]);
+        let argv = acceptance::container_command(&self.image, &name, &binary, &case, RUN_MEMORY_MB, limit);
+        let start = Instant::now();
+        let mut child = Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| host(&format!("docker: {e}")))?;
+        let stdout = child.stdout.take().ok_or_else(|| host("no stdout"))?;
+        let reader = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = stdout.take(OUTPUT_CAP).read_to_end(&mut out);
+            out
+        });
+        let status = loop {
+            if let Some(s) = child.try_wait().map_err(|e| host(&e.to_string()))? {
+                break Some(s);
+            }
+            if start.elapsed() > limit {
+                let stop = acceptance::container_stop_command(&name);
+                let _ = Command::new(&stop[0]).args(&stop[1..]).output();
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let seconds = start.elapsed().as_secs_f64();
+        let out = reader.join().unwrap_or_default();
+        let _ = fs::remove_dir_all(&case);
+        match status {
+            None => Err(Error::Timeout(limit)),
+            Some(s) if s.success() => Ok(RunOutput { stdout: String::from_utf8_lossy(&out).into_owned(), seconds }),
+            // A crash prints no answer: report empty output, a mismatch.
+            Some(_) => Ok(RunOutput { stdout: String::new(), seconds }),
+        }
+    }
+}
+
+// ---------- processes ----------
+
+fn workdir(af: &Path, name: &str) -> Result<PathBuf, Error> {
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let dir = af.join("gate").join(format!("{name}-{ts}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).map_err(|e| host(&format!("{}: {e}", dir.display())))?;
+    Ok(dir)
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<String, Error> {
+    cmd("git", args, Some(dir), None)
+}
+
+fn required(name: &str) -> Result<String, Error> {
+    std::env::var(name).map_err(|_| host(&format!("{name} is not set")))
+}
+
+/// Runs a command and returns its stdout, or `Host` when it fails.
+fn cmd(program: &str, args: &[&str], dir: Option<&Path>, stdin: Option<&str>) -> Result<String, Error> {
+    let mut c = Command::new(program);
+    c.args(args);
+    if let Some(d) = dir {
+        c.current_dir(d);
+    }
+    let (ok, out) = spawn(c, program, stdin)?;
+    if ok {
+        Ok(out)
+    } else {
+        Err(host(&format!("{program} {} failed", args.first().copied().unwrap_or_default())))
+    }
+}
+
+/// Runs a command and returns whether it succeeded, with its stdout.
+fn status(program: &str, args: &[&str], stdin: Option<&str>) -> Result<(bool, String), Error> {
+    let mut c = Command::new(program);
+    c.args(args);
+    spawn(c, program, stdin)
+}
+
+fn spawn(mut c: Command, program: &str, stdin: Option<&str>) -> Result<(bool, String), Error> {
+    c.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let mut child = c.spawn().map_err(|e| host(&format!("could not start {program}: {e}")))?;
+    if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        pipe.write_all(text.as_bytes()).map_err(|e| host(&format!("{program}: {e}")))?;
+    }
+    let out = child.wait_with_output().map_err(|e| host(&format!("{program}: {e}")))?;
+    Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned()))
+}
+
+fn host(msg: &str) -> Error {
+    Error::Host(msg.to_string())
+}
