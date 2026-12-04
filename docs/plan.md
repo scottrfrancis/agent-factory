@@ -166,6 +166,8 @@ The workspace is a checkout of `agent-factory` at `main`, so the repo's own `CLA
 4. The controller pushes the branch and writes the result comment, with `kind: build`, the base commit and the test paths.
 5. hasami's gate rejects a branch that changes `seed/`, `images/`, `docs/`, `CLAUDE.md`, `AGENTS.md`, `.github/`, `.gitignore` or the proxy's config, with `out-of-scope`, since those decide what runs on the hosts and what the rigs are told. Only B-11 may delete `seed/`. It then repeats both checks in its own clean container: the acceptance tests fail on the base commit, and the whole workspace passes on the named commit. If both hold, it opens and merges a PR of the branch and closes the issue. Otherwise it writes the verdict, and the controller reruns the solver with the verdict in its prompt, up to three times before it stops the line.
 
+A build may add test files but may not change or delete a test file that exists on its base commit, so a later issue cannot weaken an earlier one's acceptance tests. The gate answers `out-of-scope` otherwise. B-15 is the one exception: it retires the acceptance crate's host runner and replaces the B-02 tests that use it.
+
 Nothing else merges to `main` while a build issue is in flight, since the gate answers `mismatch` when `main` has moved past the result's base commit.
 
 ### Build issues
@@ -177,8 +179,8 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-02 | The acceptance suite, its runner and the feedback bounds | [Acceptance suite](#acceptance-suite) | B-01 | |
 | B-03 | The pollers | [Pollers](#pollers) | B-01 | |
 | B-04 | The AoC client | [AoC client](#aoc-client) | B-01 | |
-| B-05 | The controller and its Docker runner, puzzle and build paths | [Controller](#controller) | B-02, B-03, B-12, B-13 | `seed/factory.sh` |
-| B-06 | The gate, puzzle and build paths | [Gate](#gate) | B-02, B-03, B-04, B-12, B-13 | `seed/gate.sh` |
+| B-05 | The controller and its Docker runner, puzzle and build paths | [Controller](#controller) | B-02, B-03, B-12, B-13, B-15 | `seed/factory.sh` |
+| B-06 | The gate, puzzle and build paths | [Gate](#gate) | B-02, B-03, B-04, B-12, B-13, B-15 | `seed/gate.sh` |
 | B-07 | Intake, parts 1 and 2 | [Intake](#intake) | B-03, B-04, B-12 | |
 | B-08 | The record and the scoreboard | [Record](#record) | B-01, B-12 | |
 | B-09 | Publish and its data-diode filter | [Publish](#publish) | B-08 | |
@@ -187,6 +189,7 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-12 | Harden core types: the puzzle issue format, a pattern for every value, and the near misses | [Core types](#core-types) | B-01 | |
 | B-13 | Harden the acceptance suite: integers of any size, bounds checked by the runner, the runner's container command | [Acceptance suite](#acceptance-suite) | B-02, B-12 | |
 | B-14 | The Control Tower: the metrics and status writers in the controller and the gate, the status servers, and the `AoC Factory` dashboard | [Control Tower](#control-tower) | B-05, B-06, B-08 | |
+| B-15 | Retire the acceptance crate's host runner: remove it, and replace the B-02 tests that use it with tests of the container command | [Acceptance suite](#acceptance-suite) | B-13 | |
 
 B-10 is configuration, so its tests are smoke checks on hasami.
 
@@ -216,7 +219,7 @@ A near miss fails each rule: an account that only starts with the expected one, 
 
 ### Acceptance suite
 
-`acceptance`, on dev for puzzles and builds, and on hasami for builds. A puzzle suite is a directory per part with one pair of files per test (`NN.input` and `NN.expected`) and a `bounds.toml`. The validator writes the pairs: the puzzle's examples first, then the cases it can infer from the text. The controller writes the bounds from each verdict: every answer AoC called too high, too low or wrong. The runner runs a binary on each pair with a time limit, compares its trimmed output, and checks the real answer against the bounds. A non-numeric answer gets only the check that it differs from every rejected answer. Numeric answers are decimal integers of any size, an optional `-` and up to 64 digits, compared by sign, length and digits and never through a fixed-width integer, so an answer above 2^63 is still checked against the bounds. A bound that is not such an integer makes `bounds.toml` invalid. The runner itself checks the real answer against the bounds, and a real answer that is out of range or already rejected fails the suite. The runner never executes a binary on the host. It builds a container command from the toolchain image with no network, an empty environment, a memory limit and an output cap of 1 MiB, and at the time limit it stops the whole container. It reads suite files without following symlinks. Tests cover:
+`acceptance`, on dev for puzzles and builds, and on hasami for builds. A puzzle suite is a directory per part with one pair of files per test (`NN.input` and `NN.expected`) and a `bounds.toml`. The validator writes the pairs: the puzzle's examples first, then the cases it can infer from the text. The controller writes the bounds from each verdict: every answer AoC called too high, too low or wrong. The runner runs a binary on each pair with a time limit, compares its trimmed output, and checks the real answer against the bounds. A non-numeric answer gets only the check that it differs from every rejected answer. Numeric answers are decimal integers of any size, an optional `-` and up to 64 digits, compared by sign, length and digits and never through a fixed-width integer, so an answer above 2^63 is still checked against the bounds. A bound that is not such an integer makes `bounds.toml` invalid. The runner itself checks the real answer against the bounds, and a real answer that is out of range or already rejected fails the suite. The runner never executes a binary on the host. It builds a container command from the toolchain image with no network, an empty environment, a 4 GiB memory limit and an output cap of 1 MiB, and at the time limit it stops the whole container. It reads suite files without following symlinks. Tests cover:
 
 - a too-high, too-low, too-low, too-high sequence narrowing the range, with the bounds arriving out of order so the narrowing must use the extreme ones;
 - a rejected answer excluded, and a non-numeric answer;
@@ -268,7 +271,7 @@ For a build issue, the contract is this repo's own `CLAUDE.md` and `AGENTS.md`, 
 
 `aoc-gate`, on hasami: the final validator. Its poller triggers the gate's OpenClaw job when a new result comment from Scott's account arrives in the fixed format. For a puzzle, the gate fetches the named commit, builds that rig's crate with `cargo build --release --offline` in its own clean container, and runs the binary with no network and a runtime limit on its own copy of the input, since an answer in a comment proves nothing. Build time is recorded apart from run time. It submits unattended only when the binary prints the answer dev commented, and writes the verdict comment. After AoC accepts, it scores every other rig against the answer locally, opens and merges a PR of the branch, closes the issue, and runs intake's part 2 path. Each wrong submission goes in the record as a factory cost. The gate stops the line after five wrong submissions on one part in a night, or on any AoC response it does not recognize. For a build issue it runs the two checks in [How a build issue runs](#how-a-build-issue-runs) and merges in place of submitting. It also runs `cargo mutants` on the crates the build changed and records each mutant that survives, since a passing suite proves only that the tests pass. A survivor in a parser, a bound or the runner gets a hardening issue for Scott to review, and the merge goes ahead. `cargo-mutants` 27.1.0 is in the toolchain image.
 
-Tests cover a rebuilt binary that prints a different answer, a part already accepted, the fifth wrong submission, an unknown response, a build result whose acceptance tests pass on the base commit, and the mutation report recorded for a build.
+Tests cover a rebuilt binary that prints a different answer, a part already accepted, the fifth wrong submission, an unknown response, a build result whose acceptance tests pass on the base commit, the mutation report recorded for a build, and a build that changes an earlier issue's acceptance test answered `out-of-scope`.
 
 ### Publish
 
