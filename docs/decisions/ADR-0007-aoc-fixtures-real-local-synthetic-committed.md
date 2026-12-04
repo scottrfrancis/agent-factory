@@ -1,8 +1,8 @@
 # ADR-0007: Commit synthetic AoC fixtures here, and keep recorded pages in the private data repo
 
-- **Status:** Proposed
-- **Date:** 2026-11-26
-- **Deciders:** Scott Francis (pending, AI-011)
+- **Status:** Accepted
+- **Date:** 2026-12-04
+- **Deciders:** Scott Francis (AI-011)
 - **Related ADRs:** ADR-0001 (related), ADR-0008 (related)
 
 ## Context
