@@ -72,7 +72,7 @@ cargo_in_clean_container test --no-run || verdict build-failed
 cargo_in_clean_container test || verdict tests-failed
 popd > /dev/null
 
-pr_url="$(gh pr create --repo "$REPO" --base main --head "$branch" --title "feat($id): $title" \
+pr_url="$(gh pr create --repo "$REPO" --base main --head "$branch" --title "feat($id): ${title#"$id: "}" \
   --body "$(printf 'Build issue #%s, checked by the stage 0 gate: the acceptance tests fail on %s and the whole workspace passes on %s.\n\nCloses #%s' \
     "$issue" "$base" "$commit" "$issue")")"
 gh pr merge "$pr_url" --repo "$REPO" --squash --delete-branch > /dev/null
