@@ -1,0 +1,392 @@
+{
+  "uid": "aoc-factory",
+  "title": "AoC Factory",
+  "description": "The agent factory's Control Tower (docs/plan.md#control-tower). It shows only; it runs nothing. Every value comes from the allowlisted metrics and status.json that dev.local and hasami publish on port 9466.",
+  "tags": ["agent-factory", "control-tower"],
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "15s",
+  "schemaVersion": 39,
+  "version": 1,
+  "time": { "from": "now-6h", "to": "now" },
+  "timezone": "browser",
+  "templating": {
+    "list": [
+      {
+        "name": "prometheus",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "hide": 2
+      }
+    ]
+  },
+  "annotations": { "list": [] },
+  "links": [],
+  "panels": [
+    {
+      "type": "row",
+      "title": "The line and the run in progress",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Line",
+      "description": "Whether a STOP file holds the line on each host.",
+      "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 1 },
+      "targets": [
+        { "refId": "A", "expr": "max by (host) (af_line_stopped)", "legendFormat": "{{host}}", "instant": true }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "running", "color": "green" }, "1": { "text": "stopped", "color": "red" } } }
+          ],
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "textMode": "value_and_name", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } }
+    },
+    {
+      "type": "stat",
+      "title": "Stale",
+      "description": "stale when a host's last change is older than 120 seconds while a run is active.",
+      "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 1 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "((time() - max by (host) (af_last_change_seconds)) > bool 120) * on() group_left() ((sum(af_run_active) or vector(0)) > bool 0)",
+          "legendFormat": "{{host}}",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "fresh", "color": "green" }, "1": { "text": "stale", "color": "orange" } } }
+          ],
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "orange", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "textMode": "value_and_name", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } }
+    },
+    {
+      "type": "stat",
+      "title": "Last change",
+      "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 1 },
+      "targets": [
+        { "refId": "A", "expr": "time() - max by (host) (af_last_change_seconds)", "legendFormat": "{{host}}", "instant": true }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "options": { "colorMode": "none", "graphMode": "none", "textMode": "value_and_name", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } }
+    },
+    {
+      "type": "table",
+      "title": "Run in progress",
+      "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 1 },
+      "targets": [
+        { "refId": "A", "expr": "af_run_active == 1", "format": "table", "instant": true }
+      ],
+      "transformations": [
+        { "id": "organize", "options": { "excludeByName": { "Time": true, "Value": true, "__name__": true, "instance": true, "job": true } } }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Run counters",
+      "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 1 },
+      "targets": [
+        { "refId": "A", "expr": "max(af_run_turns)", "legendFormat": "turns", "instant": true },
+        { "refId": "B", "expr": "max(af_run_tool_calls)", "legendFormat": "tool calls", "instant": true },
+        { "refId": "C", "expr": "max by (type) (af_run_tokens)", "legendFormat": "{{type}} tokens", "instant": true }
+      ],
+      "options": { "colorMode": "none", "graphMode": "none", "textMode": "value_and_name", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } }
+    },
+    {
+      "type": "table",
+      "title": "Recent events on dev",
+      "description": "The last 50 events from dev's status.json, each built from a fixed template.",
+      "datasource": { "type": "yesoreyeram-infinity-datasource", "uid": "af-status" },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 5 },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "yesoreyeram-infinity-datasource", "uid": "af-status" },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "http://dev.local:9466/status.json",
+          "root_selector": "events",
+          "columns": [
+            { "selector": "time", "text": "Time", "type": "timestamp_epoch_s" },
+            { "selector": "text", "text": "Event", "type": "string" }
+          ]
+        }
+      ],
+      "transformations": [ { "id": "sortBy", "options": { "sort": [ { "field": "Time", "desc": true } ] } } ]
+    },
+    {
+      "type": "table",
+      "title": "Recent events on hasami",
+      "description": "The last 50 events from hasami's status.json, each built from a fixed template.",
+      "datasource": { "type": "yesoreyeram-infinity-datasource", "uid": "af-status" },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 5 },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "yesoreyeram-infinity-datasource", "uid": "af-status" },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "http://hasami.local:9466/status.json",
+          "root_selector": "events",
+          "columns": [
+            { "selector": "time", "text": "Time", "type": "timestamp_epoch_s" },
+            { "selector": "text", "text": "Event", "type": "string" }
+          ]
+        }
+      ],
+      "transformations": [ { "id": "sortBy", "options": { "sort": [ { "field": "Time", "desc": true } ] } } ]
+    },
+    {
+      "type": "row",
+      "title": "Advent calendar",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 12 },
+      "panels": []
+    },
+    {
+      "type": "table",
+      "title": "Advent calendar: days by part",
+      "description": "Each part's current state, coloured by state.",
+      "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 13 },
+      "targets": [
+        { "refId": "A", "expr": "max by (item, state) (af_item_state{kind=\"part\"}) == 1", "format": "table", "instant": true }
+      ],
+      "transformations": [
+        { "id": "organize", "options": { "excludeByName": { "Time": true, "Value": true }, "renameByName": { "item": "Part", "state": "State" } } },
+        { "id": "sortBy", "options": { "sort": [ { "field": "Part" } ] } }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "State" },
+            "properties": [
+              { "id": "custom.cellOptions", "value": { "type": "color-background" } },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "waiting": { "color": "transparent" },
+                      "fetched": { "color": "blue" },
+                      "suite": { "color": "purple" },
+                      "solving": { "color": "yellow" },
+                      "checking": { "color": "orange" },
+                      "gate": { "color": "light-orange" },
+                      "submitted": { "color": "light-green" },
+                      "accepted": { "color": "green" },
+                      "rejected": { "color": "red" }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "row",
+      "title": "Pipeline",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 22 },
+      "panels": []
+    },
+    {
+      "type": "bargauge",
+      "title": "Pipeline: time in each stage per part",
+      "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 23 },
+      "targets": [
+        { "refId": "A", "expr": "max by (item, stage) (af_stage_seconds)", "legendFormat": "{{item}} {{stage}}", "instant": true }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "options": { "orientation": "horizontal", "displayMode": "basic", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } }
+    },
+    {
+      "type": "row",
+      "title": "Rig scoreboard",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 31 },
+      "panels": []
+    },
+    {
+      "type": "table",
+      "title": "Rig scoreboard",
+      "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+      "gridPos": { "h": 7, "w": 16, "x": 0, "y": 32 },
+      "targets": [
+        { "refId": "A", "expr": "max by (rig, result) (af_rig_parts)", "format": "table", "instant": true },
+        { "refId": "B", "expr": "max by (rig) (af_rig_wrong_submissions)", "format": "table", "instant": true },
+        { "refId": "C", "expr": "sum by (rig) (af_rig_cost_usd)", "format": "table", "instant": true }
+      ],
+      "transformations": [ { "id": "merge", "options": {} } ]
+    },
+    {
+      "type": "stat",
+      "title": "Stars",
+      "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 32 },
+      "targets": [ { "refId": "A", "expr": "max(af_stars)", "instant": true } ],
+      "options": { "colorMode": "value", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } }
+    },
+    {
+      "type": "row",
+      "title": "Spend",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 39 },
+      "panels": []
+    },
+    {
+      "type": "bargauge",
+      "title": "Spend per key against its budget",
+      "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 40 },
+      "targets": [
+        { "refId": "A", "expr": "max by (key) (af_key_spend_usd) / max by (key) (af_key_budget_usd)", "legendFormat": "{{key}}", "instant": true }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "orange", "value": 0.75 }, { "color": "red", "value": 0.9 } ] }
+        },
+        "overrides": []
+      },
+      "options": { "orientation": "horizontal", "displayMode": "gradient", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } }
+    },
+    {
+      "type": "stat",
+      "title": "Month spend, cap and projection",
+      "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 40 },
+      "targets": [
+        { "refId": "A", "expr": "max(af_month_spend_usd)", "legendFormat": "spent", "instant": true },
+        { "refId": "B", "expr": "max(af_month_cap_usd)", "legendFormat": "cap", "instant": true },
+        { "refId": "C", "expr": "max(af_month_spend_usd) / scalar(day_of_month()) * scalar(days_in_month())", "legendFormat": "projected", "instant": true }
+      ],
+      "fieldConfig": { "defaults": { "unit": "currencyUSD" }, "overrides": [] },
+      "options": { "colorMode": "none", "graphMode": "none", "textMode": "value_and_name", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } }
+    },
+    {
+      "type": "row",
+      "title": "Bootstrap build issues",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 47 },
+      "panels": []
+    },
+    {
+      "type": "table",
+      "title": "Build issues: state",
+      "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 48 },
+      "targets": [
+        { "refId": "A", "expr": "max by (item, state) (af_item_state{kind=\"build\"}) == 1", "format": "table", "instant": true }
+      ],
+      "transformations": [
+        { "id": "organize", "options": { "excludeByName": { "Time": true, "Value": true }, "renameByName": { "item": "Build", "state": "State" } } },
+        { "id": "sortBy", "options": { "sort": [ { "field": "Build" } ] } }
+      ]
+    },
+    {
+      "type": "table",
+      "title": "Build queue on dev",
+      "description": "The queue from dev's status.json: state, dependencies, attempt and last verdict word.",
+      "datasource": { "type": "yesoreyeram-infinity-datasource", "uid": "af-status" },
+      "gridPos": { "h": 8, "w": 10, "x": 8, "y": 48 },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "yesoreyeram-infinity-datasource", "uid": "af-status" },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "http://dev.local:9466/status.json",
+          "root_selector": "queue",
+          "columns": [
+            { "selector": "item", "text": "Item", "type": "string" },
+            { "selector": "state", "text": "State", "type": "string" },
+            { "selector": "depends_on", "text": "Depends on", "type": "string" },
+            { "selector": "attempt", "text": "Attempt", "type": "number" },
+            { "selector": "verdict", "text": "Verdict", "type": "string" }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "title": "hasami jobs: last run",
+      "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+      "gridPos": { "h": 8, "w": 6, "x": 18, "y": 48 },
+      "targets": [
+        { "refId": "A", "expr": "max by (job, outcome) (af_job_last_run)", "format": "table", "instant": true }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [ { "matcher": { "id": "byName", "options": "Value" }, "properties": [ { "id": "unit", "value": "dateTimeAsIso" } ] } ] },
+      "transformations": [ { "id": "organize", "options": { "excludeByName": { "Time": true } } } ]
+    },
+    {
+      "type": "row",
+      "title": "Capacity",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 56 },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Capacity: dev.local memory and CPU",
+      "description": "From the node-exporter that mini's Prometheus already scrapes.",
+      "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+      "gridPos": { "h": 8, "w": 16, "x": 0, "y": 57 },
+      "targets": [
+        { "refId": "A", "expr": "1 - node_memory_MemAvailable_bytes{instance=~\"dev.local.*\"} / node_memory_MemTotal_bytes{instance=~\"dev.local.*\"}", "legendFormat": "memory used" },
+        { "refId": "B", "expr": "1 - avg(rate(node_cpu_seconds_total{instance=~\"dev.local.*\", mode=\"idle\"}[5m]))", "legendFormat": "CPU busy" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1 }, "overrides": [] }
+    },
+    {
+      "type": "stat",
+      "title": "Capacity: oMLX and vLLM answer",
+      "description": "Whether the local model servers answer their scrape. Needs a scrape job named omlx and one named vllm on mini.",
+      "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 57 },
+      "targets": [
+        { "refId": "A", "expr": "max by (job) (up{job=~\"omlx|vllm\"})", "legendFormat": "{{job}}", "instant": true }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [ { "type": "value", "options": { "0": { "text": "down", "color": "red" }, "1": { "text": "up", "color": "green" } } } ],
+          "noValue": "no data"
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "textMode": "value_and_name", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } }
+    }
+  ]
+}

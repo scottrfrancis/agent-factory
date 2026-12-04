@@ -18,6 +18,7 @@
 mod build;
 mod puzzle;
 mod state;
+pub mod status;
 mod thread;
 
 use std::path::PathBuf;

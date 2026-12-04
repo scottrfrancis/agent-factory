@@ -1,0 +1,14 @@
+# Provisions the AoC Factory dashboard on mini into its own folder. Scott removes the
+# anonymous Viewer role's access to that folder, so only a signed-in user sees it.
+apiVersion: 1
+
+providers:
+  - name: aoc-factory
+    folder: AoC Factory
+    folderUid: aoc-factory
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/dashboards/aoc-factory
+      foldersFromFilesStructure: false
