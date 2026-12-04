@@ -4,10 +4,6 @@ Open items for building and running the factory. Each id is stable and is the `i
 
 ## Open / Active
 
-#### AI-010 · open · since 2026-11-26
-Owner: Scott. Due: 2026-11-30.
-Choose where the factory's alerts and morning note go: for example the channel hasami's other OpenClaw jobs deliver to, email, or a Beaufort item. Alerts cover an expired AoC cookie, a missing nightly issue, a line stop and a budget breach.
-
 #### AI-011 · open · since 2026-11-26
 Owner: Scott. Due: 2026-11-28.
 Accept or change ADR-0007: commit synthetic AoC fixtures to the public repo, and keep recorded pages in the private data repo's `fixtures/real/`. It settles a conflict between the verification-layers guideline and the AoC FAQ.
@@ -29,6 +25,9 @@ Owner: Scott. Due: 2026-12-11.
 Decide whether CodeAF joins in week 3 as a local rig: `codeaf senior-dev` on `workhorse`, against pi on the same model. If so, approve a half-day spike on dev.local in week 2, with the five pass checks in blogs research note 06. Its telemetry and update check go off by environment variable, and its web tools cannot be switched off, so the rig network alone blocks them. See the plan's Rigs section.
 
 ## Done
+
+#### AI-010 · done · since 2026-11-26
+Scott chose `#factory-talk` in the ScooterSoft Slack on 2026-12-04 for the factory's alerts and morning note. hasami's OpenClaw Slack bot posts there once it is a member of the channel, and the channel ID is `FACTORY_SLACK_CHANNEL` in hasami's env file.
 
 #### AI-008 · done · since 2026-11-26
 Scott decided on 2026-12-04 to keep the history of the public `AdventOfCode` repo, so the 2023 inputs stay and nothing is force-pushed. The factory organizes its work by year: everything from this event lives under `2026/`, in the data repo and for the published solutions in the public repo.

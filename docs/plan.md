@@ -270,7 +270,7 @@ The client follows what earlier years' tooling used. Nothing here has been check
 
 A `STOP` file stops the line, following jidoka and the andon cord. While `STOP` exists on dev, the controller starts no new runs. While it exists on hasami, every helper exits without doing anything. Several things create it: the gate on five wrong submissions on one part or an unknown response, the controller after three failed reruns of a build issue or when a budget projection passes a cap, and the author by hand. Deleting the file restarts the line, and the next poll picks up where the night stopped.
 
-Alerts and the morning note go to the channel chosen in AI-010. The morning note covers:
+Alerts and the morning note go to `#factory-talk` in the ScooterSoft Slack (AI-010), posted by hasami's OpenClaw Slack bot, which must be a member of the channel. The channel ID is `FACTORY_SLACK_CHANNEL` in hasami's env file. The morning note covers:
 
 - the scoreboard;
 - spend to date against each cap, and the month's projection;
