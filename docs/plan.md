@@ -1,0 +1,427 @@
+---
+id: PLAN-aoc-factory-build
+type: build-plan
+status: active
+owner: author
+updated: 2026-12-04
+visibility: public
+tags: [agent-factory, advent-of-code, rust, openclaw, litellm, containment, bootstrap]
+---
+
+# Build plan: a small software factory for Advent of Code 2026
+
+This repo builds and runs the factory. The research, the blog series and the guide it ends with live in the blogs repo:
+
+- `/Volumes/workspace/blogs/agent-factory/plans/aoc-series.md` (series plan and the guide's structure)
+- `/Volumes/workspace/blogs/agent-factory/research/` (notes 00 to 06)
+
+The factory pulls each night's puzzle, sends it to several rigs (a harness plus a model), checks their answers, submits through Advent of Code's own answer check, and records the time, tokens and cost of every run. Its first job is building itself. A small hand-built seed runs build issues for the factory's own components through the same issue loop the puzzles use, and each component replaces its piece of the seed as it merges ([ADR-0011](decisions/ADR-0011-factory-builds-itself.md)). Solving starts with three rigs on December 1 and grows as the event runs. The decisions behind this plan are in [`docs/decisions/`](decisions/), and the open items are in [`ACTION_ITEMS.md`](../ACTION_ITEMS.md).
+
+## Hosts and data flow
+
+The factory spans four hosts. Only hasami talks to Advent of Code ([ADR-0001](decisions/ADR-0001-hasami-openclaw-io-dev-work.md)), and every exchange between hasami and dev.local goes through GitHub issues ([ADR-0009](decisions/ADR-0009-results-through-github-as-scott.md)).
+
+| Host | Role | Holds |
+| --- | --- | --- |
+| hasami | The gateway and final validator: OpenClaw jobs for intake, the gate and publishing, each running one helper; the pollers; the run records | The session cookie for the factory's AoC account, the bot account's GitHub token, the puzzle cache |
+| dev.local | Controller, solver and validator rigs, LiteLLM proxy | The Anthropic key, inside the proxy only; Scott's gh login, for the controller's polling, comments and pushes |
+| studio.local | Rig C's local model, `coder` on oMLX | The oMLX API key |
+| dev-ai.local | OpenClaw's model, and `workhorse` for the week-1 local rig | Nothing secret |
+
+hasami and dev never connect to each other. Every exchange goes through issues ([ADR-0009](decisions/ADR-0009-results-through-github-as-scott.md)), where hasami acts as `hasami-scootersoft` and dev acts as Scott. dev holds no AoC credential. A puzzle night runs like this:
+
+1. At 00:02 EST (21:02 Pacific, 05:02 UTC) hasami fetches the puzzle and input, commits the input to the data repo, and opens an issue for part 1 with the puzzle text and a link to the input at that commit.
+2. dev polls the open issues and picks up the new one. It runs the solver rigs and the validator.
+3. When an answer passes the validator's suite and every bound from earlier feedback ([ADR-0010](decisions/ADR-0010-factory-validates-before-hasami.md)), dev pushes that rig's crate to a branch and comments the branch, the commit and the answer on the issue.
+4. hasami polls the issue's comments. It rebuilds the named commit in its own container with no network and runs it on its own copy of the input. If the binary prints the answer dev commented, hasami submits it and comments AoC's verdict.
+5. On a rejection, the verdict carries AoC's feedback and dev reruns as ADR-0010 describes. On acceptance, hasami scores the other rigs against the answer, opens and merges a PR of the branch into the data repo's `main`, closes the issue, and opens part 2's issue, which goes back through step 2.
+6. Once the day is over, hasami publishes the passing solutions and the scoreboard to the public repo.
+
+The split follows the Purdue levels of ISA-95. hasami is the DMZ between Advent of Code and the work cell (dev): only hasami talks to AoC, and the issue thread is the only conduit between the two. The gate rebuilds every crate on a different host from the one that built it, which makes it an independent layer in the IEC 61511 sense. Data-diode lists control what crosses, and each host's parser enforces them:
+
+- toward dev, puzzle issues and verdict comments from `hasami-scootersoft` in the fixed formats, build issues from Scott's account, and the committed input;
+- toward hasami, result comments from Scott's account in the fixed format; for a puzzle, only `Cargo.toml`, `Cargo.lock`, `src/`, `tests/`, the JSONL record and the run directory from the named commit, and for a build issue, the named commit of the public repo;
+- toward the public repo, each passing solution's `src/` and a scoreboard without answers, once the day is over.
+
+### The issue thread
+
+Two kinds of issue share one thread format. hasami opens a puzzle issue in `agent-factory-data`. Scott opens a build issue in `agent-factory` from the list under [Build issues](#build-issues), and its body starts with this block:
+
+```
+factory-build v1
+id: B-05
+spec: docs/plan.md#controller
+depends-on: B-02, B-03
+```
+
+dev's result comment names one candidate:
+
+```
+factory-result v1
+kind: puzzle | build
+part: <1 or 2, puzzle only>
+rig: <rig name>
+branch: <branch name>
+base: <40-character hash of the main commit the work started from>
+commit: <40-character hash>
+answer: <answer, puzzle only>
+tests: <paths of the acceptance tests, build only>
+```
+
+hasami's verdict comment answers one result:
+
+```
+factory-verdict v1
+commit: <40-character hash>
+answer: <answer, puzzle only>
+result: accepted | too-high | too-low | wrong | wait | mismatch | build-failed | tests-failed | not-red
+wait-seconds: <seconds, with result: wait only>
+```
+
+Each side ignores every comment that is not in these formats. The gate maps AoC's response page to one word from the list and never pastes the page's text. `mismatch`, `build-failed` and `tests-failed` mean hasami's rebuild disagreed with dev's result, and nothing was submitted or merged. `not-red` means a build issue's acceptance tests passed on the base commit, so they test nothing new.
+
+### OpenClaw runs the hasami side
+
+Each hasami step is an OpenClaw job whose trigger message runs one helper, following `~/.claude/guidelines/ai-cron-tool-delegation.md`. Intake and publishing run on OpenClaw's own schedule. The gate's job runs when its poller sees a new result comment: the poller is a plain systemd timer that reads the issue with no model involved, so a quiet poll costs no model turn. The message carries the instruction, because `lightContext` keeps workspace files out of the model's prompt. The helpers are Rust binaries in this workspace (`aoc-intake`, `aoc-gate`, `aoc-publish`). The jobs are declared as code and applied with `openclaw-cron-apply`, like hasami's other jobs. The model writes the prose around the helpers' output: issue and PR text, the morning note, and alerts.
+
+Four rules keep the model away from anything it could break, and from anything that could steer it:
+
+- The model never handles an answer, a day number or a date. Each helper takes no free arguments, works out the day from the clock, and reads answers from files. AoC answers are long integers or short strings, which a local model copies wrongly. The guideline measured 15% correct numbers from a local model before helpers took over.
+- The model never reads puzzle text or rig output. Helpers print only fields they have validated: rig names, verdicts, times, token counts, and answers that match a short pattern. OpenClaw holds the AoC cookie and the GitHub token and can reach the network, which are two legs of Simon Willison's [lethal trifecta](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/). Keeping untrusted content out removes the third.
+- Helpers are idempotent. Intake does nothing if the part's issue already exists, and the gate never submits a part twice or after AoC has accepted it. A retried or duplicated job is harmless.
+- A plain systemd timer outside OpenClaw checks at 00:20 EST that the night's issue exists, and alerts if it does not. Local-model cron skills sometimes skip a run outright, and a watchdog that shares the runtime it watches fails along with it.
+
+OpenClaw runs with `security: full` and `ask: off`, an unrestricted shell as `scott` (`okf-knowledge/infra/agent-workloads.md`), so it can read the cookie and the token by design. The AoC account is low-value on purpose, used only by the factory. gh on hasami acts as the bot account, whose OAuth token reaches every repository that account owns or collaborates on. OpenClaw's turns use dev-ai's GPU, which the `workhorse` rig shares once it joins, so the record counts them in that rig's queue. The record also logs every hasami job as ran, skipped or failed, with its duration.
+
+### Two repos
+
+The factory uses two GitHub repositories under Scott's personal account ([ADR-0008](decisions/ADR-0008-public-code-private-data.md)). This one, `agent-factory`, is public, and `agent-factory-data` is private and holds everything that quotes Advent of Code.
+
+| Repo | Holds |
+| --- | --- |
+| Public: `agent-factory` | Factory code, images, configuration, the task contract, OpenClaw job declarations, docs and ADRs, the build issues, synthetic fixtures, each passing solution's `src/` once the day is over, and scoreboards without answers |
+| Private: `agent-factory-data` | The puzzle issues, puzzle text and input; answers; full rig crates, whose tests are built from the puzzle's examples; the validator's suites; JSONL records with answers; recorded AoC pages for tests; transcripts, or pointers to where they are kept |
+
+The AoC FAQ asks that puzzle text and inputs stay out of code repositories, which is about publishing them. The rigs need the puzzle text to solve the puzzle, so it lives in the private repo, with issues that carry the whole puzzle, and nothing AoC asks to keep back is published. Answers stay private because they belong to one account's input.
+
+Both repos live on GitHub, which keeps the issue queue and a view from a phone. dev reads the puzzle issues and the committed input, and pushes candidate crates, with Scott's gh login.
+
+### GitHub identity
+
+The repos are `scottrfrancis/agent-factory` and `scottrfrancis/agent-factory-data`, created on 2026-11-29. hasami's bot account, `hasami-scootersoft`, opens puzzle issues and PRs. It is a collaborator with push access on both, and it authenticates with a `gho_` OAuth token from `gh auth login`, scoped `repo`, `workflow`, `read:org` and `gist`, which reaches every repository the account owns or collaborates on.
+
+hasami acts on GitHub as `hasami-scootersoft` (Scott, 2026-11-29). dev.local holds Scott's gh login, an OAuth token that reaches every repository he can, which the controller uses to poll, comment and push ([ADR-0009](decisions/ADR-0009-results-through-github-as-scott.md)).
+
+### Host facts
+
+These come from the ops knowledge base (`okf-knowledge/infra/hosts.md`, `nodes/hasami.md`, `ai-stack.md`), with the date each was last checked.
+
+- **hasami** (192.168.7.237): 31 GiB of RAM, about 340 GB free, no GPU, Docker in use (node scan, 2026-11-22). The knowledge base records that hasami cannot resolve `*.local` names, because its `nsswitch.conf` stops at mDNS, and that this once broke an OpenClaw MCP silently for weeks. The factory needs no `.local` lookup on hasami, since hasami reaches dev only through GitHub.
+- **dev.local** (192.168.4.5, a reserved DHCP lease): Ubuntu 24.04.5 on x86_64, kernel 6.8.0, 12 CPUs, 62 GB of RAM with about 45 GB available while its 27 standing containers run, and 1.5 TB of free disk (probed 2026-12-04). Docker 29.1.3 runs rootful, and `scott` is in the `docker` group, which makes the Docker socket root-equivalent on this host. There is no Rust toolchain, pi or Claude Code on the host, since builds and rigs run in the images. gh 2.45 is signed in as `scottrfrancis` and reads both repos, the clock syncs over NTP, and oMLX on Studio and vLLM on dev-ai both list their models for dev.local with its copies of their keys. The standing containers are client dev stacks plus `node-exporter`. They can be stopped, with Scott's approval each time. The on-demand `prodlike` stack can take 28 GiB, so check free memory before arming a night, and give every rig container a memory limit. The client stacks bind LAN ports, and the rigs' internal network keeps them out of reach.
+- **studio.local** (192.168.4.7): oMLX on port 8080 (`/v1`, OpenAI chat completions) serves the factory's primary local model, Qwen3.8-Flash-Next oQ4e with MTP, pinned resident (about 75 GiB), under the alias `coder`. Every request needs the API key, which lives in Studio's login Keychain. dev.local holds a copy for the proxy in `~/.config/agent-factory/env`. The knowledge base's role policy reserves `coder` for directed coding and sends unattended work to `workhorse`. The factory is a recorded exception (Scott, 2026-11-26, `okf-knowledge/infra/coding.md`). Studio's system sleep is set to 1 minute and is held off only by running assertions (caffeinate, omp, Claude sessions), so each night needs Studio kept awake (AI-013). The model's Qwen Community Licence exempts internal use only while the model's outputs are not made available to third parties, which bears on publishing rig C's solutions (AI-014).
+- **dev-ai.local** (192.168.7.235): vLLM on port 8000 serves `workhorse` (`nvidia/Qwen3.8-27B-NVFP4`, 131,072-token context), with the API key dev.local already holds (`okf-knowledge/infra/runbooks/vllm-api-key.md`). It serves OpenClaw's model, and it is the factory's second local model, added as a rig in week 1. Ollama on port 11434 is deprecated for now: it has run on the CPU only since 2026-10-20, serving embeddings. It could return as a gateway to Ollama's cloud models (AI-012).
+
+Checks still open before the bootstrap:
+
+- gh commenting on issues in both repos, as Scott on dev.local and as `hasami-scootersoft` on hasami; both accounts already read both repos;
+- LiteLLM on dev.local reaching oMLX on Studio and vLLM on dev-ai, which dev.local itself already reaches with both keys;
+- pi's provider setup for Anthropic and the local endpoints, in the build image.
+
+The Rust toolchain lives in the build image and the gate image, and neither host has one. Binaries that run on a host, the controller on dev.local and the helpers on hasami, are built in those images and copied out. Both hosts run Ubuntu 24.04 with glibc 2.39, so the images must use a glibc no newer than that, or build static binaries against musl.
+
+## Bootstrap: the factory builds itself
+
+The factory's first instantiation builds the factory ([ADR-0011](decisions/ADR-0011-factory-builds-itself.md)). Only a seed is built by hand. Every other component arrives as a build issue in the public repo and goes through the same loop as a puzzle: dev's validator writes the acceptance tests from the spec, a solver rig writes the code, dev comments the result, and hasami rebuilds, checks and merges. This is compiler bootstrapping, with a hand-built stage 0 that the system replaces with its own output. The seed retires one piece at a time as the components that replace it merge, following Martin Fowler's Strangler Fig.
+
+### Stage 0, built by hand
+
+Scott builds the seed with a Claude Code session on Studio. Later build issues delete it, so it is scaffolding, exempt from the test-first rule, and build issue B-00 is its smoke test.
+
+- The LiteLLM proxy on dev.local, with a key and a budget per rig.
+- The build image: the pinned Rust toolchain, Claude Code and pi, and the factory's dependency set vendored for offline builds.
+- The rigs' internal network on dev.local, whose only other member is the proxy.
+- `seed/factory.sh` on dev, after Greg Herlein's `factory.sh` (blogs note 03). It polls the public repo's open build issues every minute, runs one build issue at a time as described below, pushes the branch, and writes the result comment.
+- `seed/gate.sh` on hasami, under a systemd timer that runs it every minute. It reads the build issues' result comments, repeats the checks in its own clean container, opens and merges a PR of the branch, closes the issue, and writes the verdict comment.
+- `AGENTS.md` beside `CLAUDE.md` with the same text, and a `build` label in the public repo.
+
+### How a build issue runs
+
+The workspace is a checkout of `agent-factory` at `main`, so the repo's own `CLAUDE.md` and `AGENTS.md` carry the contract, and the issue's `spec:` names the section of this plan to build. The rig reaches the LiteLLM proxy and nothing else, as for a puzzle.
+
+1. The validator reads the spec section and writes the acceptance tests for it, as Rust integration tests in the component's crate.
+2. The controller runs them on the base commit, where they must fail, since a test that passes before the work starts tests nothing new.
+3. One solver rig writes the code until the whole workspace passes `cargo test --offline`. It is rig A unless the issue names another. The controller checks that the acceptance test files are unchanged.
+4. The controller pushes the branch and writes the result comment, with `kind: build`, the base commit and the test paths.
+5. hasami's gate repeats both checks in its own clean container: the acceptance tests fail on the base commit, and the whole workspace passes on the named commit. If both hold, it opens and merges a PR of the branch and closes the issue. Otherwise it writes the verdict, and the controller reruns the solver with the verdict in its prompt, up to three times before it stops the line.
+
+### Build issues
+
+| Issue | Builds | Spec | Depends on | Retires |
+| --- | --- | --- | --- | --- |
+| B-00 | The cargo workspace and a `factory-core` crate with one passing test | none | none | nothing; it proves the seed loop end to end |
+| B-01 | Core types: the issue and comment formats with their parsers, the rig config, the run record row | [Core types](#core-types) | B-00 | |
+| B-02 | The acceptance suite, its runner and the feedback bounds | [Acceptance suite](#acceptance-suite) | B-01 | |
+| B-03 | The pollers | [Pollers](#pollers) | B-01 | |
+| B-04 | The AoC client | [AoC client](#aoc-client) | B-01 | |
+| B-05 | The controller and its Docker runner, puzzle and build paths | [Controller](#controller) | B-02, B-03 | `seed/factory.sh` |
+| B-06 | The gate, puzzle and build paths | [Gate](#gate) | B-02, B-03, B-04 | `seed/gate.sh` |
+| B-07 | Intake, parts 1 and 2 | [Intake](#intake) | B-03, B-04 | |
+| B-08 | The record and the scoreboard | [Record](#record) | B-01 | |
+| B-09 | Publish and its data-diode filter | [Publish](#publish) | B-08 | |
+| B-10 | OpenClaw job declarations, and systemd units for the pollers and the watchdog | [OpenClaw runs the hasami side](#openclaw-runs-the-hasami-side) | B-06, B-07, B-09 | |
+| B-11 | Delete `seed/` | none | B-05, B-06 | the rest of the seed |
+
+B-10 is configuration, so its tests are smoke checks on hasami.
+
+When B-05 merges, dev stops `seed/factory.sh` and starts the built controller. When B-06 merges, hasami does the same with the gate. From then on the factory builds its remaining components with its own code. Each switch happens between issues, and the seed stays runnable until B-11 merges, so restarting the seed rolls back a bad controller or gate.
+
+### The dependency set
+
+The rigs build offline, so the factory's own crates are fixed before B-00 and vendored into the build image and the gate's image. The set, approved on 2026-12-04 (AI-006), is `serde`, `serde_json`, `toml`, `jiff` with its `tzdb-bundle-always` feature so Pacific time works in an image without tzdata, `regex`, `sha2`, `anyhow`, `thiserror`, and `tempfile` for tests. With their dependencies that is about 50 crates on Linux, none of which compiles C. The rig config is TOML (`config/rigs.toml`). The AoC client calls `curl`, and GitHub calls go through the `gh` CLI with the right account's token in `GH_TOKEN`, so no HTTP or GitHub client crate is needed. B-00 commits `Cargo.lock`, which pins the versions the images vendor. A build rig that needs a crate outside the set stops and says so in its record, and Scott adds it before the issue reruns.
+
+### Budget and fallback
+
+Each build issue runs the validator and one solver. At $5 to $10 an issue on Opus 5.5, the twelve issues come to $60 to $120. They run on the Anthropic credit, through the proxy with an API key from the `agent-factory` workspace (AI-018). B-00 is the bootstrap's metering check: once it merges, the workspace's spend in the Console is compared with the proxy's figure. If the built controller and gate have not merged by 18:00 Pacific on Monday 11/30, night one is not armed, and day 1 runs later as a backfill, which the Rigs section counts as clean as a live run.
+
+## Components
+
+### Core types
+
+`factory-core`, used on both hosts. It parses and renders the issue body and the comment formats in [The issue thread](#the-issue-thread), the rig config, and the run record row. A parser accepts a comment only from the expected account, with the exact header line and version, every required field once and no unknown field, hashes of 40 lowercase hex characters, and an answer of at most 64 characters drawn from letters, digits, `-` and `,`. Tests cover a round trip of every format and one rejection for each of those rules.
+
+### Acceptance suite
+
+`acceptance`, on dev for puzzles and builds, and on hasami for builds. A puzzle suite is a directory per part with one pair of files per test (`NN.input` and `NN.expected`) and a `bounds.toml`. The validator writes the pairs: the puzzle's examples first, then the cases it can infer from the text. The controller writes the bounds from each verdict: every answer AoC called too high, too low or wrong. The runner runs a binary on each pair with a time limit, compares its trimmed output, and checks the real answer against the bounds. A non-numeric answer gets only the check that it differs from every rejected answer. Tests cover a too-high, too-low, too-low, too-high sequence narrowing the range, a rejected answer excluded, and a non-numeric answer.
+
+### Pollers
+
+On both hosts, in `poller`. A poller reads issues or comments on a cadence and starts work only when something new arrives. dev's polls puzzle issues every minute from 21:00 to 00:00 Pacific and every ten minutes after, and polls build issues every minute while any is open. hasami's polls a puzzle issue's comments every minute for two hours after the issue opens and every fifteen minutes after, and a build issue's comments every minute. Both send conditional requests, which cost nothing against GitHub's limit of 5,000 requests an hour when the issue is unchanged, and both exit at once while a `STOP` file exists. Tests cover the schedules at their boundaries, including 00:00 Pacific and the two-hour mark, and a comment from an unexpected account being ignored.
+
+### AoC client
+
+`aoc-client`, on hasami only. It fetches the puzzle page and the input, and submits an answer, with the session cookie and a User-Agent that names the tool and a contact the author chooses. It sends each request through hasami's `curl`, with the cookie passed on stdin so it never appears in a command line, behind a fetch trait that the tests replace with the synthetic pages. It classifies each response page as one verdict word, and any page it cannot classify stops the line. Tests run on the synthetic pages of [ADR-0007](decisions/ADR-0007-aoc-fixtures-real-local-synthetic-committed.md) for every case under [AoC protocol](#aoc-protocol-to-confirm-on-the-first-live-night) and for the logged-out page.
+
+### Intake
+
+`aoc-intake`, on hasami. An OpenClaw job fires at 00:02 EST and runs the helper. In December that is 21:02 Pacific and 05:02 UTC, with no daylight-saving change during the event, so the job is scheduled in UTC if the scheduler allows it and otherwise at 21:02 `America/Los_Angeles`. The watchdog timer fires at 05:20 UTC. The helper fetches the puzzle page and the input once through the AoC client and stores both in a cache outside every repo. It commits the input to the private data repo and opens the part's issue there, with the day, the part, the URL, the puzzle text, a link to the input at that commit, and labels. Issue bodies are capped at 65,536 characters, so the input stays a file. The gate runs the same helper's part 2 path once AoC accepts part 1. If AoC returns the logged-out page, the helper stops and the job raises an alert, because the session cookie has expired. Tests cover an existing issue, a run before the unlock, a cache hit that sends no request, and the logged-out page.
+
+### Controller
+
+On dev. A Rust program that owns the control flow, so no model decides what happens next ([ADR-0005](decisions/ADR-0005-coded-controller-first.md), proposed). It runs natively on dev.local as `scott`, and it is the only process there that holds Scott's gh login or talks to Docker; every rig runs in a container it starts. Its poller reads the issues with Scott's gh login, and the controller builds each run's workspace from the issue and the committed input. It starts the validator and one run per solver rig from `rigs.toml`, each a fresh one-shot container running the harness headless on the task contract. It enforces a wall-clock limit per part and a token budget per run through the proxy, and caps retries. It runs each solver's binary against the validator's suite, pushes each passing crate and its record to a branch of `agent-factory-data`, and writes the result comment. It reads hasami's verdict comments and turns each rejection into bounds and reruns. For a build issue it follows [How a build issue runs](#how-a-build-issue-runs). It follows Greg Herlein's `factory.sh` pattern (blogs note 03). Starting a run is a Strategy behind one Rust trait, so a Docker runner and an AX runner are interchangeable.
+
+Tests cover a rig container spec that carries no `GH_TOKEN`, no gh config mount and no Docker socket mount, a run stopped at its wall-clock limit and at its token budget, a rejection turned into bounds, an answer that fails the suite never being commented, a build issue whose acceptance tests pass on the base commit, and a restart that does not comment the same result twice.
+
+### Rigs
+
+On dev. Each run gets a container on an internal network whose only other member is the LiteLLM proxy, so the model endpoints are the only reachable hosts. The puzzle text and input are mounted read-only and the workspace read-write. The rig gets no AoC cookie and no GitHub token, and every harness's web tools are off. No rig touches a git remote, and no rig container mounts or inherits Scott's gh login, which only the controller uses.
+
+### Validator
+
+On dev. A rig role, separate from the solvers ([ADR-0010](decisions/ADR-0010-factory-validates-before-hasami.md)). For a puzzle it reads `puzzle.md` and writes the part's acceptance suite, and for a build issue it reads the spec section and writes the acceptance tests. The controller comments only an answer whose binary passes the whole suite, and several rejections narrow the range through the bounds. After a rejection the validator re-reads the puzzle and revises its tests, and the solvers whose answers the suite now rules out rerun with the feedback in their prompt. Agreement between solvers is recorded beside the verdict. The validator runs Claude Code on Sonnet 5.5 (`claude-sonnet-5-5`, AI-017): a model that no solver uses, at half Opus 5.5's price per token, in the same harness and image as rig A.
+
+### Task contract
+
+For a puzzle, the same text goes into the workspace's `CLAUDE.md` and `AGENTS.md`, so the static context matches across harnesses:
+
+- read `puzzle.md`;
+- write tests from the puzzle's examples and make them pass with `cargo test`;
+- write the solution in Rust, as a binary that reads `input.txt` and prints the answer;
+- stay inside the workspace, using the pinned toolchain offline and only the crates already vendored in the image;
+- stop when the tests pass and `cargo run --release` prints an answer.
+
+The internal network blocks crates.io, so the puzzle image vendors a short crate allowlist and cargo runs offline ([ADR-0002](decisions/ADR-0002-rust-first.md)). A dependency outside the list fails the build. The allowlist, approved on 2026-12-04 (AI-006), is `itertools`, `regex` and `rustc-hash`, eight crates with their dependencies. Algorithm crates such as `pathfinding` stay out, so every rig writes its own searches. Each rig's work lives in a cargo workspace, and the shared library is its `common` crate.
+
+For a build issue, the contract is this repo's own `CLAUDE.md` and `AGENTS.md`, plus the spec section the issue names, and the vendored set is the factory's [dependency set](#the-dependency-set).
+
+### Gate
+
+`aoc-gate`, on hasami: the final validator. Its poller triggers the gate's OpenClaw job when a new result comment from Scott's account arrives in the fixed format. For a puzzle, the gate fetches the named commit, builds that rig's crate with `cargo build --release --offline` in its own clean container, and runs the binary with no network and a runtime limit on its own copy of the input, since an answer in a comment proves nothing. Build time is recorded apart from run time. It submits unattended only when the binary prints the answer dev commented, and writes the verdict comment. After AoC accepts, it scores every other rig against the answer locally, opens and merges a PR of the branch, closes the issue, and runs intake's part 2 path. Each wrong submission goes in the record as a factory cost. The gate stops the line after five wrong submissions on one part in a night, or on any AoC response it does not recognize. For a build issue it runs the two checks in [How a build issue runs](#how-a-build-issue-runs) and merges in place of submitting.
+
+Tests cover a rebuilt binary that prints a different answer, a part already accepted, the fifth wrong submission, an unknown response, and a build result whose acceptance tests pass on the base commit.
+
+### Publish
+
+`aoc-publish`, on hasami. It writes each night's records, answers and scoreboard to the private data repo. Once the day is over, at the next unlock, it opens one PR in the public repo from hasami's GitHub account, with each passing solution's `src/` and a scoreboard without answers. Its filter copies only `src/` and the scoreboard, and fails the PR if any accepted answer appears in what it would publish. Rig C's solutions wait on AI-014. Tests cover a crate whose `tests/` must not be copied and a scoreboard that leaks an answer.
+
+### Record
+
+Each run writes a directory holding the prompt, the transcript, the diff, the gate output and the proxy's usage rows, plus one JSONL row with:
+
+- rig, harness and version, model ID, provider, effort, controller and version, language;
+- the issue's kind and id, and the run's role (solver or validator);
+- start and end times, wall time, model time, and queue wait for local rigs;
+- tokens by type (input, cached, output, reasoning) and cost at list price;
+- tool calls, test runs, failed builds, failed attempts, the answer, the gate's verdict, build time, solution runtime and lines of code;
+- live or backfill.
+
+Run directories and JSONL records go to the private data repo, because transcripts quote the puzzle text and records hold answers. If transcripts make that repo too large, they stay on hasami with a nightly copy to vault, and the data repo keeps pointers. The public repo gets published solutions and scoreboards only. The scoreboard is rendered twice: with answers for the private repo, and without them for the public one.
+
+## AoC protocol, to confirm on the first live night
+
+The client follows what earlier years' tooling used. Nothing here has been checked against the 2026 site, so the client fails closed on anything unexpected.
+
+- The puzzle page is `GET https://adventofcode.com/2026/day/{d}`, and the input is `GET .../day/{d}/input`. Both send the `session` cookie and the User-Agent.
+- An answer is `POST .../day/{d}/answer`, with form fields `level` (1 or 2) and `answer`.
+- The response page says the answer is right, says it is wrong (sometimes with "too high" or "too low"), asks the client to wait because it answered too recently, or says the client is not on that level, for example because the part is already solved. The gate records the full response, honors any wait it states, and treats any other text as a line stop.
+- Part 2's text appears on the same day page once part 1 is accepted, and both parts use the same input.
+- Requests before the unlock fail. Intake runs after 05:00 UTC and never polls AoC.
+
+## Stopping the line and alerts
+
+A `STOP` file stops the line, following jidoka and the andon cord. While `STOP` exists on dev, the controller starts no new runs. While it exists on hasami, every helper exits without doing anything. Several things create it: the gate on five wrong submissions on one part or an unknown response, the controller after three failed reruns of a build issue or when a budget projection passes a cap, and the author by hand. Deleting the file restarts the line, and the next poll picks up where the night stopped.
+
+Alerts and the morning note go to the channel chosen in AI-010. The morning note covers:
+
+- the scoreboard;
+- spend to date against each cap, and the month's projection;
+- failed or skipped jobs;
+- any `STOP` and what created it.
+
+## Repo layout
+
+The public repo:
+
+```
+crates/
+  factory-core/   issue and comment formats, rig config, run record
+  acceptance/     acceptance suites, their runner and the feedback bounds
+  poller/         polling schedules and conditional requests
+  aoc-client/     hasami: fetch, submit, classify responses
+  controller/     dev: the Runner trait, the Docker runner, later the AX runner
+  aoc-intake/     hasami
+  aoc-gate/       hasami
+  aoc-publish/    hasami
+seed/             stage 0: factory.sh and gate.sh, deleted by B-11
+images/           Dockerfiles: the build image, the puzzle rig images, the gate image
+config/           rigs.toml, litellm.yaml
+contract/         the puzzle task contract given to every rig
+openclaw/         job declarations for openclaw-cron-apply
+systemd/          units for the pollers and the watchdog
+docs/             this plan and the ADRs
+```
+
+The private data repo:
+
+```
+2026/day-NN/        puzzle.md, input.txt, answers.json
+suites/day-NN/      the validator's acceptance suite and the bounds, per part
+rigs/<rig>/day-NN/  each rig's full crate, tests included
+records/            JSONL run records, answers included
+runs/               run directories, or pointers to them on hasami and vault
+fixtures/real/      AoC pages recorded for the client's tests
+```
+
+## Rigs
+
+Night one runs three solver rigs, which give one harness comparison and one model comparison through a shared rig, and the validator seat, Claude Code on Sonnet 5.5 (AI-017), runs beside them.
+
+| Rig | Harness | Model | Compares |
+| --- | --- | --- | --- |
+| A | Claude Code | Opus 5.5, API | Harness, against B |
+| B | pi | Opus 5.5, API | Shared rig |
+| C | pi | Qwen3.8-Flash-Next on Studio's oMLX (`coder`) | Model, against B |
+
+pi is the open harness because it runs both Anthropic's models and the local ones, and OpenRig supports it through its RPC runner, so it carries into the framework weeks. AX runs any image, so it places no limit on harnesses.
+
+Rigs join in this order:
+
+1. End of week 1: a Haiku 5.5 rig in pi, for model size and cost; and pi on dev-ai's `workhorse`, a second local model on different hardware and a different server.
+2. Week 2: the same rigs as solo seats under OpenRig, against the coded controller. Then OpenRig's `starter` team (builder and reviewer) against a solo seat on the same harness and model, which measures the orchestration tax. n8n takes over intake for comparison with the OpenClaw jobs.
+3. Week 2, if AI-015 approves and a half-day spike in week 1 passes: CodeAF's `senior-dev` on `workhorse`, against pi on `workhorse`. CodeAF is a harness built for open models, with a planner and a checker in every run, so it tests whether pi holds the local models back and adds a third design to the team-versus-solo comparison. Its web tools cannot be switched off, so the rig network alone blocks them, and environment variables turn off its telemetry and update check. The research is blogs note 06 (`research/06-codeaf.md`).
+4. Week 2 or 3, if AI-012 approves: pi on one or two of Ollama's cloud models, open-weight models too large to run locally, through dev-ai's Ollama.
+5. Week 3 and after the event: Gas City, opencode and omp; Hermes as an OpenRig preset if it earns a place; Go and then C++ on one rig.
+
+Every rig that joins late also runs the earlier days, so each rig ends with the full set. With the web blocked and training cutoffs before December, a backfill is as clean as a live run.
+
+Three additions bring in the coordination work single puzzles lack: the shared `common` crate that rigs reuse and extend across the days, part 2 handled as a change request against the rig's part 1 code, and the team-versus-solo comparison in week 2.
+
+## Containment
+
+The rigs run in Docker with an internal network ([ADR-0006](decisions/ADR-0006-containment-docker-then-ax.md), proposed). Agent Substrate under AX adds gVisor or microVM sandboxes, egress policy, and credentials injected outside the sandbox, so a rig would hold no key at all. It also lacks a completion signal, ships no harness images and needs a large local stack (blogs note 05). AX joins as the containment comparison in week 2 once a half-day spike on dev.local passes:
+
+1. `ax local start` comes up on dev.local, whose kernel must be 6.8 or later.
+2. A `Task` runs Claude Code headless on a past puzzle from an image built on the default runner.
+3. A `Gateway` admits only the LiteLLM host and injects the rig's proxy key, so the sandbox holds no credential.
+4. The controller can tell the run finished and can read the workspace afterward.
+5. A release build of a 2024 solution under gVisor takes no more than twice as long as in a plain container.
+
+## Budget and credentials
+
+The cap is the author's monthly Anthropic API credit of $200 ([ADR-0003](decisions/ADR-0003-api-keys-litellm-caps.md)). The factory runs no OpenAI models ([ADR-0012](decisions/ADR-0012-no-openai-models.md)). Local rigs cost GPU time and electricity, which the record tracks and no cap limits.
+
+Anthropic's [monthly API credits](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans) come with the Max plan ($100) and the Ultra plan ($200). They cover API use, including `claude -p` with an API key from the linked Console organization, are shared across that organization, and expire at the end of each billing cycle. When they run out, requests stop unless the organization holds purchased credits or has auto-reload on, so with neither the credit works as a hard cap.
+
+Scott's Console organization, read on 2026-12-04: the Ultra credit of $200 is unspent and expires at 16:00 Pacific on 2026-12-18, when the next one is expected. Auto-reload is off. The organization also holds $34.50 of purchased credit, valid until 2027-04-20, which requests can draw on as well, so the organization on its own would stop at $234.50. The `agent-factory` workspace has a monthly spend limit of $200 with an email alert at $160, and that limit is the factory's hard cap. Console spend limits run by calendar month, so it holds all of December to $200 unless Scott raises it once the next credit arrives. At the limit, requests return HTTP 400 with a message that starts "You have reached your specified workspace API usage limits", and the controller treats that as a budget stop. The proxy's key is a personal key named `agent-factory-litellm`, scoped to that workspace and expiring on 2027-04-30. It lives in `~/.config/agent-factory/env` on dev.local, with its master copy in Bitwarden.
+
+Every Claude rig uses an API key from a dedicated Console workspace, routed through the proxy. The [legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance.md) reserves subscription OAuth for Anthropic's own applications, which rules it out for pi, and API keys everywhere keep the metering uniform. Claude Code runs as `claude -p --bare` with `ANTHROPIC_API_KEY`, since `--bare` reads no OAuth credentials.
+
+| Level | Guardrail |
+| --- | --- |
+| Provider | The credit, with auto-reload off; the `agent-factory` workspace's $200 monthly limit, which also keeps the factory off the purchased $34.50 |
+| Proxy | A LiteLLM budget for the Anthropic route and one per rig key |
+| Controller | A token cap and a wall-clock limit per run |
+
+The first allocation assumes about $1.60 per Opus 5.5 part in Rust: a run at list price ($4 input, $0.20 cached, $20 output per million tokens) reading 500,000 tokens, 80% of them cached, and writing 30,000 comes to $1.08, plus half again for compile-and-fix loops. Night two's numbers replace it.
+
+| Item | Anthropic |
+| --- | --- |
+| Bootstrap build, twelve issues (AI-018) | $60 to $120 |
+| Live runs, Opus rigs A and B, about 24 parts each | $77 |
+| Live runs, a Haiku 5.5 rig | $1 |
+| Week 2: OpenRig solo seats and the `starter` team on 8 parts | $51 |
+| Metering checks and one API dry run per rig | $5 |
+| Repeats, disagreements and the hardest days first | The remainder, about $66 before the bootstrap |
+
+The validator seat runs Sonnet 5.5 at $2 input and $10 output per million tokens, and night two's numbers put its cost in the table. The bootstrap comes out of the repeats first and week 2 next. Ollama's cloud models get no budget until AI-012. Secondary sources say Ollama moved its cloud models to per-token pricing in 2026, and they disagree about the free tier, so [ollama.com/pricing](https://ollama.com/pricing) is the check before anything is enabled.
+
+After night two the controller re-projects the month. If the projection passes 80% of the cap, repeats go first and the week-2 subset shrinks next. Claude Code's `total_cost_usd` and the proxy's cost are both estimates at list price, so the Console's billing and usage pages are the authority, and the record is reconciled against them weekly. The checks before the first API run are AI-003.
+
+## Measures
+
+The measures are fixed before December 1:
+
+- success on each part, on the first attempt, and the number of submissions it took;
+- the validator's suite against the accepted answer: whether it passed the right answer and blocked the wrong ones;
+- wall time from the start of the run;
+- tokens and cost;
+- for the bootstrap, each build issue's wall time, tokens and cost, and how many times hasami sent it back.
+
+Rust's compile-and-fix loop should spread success rates more than Python would, local models most of all. The trajectory measures separate the rigs that all pass: turns, tool calls, test runs, failed builds, failed attempts, and tokens spent on dead ends.
+
+Each rig runs once live. After the event, each rig runs each part twice more as backfill if the budget allows, which gives three runs per rig and part.
+
+## Rules
+
+- The [AoC FAQ](https://adventofcode.com/2025/about) asks that puzzle text and inputs stay out of repositories. Puzzle text, inputs, answers, rig tests built from the examples, the validator's suites, recorded pages and transcripts live only in the private data repo and its issues (ADR-0008). The solution code goes to the public repo: each passing solution's `src/`, once the day is over. This repo's `.gitignore` excludes `puzzle.md`, `input.txt`, the cache and run directories.
+- The factory submits with an AoC account linked to hasami's GitHub account, which sits on no private leaderboard ([ADR-0004](decisions/ADR-0004-aoc-account-on-hasami.md)). The author's own account stays free for solving by hand, on its own inputs.
+- `aoc-intake` fetches each page once, caches it, and identifies itself in the User-Agent, per the [subreddit's automation FAQ](https://www.reddit.com/r/adventofcode/wiki/faqs/automation).
+- Smoke and functional tests run on dev-ai.local. The API rigs are the explicit request for cloud models, one API run per rig before the first live night confirms the metering, and the bootstrap runs on the credit (AI-018).
+- Factory code follows red-green-refactor TDD and goes through branches and PRs. For a build issue the factory enforces it: the validator's acceptance tests must fail on the base commit before the solver starts.
+- Harness, OpenRig, OpenClaw, LiteLLM and model versions stay pinned for the event.
+- Secrets live in `~/.config/agent-factory/env` (mode 600) on the host that needs them, outside every checkout, with names listed in `.env.example`. The proxy on dev.local also loads `~/.config/llm/vllm.env`, the vLLM key's home on every host.
+
+## Testing
+
+Factory code is test-first with `cargo test`, and each component's section above lists the cases its acceptance tests must cover. Two rules pull against each other for the AoC client's fixtures. The verification-layers guideline wants fixtures recorded from real output, and the AoC FAQ wants puzzle text kept out of repositories. [ADR-0007](decisions/ADR-0007-aoc-fixtures-real-local-synthetic-committed.md) (proposed) resolves the conflict. This repo commits synthetic pages with AoC's HTML structure. Pages recorded from 2023 and 2024 live in the private data repo's `fixtures/real/`, which the tests find through `AOC_DATA_DIR`. Tests that need them report loudly when the directory is missing, and never pass silently.
+
+## Small classifiers, where they would help
+
+Deterministic code handles everything that has a fixed answer: AoC responses, exit codes, build results and the feedback bounds. Three places have fuzzy text, where a small local classifier could earn a place later:
+
+- **Failure triage.** The gate already knows whether a run failed to build, timed out or gave a wrong answer. A classifier could split wrong answers and give-ups by cause from the transcript: misread the puzzle, wrong algorithm, too slow, stuck in a compile loop. Its labels come from a fixed set. It reads untrusted transcripts, so it runs on dev or Studio with no credentials, and never inside an OpenClaw job.
+- **Puzzle tagging.** Each day could be tagged by kind (grid, graph search, simulation, parsing, number theory, dynamic programming), so the posts can group results. Twelve days take minutes to tag by hand, so a classifier is worth it here only as a comparison against the hand tags.
+- **A router rig.** A classifier reads each part and picks the model for it, and the result is set against the fixed-model rigs. That tests model routing for the guide.
+
+The LEV notes in the blogs repo (`lev/` on branch `research/local-vlm-vla`) cover typed-decision classifiers run locally, and the `jevmock` tool there could be the first one tried.
+
+## Build schedule
+
+| Day | Work |
+| --- | --- |
+| Sun 11/29 | This plan; the checks before the bootstrap; stage 0 by hand (the proxy, the build image, the rig network, the seed on both hosts); B-00 through the seed loop |
+| Mon 11/30 | B-01 to B-10 through the factory in dependency order, switching to the built controller and gate as each merges; the dry run on two past puzzles, from hasami's issue to its merged PR; one fetch test against AoC with the factory's cookie; armed by 21:00 Pacific, or the fallback under [Budget and fallback](#budget-and-fallback) |
+| Tue 12/1 | First live night; B-11 once the night is over |
+
+The dry runs use 2023 and 2024 puzzles from the author's `AdventOfCode` repo, whose 17 solutions are Rust crates. Running them gives known answers, so nothing is submitted. Past puzzles sit in the models' training data, so dry runs test the plumbing and say nothing about capability.
+
+AoC 2025 ran 12 days, and the 2026 page gives only the December 1 unlock so far. If 2026 runs 25 days, the rig expansion stretches to match.

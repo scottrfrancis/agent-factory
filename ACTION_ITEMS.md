@@ -1,0 +1,70 @@
+# Action items
+
+Open items for building and running the factory. Each id is stable and is the `item_id` announced to Beaufort under project `agent-factory`.
+
+## Open / Active
+
+#### AI-004 · open · since 2026-11-26
+Owner: Scott. Due: 2026-11-27.
+Decide the night-one controller: the coded Rust controller (recommended, ADR-0005) or OpenRig from the start. This also confirms that the controller, gate and helpers are written in Rust.
+
+#### AI-008 · open · since 2026-11-26
+Owner: Scott.
+Decide whether to remove the 16 puzzle inputs committed in 2023 from the public `AdventOfCode` repo. Taking them out of history needs a force push. The AoC FAQ asks that inputs stay out of repositories.
+
+#### AI-009 · open · since 2026-11-26
+Owner: Scott.
+Decide whether to solve some days by hand on your own AoC account, as the human baseline for the posts.
+
+#### AI-010 · open · since 2026-11-26
+Owner: Scott. Due: 2026-11-30.
+Choose where the factory's alerts and morning note go: for example the channel hasami's other OpenClaw jobs deliver to, email, or a Beaufort item. Alerts cover an expired AoC cookie, a missing nightly issue, a line stop and a budget breach.
+
+#### AI-011 · open · since 2026-11-26
+Owner: Scott. Due: 2026-11-28.
+Accept or change ADR-0007: commit synthetic AoC fixtures to the public repo, and keep recorded pages in the private data repo's `fixtures/real/`. It settles a conflict between the verification-layers guideline and the AoC FAQ.
+
+#### AI-012 · open · since 2026-11-26
+Owner: Scott.
+Decide whether to revive dev-ai's Ollama as a gateway to Ollama's cloud models for a week-2 or week-3 rig. If so, choose which models and set a spend cap. Check [ollama.com/pricing](https://ollama.com/pricing) first, since secondary sources disagree about the free tier and the per-token rates.
+
+#### AI-013 · open · since 2026-11-26
+Owner: Scott. Due: 2026-11-29.
+Keep Studio awake overnight for the event. Its system sleep is 1 minute, held off only by running assertions, so rig C fails if Studio sleeps. Options: a LaunchAgent that runs `caffeinate -i` from 20:55 to 09:00 Pacific each night, or `sudo pmset sleep 0` for December. The Sunday dry run is the test.
+
+#### AI-014 · open · since 2026-11-26
+Owner: Scott. Due: 2026-12-02.
+Decide whether publishing rig C's solutions in the public repo fits the Qwen Community Licence on Qwen3.8-Flash-Next. Its internal-use exemption holds "provided that such Use does not make the Software, its outputs, or its underlying model capabilities available to any third party" (`okf-knowledge/infra/runbooks/studio-local-ai.md`, D7). If it does not, rig C publishes scores only. The first public publish follows day 1.
+
+#### AI-015 · open · since 2026-11-29
+Owner: Scott. Due: 2026-12-04.
+Decide whether CodeAF joins in week 2 as a local rig: `codeaf senior-dev` on `workhorse`, against pi on the same model. If so, approve a half-day spike on dev.local in week 1, with the five pass checks in blogs research note 06. Its telemetry and update check go off by environment variable, and its web tools cannot be switched off, so the rig network alone blocks them. See the plan's Rigs section.
+
+## Done
+
+#### AI-017 · done · since 2026-11-29
+Scott chose Claude Code on Sonnet 5.5 for the validator seat on 2026-12-04. No solver uses that model, it costs half of Opus 5.5 per token, and it shares rig A's harness and image. The cost is a second model family: an Anthropic validator may misread a puzzle the way the Opus solvers do, which AoC then catches as a wrong answer, and `workhorse` could join later as a second validator.
+
+#### AI-006 · done · since 2026-11-26
+Scott approved both crate sets on 2026-12-04. The puzzle rigs get `itertools`, `regex` and `rustc-hash`, eight crates in all. The factory gets `serde`, `serde_json`, `toml`, `jiff` with `tzdb-bundle-always`, `regex`, `sha2`, `anyhow`, `thiserror` and `tempfile`, about 50 crates with none compiling C. `ureq` was dropped: the AoC client calls hasami's `curl`, as GitHub calls use `gh`. See the plan's The dependency set.
+
+#### AI-018 · done · since 2026-11-29
+Scott decided on 2026-12-04 to run the bootstrap on the Anthropic credit, through the proxy with an API key from the `agent-factory` workspace, and to see where the charges land. B-00 is that check: once it merges, the workspace's spend in the Console is compared with the proxy's figure. `claude -p` signed in with the plan would draw on plan limits instead of the credit (Anthropic's monthly API credits article). The workspace's $200 limit caps the spend, and this cycle's credit expires at 16:00 Pacific on 2026-12-18.
+
+#### AI-003 · done · since 2026-11-26
+Scott ran the billing checks on 2026-12-04. Anthropic: the Ultra credit of $200 is unspent and expires 2026-12-18, auto-reload is off, $34.50 of purchased credit remains until 2027-04-20, and the new `agent-factory` workspace has a $200 monthly limit with an email alert at $160. OpenAI: the balance was $0 and auto-recharge was on; Scott turned it off and dropped the OpenAI models (ADR-0012). The readings are in the plan's Budget and credentials section.
+
+#### AI-001 · done · since 2026-11-26
+Scott created the factory's AoC account on 2026-12-04 by logging in as `hasami-scootersoft`, which sits on no private leaderboard (ADR-0004). Its session cookie is `AOC_SESSION` in `~/.config/agent-factory/env` on hasami (mode 600, outside every checkout), beside `AOC_USER_AGENT`, and AoC answered it as that account.
+
+#### AI-007 · done · since 2026-11-26
+The gate submits unattended (Scott, 2026-11-29), once its own rebuild prints the answer dev commented, and the factory comments only answers that pass its validator (ADR-0010).
+
+#### AI-016 · done · since 2026-11-29
+Scott decided on 2026-11-29 that hasami acts on GitHub as `hasami-scootersoft` and told hasami's session to swap its tokens. Scott's gh login belongs to the factory on dev.local, which pushes code work and nightly results as Scott (ADR-0009).
+
+#### AI-002 · done · since 2026-11-26
+Scott accepted ADR-0008 on 2026-11-29: both repos on GitHub under his personal account, `agent-factory` public and `agent-factory-data` private, with hasami's account as a collaborator on both. hasami's Claude session is creating them.
+
+#### AI-005 · done · since 2026-11-26
+The local rig uses Studio's oMLX (Qwen3.8-Flash-Next, alias `coder`) as its primary local model (Scott, 2026-11-26). dev-ai's `workhorse` joins as a second local rig in week 1.

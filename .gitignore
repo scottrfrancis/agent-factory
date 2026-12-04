@@ -1,0 +1,32 @@
+# Rust
+target/
+**/*.rs.bk
+
+# Secrets
+.env
+*.cookie
+secrets/
+
+# Advent of Code content: never commit puzzle text or inputs (AoC FAQ)
+puzzle.md
+input.txt
+**/puzzle.md
+**/input.txt
+cache/
+inbox/
+outbox/
+fixtures/real/
+
+# Line stop
+STOP
+
+# Run directories hold transcripts that quote puzzle text; they live on hasami
+runs/
+
+# Claude Code per-user settings
+.claude/settings.local.json
+
+# Editors and OS
+.DS_Store
+.vscode/
+.idea/
