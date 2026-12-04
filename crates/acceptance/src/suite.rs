@@ -1,8 +1,11 @@
 //! One part's acceptance suite: a directory of `NN.input` / `NN.expected`
-//! pairs and a `bounds.toml`.
+//! pairs and a `bounds.toml`. Suite files are read without following
+//! symlinks.
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use crate::{Bounds, Error};
@@ -22,14 +25,35 @@ pub struct Suite {
     pub bounds: Bounds,
 }
 
+/// Reads a regular file, refusing a symlink. The file is checked with
+/// `lstat` before it is opened and compared by device and inode after, so a
+/// swap between the two is caught too.
+fn read_regular(path: &Path) -> Result<String, Error> {
+    let fail = |e: io::Error| Error::io(path, e);
+    let not_regular = || {
+        let msg = "not a regular file (symlinks are refused)";
+        fail(io::Error::new(io::ErrorKind::InvalidInput, msg))
+    };
+    let before = fs::symlink_metadata(path).map_err(fail)?;
+    if !before.file_type().is_file() {
+        return Err(not_regular());
+    }
+    let mut file = fs::File::open(path).map_err(fail)?;
+    let after = file.metadata().map_err(fail)?;
+    if after.dev() != before.dev() || after.ino() != before.ino() {
+        return Err(not_regular());
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text).map_err(fail)?;
+    Ok(text)
+}
+
 impl Suite {
-    /// Loads one part's directory. An unpaired `.input` or `.expected`, or a
-    /// missing `bounds.toml`, is an error. Other files are ignored.
+    /// Loads one part's directory. An unpaired `.input` or `.expected`, a
+    /// missing `bounds.toml`, or any of these files being a symlink, is an
+    /// error. Other files are ignored.
     pub fn load(part_dir: &Path) -> Result<Suite, Error> {
-        let bounds_path = part_dir.join("bounds.toml");
-        let bounds_text =
-            fs::read_to_string(&bounds_path).map_err(|e| Error::io(&bounds_path, e))?;
-        let bounds = Bounds::parse(&bounds_text)?;
+        let bounds = Bounds::parse(&read_regular(&part_dir.join("bounds.toml"))?)?;
 
         let mut inputs = BTreeMap::new();
         let mut expecteds = BTreeMap::new();
@@ -48,8 +72,7 @@ impl Suite {
                 "expected" => &mut expecteds,
                 _ => continue,
             };
-            let text = fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
-            map.insert(stem.to_string(), text);
+            map.insert(stem.to_string(), read_regular(&path)?);
         }
 
         if let Some(name) = expecteds.keys().find(|n| !inputs.contains_key(*n)) {
