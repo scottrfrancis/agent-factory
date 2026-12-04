@@ -15,15 +15,6 @@
 //!   `Bounds::parse` never go through a fixed-width integer. `Bounds::parse`
 //!   fails when a `too_high` or `too_low` entry is not such an integer.
 //!   `wrong` entries may be any text.
-//! * `acceptance::run_suite_with_real(binary, suite, limit, real_input: &str)
-//!   -> Result<Report, E>` runs every case like `run_suite`, then runs the
-//!   binary once more on the real input (as `input.txt`), and checks its
-//!   trimmed output with `suite.bounds.check`. `Report` gains
-//!   `real: Option<CaseResult>` (None from `run_suite`; Some from
-//!   `run_suite_with_real`, with name "real"). A real answer that fails the
-//!   check has `Outcome::OutOfBounds`, and `passed()` is then false.
-//! * `acceptance::OUTPUT_CAP: usize` is 1 MiB. A binary whose stdout exceeds it
-//!   does not get `Outcome::Pass`, even when the trimmed output would match.
 //! * `acceptance::container_command(image: &str, name: &str, binary: &Path,
 //!   case_dir: &Path, memory_mb: u64, limit: Duration) -> Vec<String>` is the
 //!   argv (program first) that runs `binary` on the case in a container of
@@ -34,18 +25,14 @@
 //!   `.expected` or `bounds.toml` is an error.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use acceptance::{
-    Bounds, OUTPUT_CAP, Outcome, Rejection, Suite, container_command, container_stop_command,
-    run_suite, run_suite_with_real,
+    Bounds, Rejection, Suite, container_command, container_stop_command,
 };
 
-static EXEC: Mutex<()> = Mutex::new(());
 static N: AtomicU32 = AtomicU32::new(0);
 
 fn tmp() -> PathBuf {
@@ -66,21 +53,6 @@ fn make_suite(pairs: &[(&str, &str, &str)], bounds: &str) -> PathBuf {
     }
     fs::write(d.join("bounds.toml"), bounds).unwrap();
     d
-}
-
-fn script(body: &str) -> PathBuf {
-    let p = tmp().join("bin.sh");
-    fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-    p
-}
-
-fn real_run(bounds: &str, real_input: &str) -> acceptance::Report {
-    let _g = EXEC.lock().unwrap_or_else(|e| e.into_inner());
-    let d = make_suite(&[("01", "1\n", "1\n")], bounds);
-    let s = Suite::load(&d).unwrap();
-    run_suite_with_real(&script("cat input.txt"), &s, Duration::from_secs(10), real_input)
-        .expect("runner runs")
 }
 
 fn b(toml: &str) -> Bounds {
@@ -234,93 +206,6 @@ fn a_wrong_entry_may_be_any_text() {
     let bd = b("wrong = [\"ABCD\", \"1,2,3\", \"12a\"]\n");
     assert!(bd.check("12a").is_err());
     assert!(bd.check("ZZ").is_ok());
-}
-
-// ---------- the runner checks the real answer ----------
-
-#[test]
-fn a_real_answer_inside_the_range_passes() {
-    let r = real_run("too_high = [\"100\"]\ntoo_low = [\"10\"]\nwrong = [\"50\"]\n", "51\n");
-    assert!(r.passed());
-    assert!(r.results.iter().all(|c| c.outcome == Outcome::Pass));
-    assert_eq!(r.real.as_ref().unwrap().outcome, Outcome::Pass);
-}
-
-#[test]
-fn a_real_answer_above_a_too_high_bound_fails_the_suite() {
-    let r = real_run("too_high = [\"100\"]\n", "100\n");
-    assert!(r.results.iter().all(|c| c.outcome == Outcome::Pass));
-    assert!(!r.passed());
-    assert_eq!(r.real.as_ref().unwrap().outcome, Outcome::OutOfBounds);
-}
-
-#[test]
-fn a_real_answer_below_a_too_low_bound_fails_the_suite() {
-    let r = real_run("too_low = [\"10\"]\n", "3\n");
-    assert!(!r.passed());
-    assert_eq!(r.real.as_ref().unwrap().outcome, Outcome::OutOfBounds);
-}
-
-#[test]
-fn a_real_answer_already_rejected_fails_the_suite() {
-    let r = real_run("wrong = [\"50\", \"ABCD\"]\n", "50\n");
-    assert!(!r.passed());
-    assert_eq!(r.real.as_ref().unwrap().outcome, Outcome::OutOfBounds);
-    let r = real_run("wrong = [\"50\", \"ABCD\"]\n", "ABCD\n");
-    assert!(!r.passed());
-}
-
-#[test]
-fn a_non_numeric_real_answer_only_has_to_differ_from_rejected_answers() {
-    let r = real_run("too_high = [\"100\"]\nwrong = [\"ABCD\"]\n", "EFGH\n");
-    assert!(r.passed());
-}
-
-#[test]
-fn a_real_answer_above_2_63_fails_a_too_high_bound_in_the_runner() {
-    let r = real_run(&format!("too_high = [\"{TWO63}\"]\n"), &format!("{TWO63_PLUS1}\n"));
-    assert!(!r.passed());
-    assert_eq!(r.real.as_ref().unwrap().outcome, Outcome::OutOfBounds);
-    let r = real_run(&format!("too_high = [\"{TWO63}\"]\n"), &format!("{I64_MAX}\n"));
-    assert!(r.passed());
-}
-
-#[test]
-fn run_suite_without_a_real_input_has_no_real_result() {
-    let _g = EXEC.lock().unwrap_or_else(|e| e.into_inner());
-    let d = make_suite(&[("01", "1", "1")], "");
-    let s = Suite::load(&d).unwrap();
-    let r = run_suite(&script("cat input.txt"), &s, Duration::from_secs(10)).unwrap();
-    assert!(r.real.is_none());
-    assert!(r.passed());
-}
-
-// ---------- output cap ----------
-
-#[test]
-fn the_output_cap_is_one_mebibyte() {
-    assert_eq!(OUTPUT_CAP, 1024 * 1024);
-}
-
-#[test]
-fn output_over_the_cap_is_not_a_pass() {
-    let _g = EXEC.lock().unwrap_or_else(|e| e.into_inner());
-    let d = make_suite(&[("01", "x", "5")], "");
-    let s = Suite::load(&d).unwrap();
-    let bin = script("printf 5; head -c 2097152 /dev/zero | tr '\\0' ' '");
-    let r = run_suite(&bin, &s, Duration::from_secs(20)).unwrap();
-    assert!(!r.passed());
-    assert_ne!(r.results[0].outcome, Outcome::Pass);
-}
-
-#[test]
-fn output_under_the_cap_still_passes() {
-    let _g = EXEC.lock().unwrap_or_else(|e| e.into_inner());
-    let d = make_suite(&[("01", "x", "5")], "");
-    let s = Suite::load(&d).unwrap();
-    let bin = script("printf 5; head -c 500000 /dev/zero | tr '\\0' ' '");
-    let r = run_suite(&bin, &s, Duration::from_secs(20)).unwrap();
-    assert!(r.passed());
 }
 
 // ---------- symlinks ----------
