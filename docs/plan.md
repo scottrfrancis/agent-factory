@@ -54,6 +54,16 @@ spec: docs/plan.md#controller
 depends-on: B-02, B-03
 ```
 
+`depends-on` lists build ids, or `none`. A puzzle issue's body starts with this block, and the puzzle's text follows after one blank line. The parser reads the field block and keeps everything after it as the puzzle's text, which it never interprets:
+
+```
+factory-puzzle v1
+day: 5
+part: 1
+input: 2026/day-05/input.txt
+url: https://adventofcode.com/2026/day/5
+```
+
 dev's result comment names one candidate:
 
 ```
@@ -167,13 +177,15 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-02 | The acceptance suite, its runner and the feedback bounds | [Acceptance suite](#acceptance-suite) | B-01 | |
 | B-03 | The pollers | [Pollers](#pollers) | B-01 | |
 | B-04 | The AoC client | [AoC client](#aoc-client) | B-01 | |
-| B-05 | The controller and its Docker runner, puzzle and build paths | [Controller](#controller) | B-02, B-03 | `seed/factory.sh` |
-| B-06 | The gate, puzzle and build paths | [Gate](#gate) | B-02, B-03, B-04 | `seed/gate.sh` |
-| B-07 | Intake, parts 1 and 2 | [Intake](#intake) | B-03, B-04 | |
-| B-08 | The record and the scoreboard | [Record](#record) | B-01 | |
+| B-05 | The controller and its Docker runner, puzzle and build paths | [Controller](#controller) | B-02, B-03, B-12, B-13 | `seed/factory.sh` |
+| B-06 | The gate, puzzle and build paths | [Gate](#gate) | B-02, B-03, B-04, B-12, B-13 | `seed/gate.sh` |
+| B-07 | Intake, parts 1 and 2 | [Intake](#intake) | B-03, B-04, B-12 | |
+| B-08 | The record and the scoreboard | [Record](#record) | B-01, B-12 | |
 | B-09 | Publish and its data-diode filter | [Publish](#publish) | B-08 | |
 | B-10 | OpenClaw job declarations, and systemd units for the pollers and the watchdog | [OpenClaw runs the hasami side](#openclaw-runs-the-hasami-side) | B-06, B-07, B-09 | |
 | B-11 | Delete `seed/` | none | B-05, B-06 | the rest of the seed |
+| B-12 | Harden core types: the puzzle issue format, a pattern for every value, and the near misses | [Core types](#core-types) | B-01 | |
+| B-13 | Harden the acceptance suite: integers of any size, bounds checked by the runner, the runner's container command | [Acceptance suite](#acceptance-suite) | B-02, B-12 | |
 
 B-10 is configuration, so its tests are smoke checks on hasami.
 
@@ -185,17 +197,31 @@ The rigs build offline, so the factory's own crates are fixed before B-00 and ve
 
 ### Budget and fallback
 
-Each build issue runs the validator and one solver. At $5 to $10 an issue on Opus 5.5, the twelve issues come to $60 to $120. They run on the Anthropic credit, through the proxy with an API key from the `agent-factory` workspace (AI-018). B-00 is the bootstrap's metering check: once it merges, the workspace's spend in the Console is compared with the proxy's figure. If the built controller and gate have not merged by 18:00 Pacific on Monday 11/30, night one is not armed, and day 1 runs later as a backfill, which the Rigs section counts as clean as a live run.
+Each build issue runs the validator and one solver. The plan estimated $5 to $10 an issue on Opus 5.5, or $60 to $120 for the bootstrap; B-00 to B-02 cost $0.13 to $0.80 each. They run on the Anthropic credit, through the proxy with an API key from the `agent-factory` workspace (AI-018). B-00 is the bootstrap's metering check: once it merges, the workspace's spend in the Console is compared with the proxy's figure. If the built controller and gate have not merged by 18:00 Pacific on Monday 11/30, night one is not armed, and day 1 runs later as a backfill, which the Rigs section counts as clean as a live run.
 
 ## Components
 
 ### Core types
 
-`factory-core`, used on both hosts. It parses and renders the issue body and the comment formats in [The issue thread](#the-issue-thread), the rig config, and the run record row. A parser accepts a comment only from the expected account, with the exact header line and version, every required field once and no unknown field, hashes of 40 lowercase hex characters, and an answer of at most 64 characters drawn from letters, digits, `-` and `,`. Tests cover a round trip of every format and one rejection for each of those rules.
+`factory-core`, used on both hosts. It parses and renders the issue body and the comment formats in [The issue thread](#the-issue-thread), the rig config, and the run record row. A parser accepts a comment only from the expected account, with the exact header line and version, every required field once and no unknown field, hashes of 40 lowercase hex characters, and an answer of at most 64 characters drawn from letters, digits, `-` and `,`. Every other value has a fixed pattern too, because the controller and the gate pass these values to `git` and `gh`:
+
+- a rig name matches `^[a-z][a-z0-9-]{0,31}$`;
+- a branch matches `^(build|solve)/[A-Za-z0-9][A-Za-z0-9-]{0,62}$`;
+- an acceptance test path matches `^crates/[a-z0-9-]+/tests/[A-Za-z0-9_-]+\.rs$`;
+- a build id matches `^B-[0-9]{2}$`, a day is 1 to 25, a part is 1 or 2, and an input path is `2026/day-NN/input.txt`;
+- no value starts with `-`, so none can be read as an option.
+
+A near miss fails each rule: an account that only starts with the expected one, a header with a longer version such as `v10`, prose before the header or between fields, a line without `: `, an empty value, a hash of 39 or 41 characters or with an uppercase letter, and a branch or rig name with a space, a `..`, a `$` or a leading `-`. The run record writes only rows it can read back: an answer that fails its pattern is recorded as absent, with the verdict `invalid-answer`. Tests cover a round trip of every format, one rejection for each rule, and each near miss named here.
 
 ### Acceptance suite
 
-`acceptance`, on dev for puzzles and builds, and on hasami for builds. A puzzle suite is a directory per part with one pair of files per test (`NN.input` and `NN.expected`) and a `bounds.toml`. The validator writes the pairs: the puzzle's examples first, then the cases it can infer from the text. The controller writes the bounds from each verdict: every answer AoC called too high, too low or wrong. The runner runs a binary on each pair with a time limit, compares its trimmed output, and checks the real answer against the bounds. A non-numeric answer gets only the check that it differs from every rejected answer. Tests cover a too-high, too-low, too-low, too-high sequence narrowing the range, a rejected answer excluded, and a non-numeric answer.
+`acceptance`, on dev for puzzles and builds, and on hasami for builds. A puzzle suite is a directory per part with one pair of files per test (`NN.input` and `NN.expected`) and a `bounds.toml`. The validator writes the pairs: the puzzle's examples first, then the cases it can infer from the text. The controller writes the bounds from each verdict: every answer AoC called too high, too low or wrong. The runner runs a binary on each pair with a time limit, compares its trimmed output, and checks the real answer against the bounds. A non-numeric answer gets only the check that it differs from every rejected answer. Numeric answers are decimal integers of any size, an optional `-` and up to 64 digits, compared by sign, length and digits and never through a fixed-width integer, so an answer above 2^63 is still checked against the bounds. A bound that is not such an integer makes `bounds.toml` invalid. The runner itself checks the real answer against the bounds, and a real answer that is out of range or already rejected fails the suite. The runner never executes a binary on the host. It builds a container command from the toolchain image with no network, an empty environment, a memory limit and an output cap of 1 MiB, and at the time limit it stops the whole container. It reads suite files without following symlinks. Tests cover:
+
+- a too-high, too-low, too-low, too-high sequence narrowing the range, with the bounds arriving out of order so the narrowing must use the extreme ones;
+- a rejected answer excluded, and a non-numeric answer;
+- an answer above 2^63 checked against a too-high bound, and a malformed bound rejected;
+- the runner failing a real answer outside the bounds;
+- the container command the runner builds: no network, no environment, the limits set. Tests inspect the command and never start Docker.
 
 ### Pollers
 
@@ -211,9 +237,9 @@ On both hosts, in `poller`. A poller reads issues or comments on a cadence and s
 
 ### Controller
 
-On dev. A Rust program that owns the control flow, so no model decides what happens next ([ADR-0005](decisions/ADR-0005-coded-controller-first.md)). It runs natively on dev.local as `scott`, and it is the only process there that holds Scott's gh login or talks to Docker; every rig runs in a container it starts. Its poller reads the issues with Scott's gh login, and the controller builds each run's workspace from the issue and the committed input. It starts the validator and one run per solver rig from `rigs.toml`, each a fresh one-shot container running the harness headless on the task contract. It enforces a wall-clock limit per part and a token budget per run through the proxy, and caps retries. It runs each solver's binary against the validator's suite, pushes each passing crate and its record to a branch of `agent-factory-data`, and writes the result comment. It reads hasami's verdict comments and turns each rejection into bounds and reruns. For a build issue it follows [How a build issue runs](#how-a-build-issue-runs). It follows Greg Herlein's `factory.sh` pattern (blogs note 03). Starting a run is a Strategy behind one Rust trait, so a Docker runner and an AX runner are interchangeable.
+On dev. A Rust program that owns the control flow, so no model decides what happens next ([ADR-0005](decisions/ADR-0005-coded-controller-first.md)). It runs natively on dev.local as `scott`, and it is the only process there that holds Scott's gh login or talks to Docker; every rig runs in a container it starts. Its poller reads the issues with Scott's gh login, and the controller builds each run's workspace from the issue and the committed input. It starts the validator and one run per solver rig from `rigs.toml`, each a fresh one-shot container running the harness headless on the task contract. It enforces a wall-clock limit per part and a token budget per run through the proxy, and caps retries. It runs each solver's binary against the validator's suite, only through the acceptance runner's container and never on the host, and it passes nothing from its own environment into any container except a rig's proxy key and base URL. It pushes each passing crate and its record to a branch of `agent-factory-data`, and writes the result comment. It reads hasami's verdict comments and turns each rejection into bounds and reruns. For a build issue it follows [How a build issue runs](#how-a-build-issue-runs). It follows Greg Herlein's `factory.sh` pattern (blogs note 03). Starting a run is a Strategy behind one Rust trait, so a Docker runner and an AX runner are interchangeable.
 
-Tests cover a rig container spec that carries no `GH_TOKEN`, no gh config mount and no Docker socket mount, a run stopped at its wall-clock limit and at its token budget, a rejection turned into bounds, an answer that fails the suite never being commented, a build issue whose acceptance tests pass on the base commit, and a restart that does not comment the same result twice.
+Tests cover a rig container spec that carries no `GH_TOKEN`, no gh config mount and no Docker socket mount, a solver binary's container with no network and an empty environment, a run stopped at its wall-clock limit and at its token budget, a rejection turned into bounds, an answer that fails the suite never being commented, a build issue whose acceptance tests pass on the base commit, and a restart that does not comment the same result twice.
 
 ### Rigs
 
@@ -239,9 +265,9 @@ For a build issue, the contract is this repo's own `CLAUDE.md` and `AGENTS.md`, 
 
 ### Gate
 
-`aoc-gate`, on hasami: the final validator. Its poller triggers the gate's OpenClaw job when a new result comment from Scott's account arrives in the fixed format. For a puzzle, the gate fetches the named commit, builds that rig's crate with `cargo build --release --offline` in its own clean container, and runs the binary with no network and a runtime limit on its own copy of the input, since an answer in a comment proves nothing. Build time is recorded apart from run time. It submits unattended only when the binary prints the answer dev commented, and writes the verdict comment. After AoC accepts, it scores every other rig against the answer locally, opens and merges a PR of the branch, closes the issue, and runs intake's part 2 path. Each wrong submission goes in the record as a factory cost. The gate stops the line after five wrong submissions on one part in a night, or on any AoC response it does not recognize. For a build issue it runs the two checks in [How a build issue runs](#how-a-build-issue-runs) and merges in place of submitting.
+`aoc-gate`, on hasami: the final validator. Its poller triggers the gate's OpenClaw job when a new result comment from Scott's account arrives in the fixed format. For a puzzle, the gate fetches the named commit, builds that rig's crate with `cargo build --release --offline` in its own clean container, and runs the binary with no network and a runtime limit on its own copy of the input, since an answer in a comment proves nothing. Build time is recorded apart from run time. It submits unattended only when the binary prints the answer dev commented, and writes the verdict comment. After AoC accepts, it scores every other rig against the answer locally, opens and merges a PR of the branch, closes the issue, and runs intake's part 2 path. Each wrong submission goes in the record as a factory cost. The gate stops the line after five wrong submissions on one part in a night, or on any AoC response it does not recognize. For a build issue it runs the two checks in [How a build issue runs](#how-a-build-issue-runs) and merges in place of submitting. It also runs `cargo mutants` on the crates the build changed and records each mutant that survives, since a passing suite proves only that the tests pass. A survivor in a parser, a bound or the runner gets a hardening issue for Scott to review, and the merge goes ahead. `cargo-mutants` joins the toolchain image before B-06 runs.
 
-Tests cover a rebuilt binary that prints a different answer, a part already accepted, the fifth wrong submission, an unknown response, and a build result whose acceptance tests pass on the base commit.
+Tests cover a rebuilt binary that prints a different answer, a part already accepted, the fifth wrong submission, an unknown response, a build result whose acceptance tests pass on the base commit, and the mutation report recorded for a build.
 
 ### Publish
 
@@ -371,7 +397,7 @@ The first allocation assumes about $1.60 per Opus 5.5 part in Rust: a run at lis
 
 | Item | Anthropic |
 | --- | --- |
-| Bootstrap build, twelve issues (AI-018) | $60 to $120 |
+| Bootstrap build, fourteen issues (AI-018) | $60 to $120 estimated |
 | Live runs, Opus rigs A and B, about 24 parts each | $77 |
 | Live runs, a Haiku 5.5 rig | $1 |
 | Week 2: OpenRig solo seats and the `starter` team on 8 parts | $51 |
