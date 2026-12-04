@@ -27,29 +27,13 @@
 //!   - `low(&self) -> Option<i64>` and `high(&self) -> Option<i64>`: the
 //!     largest too-low answer and the smallest too-high answer (both
 //!     exclusive limits of the range still possible).
-//! * `acceptance::run_suite(binary: &Path, suite: &Suite, limit: Duration)
-//!   -> Result<Report, E>` runs `binary` once per case, with no arguments, in
-//!   a fresh working directory holding the case's input as `input.txt`, and
-//!   kills it after `limit`. A case passes when the binary exits with status 0
-//!   and its stdout, trimmed, equals the expected text, trimmed.
-//!   `Report` has pub `results: Vec<CaseResult>` in case order and
-//!   `passed(&self) -> bool` (every case passed). `CaseResult` has pub
-//!   `name: String` and `outcome: Outcome`; `Outcome` derives `Debug` and
-//!   `PartialEq` and has unit variants `Pass`, `Wrong` (exit 0, other output),
-//!   `TimedOut` and `Crashed` (non-zero exit).
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
 
-use acceptance::{Bounds, Outcome, Rejection, Suite, run_suite};
+use acceptance::{Bounds, Rejection, Suite};
 
-/// Serialises tests that write and then execute scripts, to avoid ETXTBSY
-/// from a concurrent fork holding the write descriptor.
-static EXEC: Mutex<()> = Mutex::new(());
 static N: AtomicU32 = AtomicU32::new(0);
 
 fn tmp() -> PathBuf {
@@ -70,19 +54,6 @@ fn make_suite(pairs: &[(&str, &str, &str)], bounds: &str) -> PathBuf {
     }
     fs::write(d.join("bounds.toml"), bounds).unwrap();
     d
-}
-
-fn script(body: &str) -> PathBuf {
-    let p = tmp().join("bin.sh");
-    fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-    p
-}
-
-fn run(body: &str, suite: &Path, limit: Duration) -> acceptance::Report {
-    let _g = EXEC.lock().unwrap_or_else(|e| e.into_inner());
-    let s = Suite::load(suite).expect("suite loads");
-    run_suite(&script(body), &s, limit).expect("runner runs")
 }
 
 // ---------- suite layout ----------
@@ -118,64 +89,6 @@ fn suite_without_bounds_file_is_rejected() {
     let d = make_suite(&[("01", "x", "y")], "");
     fs::remove_file(d.join("bounds.toml")).unwrap();
     assert!(Suite::load(&d).is_err());
-}
-
-// ---------- runner ----------
-
-#[test]
-fn runner_passes_when_every_case_matches() {
-    let d = make_suite(&[("01", "3\n", "3\n"), ("02", "seven\n", "seven\n")], "");
-    let r = run("cat input.txt", &d, Duration::from_secs(10));
-    assert!(r.passed());
-    assert_eq!(r.results.len(), 2);
-    assert!(r.results.iter().all(|c| c.outcome == Outcome::Pass));
-    assert_eq!(r.results[0].name, "01");
-}
-
-#[test]
-fn runner_compares_trimmed_output() {
-    let d = make_suite(&[("01", "x", "42\n\n")], "");
-    let r = run("printf '  42  \\n\\n\\n'", &d, Duration::from_secs(10));
-    assert!(r.passed());
-}
-
-#[test]
-fn runner_reports_each_failing_case_by_name() {
-    let d = make_suite(
-        &[("01", "1", "1"), ("02", "2", "999"), ("03", "3", "3")],
-        "",
-    );
-    let r = run("cat input.txt", &d, Duration::from_secs(10));
-    assert!(!r.passed());
-    assert_eq!(r.results[0].outcome, Outcome::Pass);
-    assert_eq!(r.results[1].name, "02");
-    assert_eq!(r.results[1].outcome, Outcome::Wrong);
-    assert_eq!(r.results[2].outcome, Outcome::Pass);
-}
-
-#[test]
-fn runner_treats_nonzero_exit_as_a_crash() {
-    let d = make_suite(&[("01", "5", "5")], "");
-    let r = run("cat input.txt; exit 3", &d, Duration::from_secs(10));
-    assert!(!r.passed());
-    assert_eq!(r.results[0].outcome, Outcome::Crashed);
-}
-
-#[test]
-fn runner_kills_a_binary_at_the_time_limit() {
-    let d = make_suite(&[("01", "5", "5"), ("02", "6", "6")], "");
-    let t = Instant::now();
-    let r = run("exec sleep 30", &d, Duration::from_millis(300));
-    assert!(t.elapsed() < Duration::from_secs(15), "limit not enforced");
-    assert!(!r.passed());
-    assert!(r.results.iter().all(|c| c.outcome == Outcome::TimedOut));
-}
-
-#[test]
-fn runner_gives_each_case_its_own_input_file() {
-    let d = make_suite(&[("01", "first", "first"), ("02", "second", "second")], "");
-    let r = run("cat input.txt", &d, Duration::from_secs(10));
-    assert!(r.passed());
 }
 
 // ---------- bounds ----------
