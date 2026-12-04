@@ -5,8 +5,8 @@
 //!   its `bounds.toml`, read without following symlinks.
 //! - [`bounds`]: the answers AoC rejected, and the range they leave open.
 //! - [`decimal`]: decimal integers of any size, for answers and bounds.
-//! - [`runner`]: runs a binary on every case with a time limit and an output
-//!   cap, and checks the real answer against the bounds.
+//! - [`runner`]: the report of a suite run, its outcomes and the output cap;
+//!   the caller runs each case in the container and builds the report.
 //! - [`container`]: the container command that runs a solution binary off
 //!   the host, and the command that stops it.
 
@@ -20,5 +20,5 @@ pub mod suite;
 pub use bounds::{Bounds, Rejection};
 pub use container::{container_command, container_stop_command};
 pub use error::Error;
-pub use runner::{CaseResult, OUTPUT_CAP, Outcome, Report, run_suite, run_suite_with_real};
+pub use runner::{CaseResult, OUTPUT_CAP, Outcome, Report};
 pub use suite::{Case, Suite};
