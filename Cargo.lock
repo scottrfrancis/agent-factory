@@ -24,6 +24,7 @@ version = "0.1.0"
 dependencies = [
  "acceptance",
  "aoc-client",
+ "control-tower",
  "factory-core",
  "poller",
  "serde_json",
@@ -50,10 +51,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "control-tower"
+version = "0.1.0"
+dependencies = [
+ "factory-core",
+ "serde_json",
+]
+
+[[package]]
 name = "controller"
 version = "0.1.0"
 dependencies = [
  "acceptance",
+ "control-tower",
  "factory-core",
  "poller",
  "serde_json",

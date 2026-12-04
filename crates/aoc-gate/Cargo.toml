@@ -18,6 +18,7 @@ path = "src/main.rs"
 acceptance = { path = "../acceptance" }
 aoc-client = { path = "../aoc-client" }
 factory-core = { path = "../factory-core" }
+control-tower = { path = "../control-tower" }
 poller = { path = "../poller" }
 serde_json = "1"
 thiserror = "2"

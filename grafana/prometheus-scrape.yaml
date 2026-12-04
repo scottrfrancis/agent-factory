@@ -1,0 +1,11 @@
+# The two scrape targets for mini's prometheus.yml, to add once Scott approves. The status
+# servers send `metrics` as a plain file, so the job names the text format to fall back to.
+scrape_configs:
+  - job_name: af-status
+    metrics_path: /metrics
+    scrape_interval: 15s
+    fallback_scrape_protocol: PrometheusText0.0.4
+    static_configs:
+      - targets:
+          - dev.local:9466
+          - hasami.local:9466

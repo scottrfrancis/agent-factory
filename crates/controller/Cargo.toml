@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 factory-core = { path = "../factory-core" }
+control-tower = { path = "../control-tower" }
 acceptance = { path = "../acceptance" }
 poller = { path = "../poller" }
 serde_json = "1"

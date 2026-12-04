@@ -1,0 +1,14 @@
+# Provisions grafana/aoc-factory.json on mini into its own folder. The anonymous Viewer
+# role's access to that folder is removed by hand after the first load (docs/control-tower.md,
+# "Steps on mini").
+apiVersion: 1
+
+providers:
+  - name: aoc-factory
+    folder: AoC Factory
+    folderUid: aoc-factory
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/dashboards/aoc-factory

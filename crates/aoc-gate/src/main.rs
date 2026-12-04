@@ -3,7 +3,9 @@
 //! next puzzle result in the data repo. One pass per run. It wires the real
 //! clean container (Docker with the toolchain image and no network), `gh`,
 //! git, `cargo mutants` and `aoc-intake part2` into the library, and prints
-//! one validated word: the verdict, `idle`, `stopped` or `failed`.
+//! one validated word: the verdict, `idle`, `stopped` or `failed`. After each
+//! pass it rewrites `~/af/status/` for the Control Tower: the line, the job's
+//! last run and the item's state from the verdict word.
 //!
 //! Environment, from `~/.config/agent-factory/env`: `GH_TOKEN` (the bot
 //! account), `AOC_SESSION` and `AOC_USER_AGENT` for the puzzle path, and
@@ -18,10 +20,12 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aoc_client::{Client, Curl};
+use aoc_gate::status;
 use aoc_gate::{
     BuildChecks, BuildJob, Change, ChangeKind, Checkout, Error, Gate, Github, Intake, Mutant, PuzzleJob, RunOutput,
     Sandbox, ThreadComment, other_candidates, parse_missed, pending_result,
 };
+use control_tower::Tower;
 use factory_core::{BuildIssue, HASAMI_ACCOUNT, PuzzleIssue, SCOTT_ACCOUNT};
 use serde_json::Value;
 
@@ -71,8 +75,18 @@ fn env() -> Result<Env, Error> {
     Ok(Env { af, image })
 }
 
+/// What a pass leaves on the Control Tower: the item's kind, its id and the verdict word.
+type Shown = Option<(&'static str, String, String)>;
+
 fn run_build() -> Result<String, Error> {
     let env = env()?;
+    let mut shown = None;
+    let result = build_pass(&env, &mut shown);
+    show(&env.af, "gate-build", &shown, result.is_ok());
+    result
+}
+
+fn build_pass(env: &Env, shown: &mut Shown) -> Result<String, Error> {
     let gate = Gate::new(env.af.clone());
     if poller::stop_requested(&env.af) {
         return Ok("stopped".into());
@@ -90,6 +104,9 @@ fn run_build() -> Result<String, Error> {
         let gh = GhGithub { repo: FACTORY_REPO };
         let out = gate.check_build(&checks, &gh, &job)?;
         let _ = fs::remove_dir_all(&work);
+        if let Some(v) = &out.verdict {
+            *shown = Some(("build", job.id.clone(), v.result.clone()));
+        }
         return Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped));
     }
     Ok("idle".into())
@@ -97,6 +114,13 @@ fn run_build() -> Result<String, Error> {
 
 fn run_puzzle() -> Result<String, Error> {
     let env = env()?;
+    let mut shown = None;
+    let result = puzzle_pass(&env, &mut shown);
+    show(&env.af, "gate-puzzle", &shown, result.is_ok());
+    result
+}
+
+fn puzzle_pass(env: &Env, shown: &mut Shown) -> Result<String, Error> {
     let gate = Gate::new(env.af.clone());
     if poller::stop_requested(&env.af) {
         return Ok("stopped".into());
@@ -120,9 +144,21 @@ fn run_puzzle() -> Result<String, Error> {
         let intake = IntakeBin;
         let out = gate.check_puzzle(&client, &sandbox, &gh, &intake, &job)?;
         let _ = fs::remove_dir_all(&work);
+        if let Some(v) = &out.verdict {
+            *shown = Some(("part", status::part_item(body.day, body.part), v.result.clone()));
+        }
         return Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped));
     }
     Ok("idle".into())
+}
+
+/// Writes the pass to `~/af/status/` for the Control Tower. Best effort: a status directory
+/// that cannot be written never changes the pass's word or exit code.
+fn show(af: &Path, job: &str, shown: &Shown, ok: bool) {
+    let Ok(mut tower) = Tower::new(&af.join(status::STATUS_DIR), "hasami") else { return };
+    tower.set_now(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+    let item = shown.as_ref().map(|(k, id, v)| (*k, id.as_str(), v.as_str()));
+    status::report(&mut tower, job, poller::stop_requested(af), item, ok);
 }
 
 /// A verdict word from the fixed list, or `stopped` or `idle`.

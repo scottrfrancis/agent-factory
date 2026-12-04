@@ -5,14 +5,19 @@
 //! the next build issue, runs the validator and then rig A in containers on
 //! the rigs' network, checks that the acceptance tests fail on the base
 //! commit, that the solver left them alone and that the workspace passes,
-//! pushes the branch and comments the result for hasami's gate.
+//! pushes the branch and comments the result for hasami's gate. A pass that
+//! acts rewrites `~/af/status/` for the Control Tower as it goes: the line,
+//! the build's state, the run in progress, the time in each stage and the
+//! attempt's event.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use control_tower::Tower;
 use controller::github::GhCli;
 use controller::{
     BuildAction, DockerRunner, Error, IssueView, Limits, Posted, RunResult, RunSpec, Runner,
@@ -239,9 +244,34 @@ struct Run<'a> {
     spec: String,
     attempt: u32,
     verdict: Option<String>,
+    tower: RefCell<Option<Tower>>,
 }
 
 impl Run<'_> {
+    /// Updates the Control Tower, best effort: a status write never fails a run.
+    fn show(&self, f: impl FnOnce(&mut Tower)) {
+        if let Some(t) = self.tower.borrow_mut().as_mut() {
+            t.set_now(now());
+            f(t);
+        }
+    }
+
+    /// Marks a rig's run as the one in progress.
+    fn show_run(&self, state: &str, rig: &str, model: &str) {
+        self.show(|t| {
+            let _ = t.set_item_state("build", &self.id, state);
+            let _ = t.set_run_active(&self.id, rig, "claude-code", model);
+        });
+    }
+
+    /// Ends the run in progress and records how long its stage took.
+    fn show_done(&self, stage: &str, started: Instant) {
+        self.show(|t| {
+            let _ = t.clear_run();
+            let _ = t.set_stage_seconds(&self.id, stage, started.elapsed().as_secs_f64());
+        });
+    }
+
     fn go(&self, run_dir: &Path, ws: &Path) -> Result<(), String> {
         let cfg = self.cfg;
         let ws_s = ws.display().to_string();
@@ -259,9 +289,12 @@ impl Run<'_> {
         ));
         let (id, title, attempt) = (&self.id, &self.title, self.attempt);
 
+        let started = Instant::now();
+        self.show_run("suite", "validator", VALIDATOR_MODEL);
         let prompt = format!("You are the validator for build issue {id} ({title}) in this repository. Read CLAUDE.md first. The spec is {spec_text}. Write the acceptance tests for it and nothing else: Rust integration tests under crates/<crate>/tests/ for the crate this issue builds, even when that crate does not exist yet. Do not write implementation code, Cargo.toml files or any other file. The tests must fail now and pass once the spec is implemented, and they may use only the standard library and the crates CLAUDE.md allows. {feedback}");
         let v = run_rig(cfg, run_dir, ws, &format!("af-{id}-{attempt}-validator"), "validator", VALIDATOR_MODEL, &cfg.validator_key, cfg.validator_tokens, &prompt)?;
         log(cfg, &format!("{id} attempt {attempt}: validator {:?}", v.status));
+        self.show_done("suite", started);
 
         // Keep the acceptance tests and discard anything else the validator wrote.
         git(ws, &["add", "-A"])?;
@@ -283,9 +316,16 @@ impl Run<'_> {
         verify_red(&exec, &tests_commit, &tests).map_err(|e| e.to_string())?;
         log(cfg, &format!("{id} attempt {attempt}: red on the base commit"));
 
+        let started = Instant::now();
+        self.show_run("solving", "rig-a", SOLVER_MODEL);
         let prompt = format!("You are rig A, the solver for build issue {id} ({title}) in this repository. Read CLAUDE.md first. Build {spec_text}. The acceptance tests are {} and you must not change them. If a test sits in a crate that does not exist yet, create that crate and add it to the workspace members. Write the code until cargo test --offline --workspace passes for the whole workspace, then stop. Leave your changes uncommitted in the working tree. {feedback}", tests.join(" "));
         let s = run_rig(cfg, run_dir, ws, &format!("af-{id}-{attempt}-solver"), "rig-a", SOLVER_MODEL, &cfg.solver_key, cfg.solver_tokens, &prompt)?;
         log(cfg, &format!("{id} attempt {attempt}: solver {:?}", s.status));
+        self.show_done("solve", started);
+        let started = Instant::now();
+        self.show(|t| {
+            let _ = t.set_item_state("build", id, "checking");
+        });
 
         let base_tree = run_dir.join("tests-tree");
         git(ws, &["worktree", "add", "-q", "--detach", &base_tree.display().to_string(), &tests_commit])?;
@@ -305,6 +345,10 @@ impl Run<'_> {
             return Err(format!("not green: cargo test fails on {commit}"));
         }
         log(cfg, &format!("{id} attempt {attempt}: green on {commit}"));
+        self.show(|t| {
+            let _ = t.set_stage_seconds(id, "check", started.elapsed().as_secs_f64());
+            let _ = t.event_attempt(id, attempt, "green");
+        });
 
         git(ws, &["push", "-q", "origin", &branch])?;
         let comment = ResultComment {
@@ -322,6 +366,9 @@ impl Run<'_> {
         if posted == Posted::New {
             log(cfg, &format!("{id} attempt {attempt}: result commented on #{}", self.issue));
         }
+        self.show(|t| {
+            let _ = t.set_item_state("build", id, "gate");
+        });
         let counters = |r: &RunResult| json!({
             "status": format!("{:?}", r.status), "turns": r.counters.turns, "tool_calls": r.counters.tool_calls,
             "test_runs": r.counters.test_runs, "failed_builds": r.counters.failed_builds,
@@ -345,16 +392,30 @@ fn append(path: &Path, line: &str) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn stop_line(cfg: &Config, why: &str) {
+/// Opens the Control Tower in `~/af/status/`, or `None` when the directory cannot be
+/// written; status writes never stop a pass. An idle pass opens none, so the last state
+/// shown stays until something changes.
+fn tower(cfg: &Config) -> Option<Tower> {
+    let mut t = Tower::new(&cfg.home.join("status"), "dev").ok()?;
+    t.set_now(now());
+    let _ = t.set_line_stopped(cfg.home.join("STOP").exists());
+    Some(t)
+}
+
+fn stop_line(cfg: &Config, why: &str, tower: Option<&mut Tower>) {
     log(cfg, &format!("line stop: {why}"));
     let _ = fs::write(cfg.home.join("STOP"), format!("{why}\n"));
+    if let Some(t) = tower {
+        t.set_now(now());
+        let _ = t.set_line_stopped(true);
+    }
 }
 
 fn pass(cfg: &Config) -> Result<(), String> {
     match next_build_action(&list_build_issues()?) {
         BuildAction::Idle | BuildAction::Wait { .. } => Ok(()),
         BuildAction::Stop { id, reason } => {
-            stop_line(cfg, &format!("{id}: {reason}"));
+            stop_line(cfg, &format!("{id}: {reason}"), tower(cfg).as_mut());
             Ok(())
         }
         BuildAction::Run { issue, id, title, spec, attempt, verdict } => {
@@ -363,7 +424,7 @@ fn pass(cfg: &Config) -> Result<(), String> {
             let ws = cfg.home.join(format!("work/{id}-{attempt}-{ts}"));
             fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
             log(cfg, &format!("{id} attempt {attempt}: start (issue #{issue})"));
-            let run = Run { cfg, issue, id: id.clone(), title, spec, attempt, verdict };
+            let run = Run { cfg, issue, id: id.clone(), title, spec, attempt, verdict, tower: RefCell::new(tower(cfg)) };
             if let Err(why) = run.go(&run_dir, &ws) {
                 log(cfg, &format!("{id} attempt {attempt}: {why}"));
                 let _ = fs::write(run_dir.join("failed"), format!("{why}\n"));
@@ -371,8 +432,13 @@ fn pass(cfg: &Config) -> Result<(), String> {
                 let n_file = cfg.home.join(format!("records/{id}.local-failures"));
                 let n: u32 = fs::read_to_string(&n_file).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0) + 1;
                 let _ = fs::write(&n_file, format!("{n}\n"));
+                run.show(|t| {
+                    let _ = t.clear_run();
+                    let _ = t.event_attempt(&id, attempt, "red");
+                    let _ = t.set_item_state("build", &id, "waiting");
+                });
                 if controller::rerun_decision(n) == controller::Rerun::StopLine {
-                    stop_line(cfg, &format!("three local failures on {id}"));
+                    stop_line(cfg, &format!("three local failures on {id}"), run.tower.borrow_mut().as_mut());
                 }
                 return Err(why);
             }
