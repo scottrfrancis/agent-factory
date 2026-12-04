@@ -446,6 +446,10 @@ Deterministic code handles everything that has a fixed answer: AoC responses, ex
 
 The LEV notes in the blogs repo (`lev/` on branch `research/local-vlm-vla`) cover typed-decision classifiers run locally, and the `jevmock` tool there could be the first one tried.
 
+## Future work
+
+- **Control Tower.** A live page on the LAN that shows the queue, the run in progress, the checks and verdicts, spend against the caps, and any line stop, from status files each host writes with allowlisted fields only. The draft spec is [`docs/control-tower.md`](control-tower.md), and the research is blogs note 07. Once Scott approves it, it becomes a section of this plan and one build issue after B-05, B-06 and B-08.
+
 ## Build schedule
 
 | Day | Work |
