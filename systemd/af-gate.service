@@ -1,0 +1,6 @@
+[Unit]
+Description=agent-factory gate on hasami, build path, one pass (built by B-06)
+
+[Service]
+Type=oneshot
+ExecStart=%h/af/bin/aoc-gate build

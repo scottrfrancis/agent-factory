@@ -1,4 +1,5 @@
-# The two scrape targets for mini's prometheus.yml, to add once Scott approves. The status
+# The scrape job in mini's prometheus.yml (added 2026-12-04). Targets are IP addresses, since
+# mini's containers cannot resolve .local names. The status
 # servers send `metrics` as a plain file, so the job names the text format to fall back to.
 scrape_configs:
   - job_name: af-status
@@ -6,6 +7,9 @@ scrape_configs:
     scrape_interval: 15s
     fallback_scrape_protocol: PrometheusText0.0.4
     static_configs:
-      - targets:
-          - dev.local:9466
-          - hasami.local:9466
+      - targets: ["192.168.4.5:9466"]
+        labels:
+          instance: "dev.local"
+      - targets: ["192.168.7.237:9466"]
+        labels:
+          instance: "hasami.local"

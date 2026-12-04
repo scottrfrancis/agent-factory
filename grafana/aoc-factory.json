@@ -125,7 +125,7 @@
           "source": "url",
           "parser": "backend",
           "format": "table",
-          "url": "http://dev.local:9466/status.json",
+          "url": "http://192.168.4.5:9466/status.json",
           "root_selector": "events",
           "columns": [
             { "selector": "time", "text": "Time", "type": "timestamp_epoch_s" },
@@ -149,7 +149,7 @@
           "source": "url",
           "parser": "backend",
           "format": "table",
-          "url": "http://hasami.local:9466/status.json",
+          "url": "http://192.168.7.237:9466/status.json",
           "root_selector": "events",
           "columns": [
             { "selector": "time", "text": "Time", "type": "timestamp_epoch_s" },
@@ -328,7 +328,7 @@
           "source": "url",
           "parser": "backend",
           "format": "table",
-          "url": "http://dev.local:9466/status.json",
+          "url": "http://192.168.4.5:9466/status.json",
           "root_selector": "queue",
           "columns": [
             { "selector": "item", "text": "Item", "type": "string" },

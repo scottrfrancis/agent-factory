@@ -41,9 +41,11 @@ mini's Grafana lets anyone on the LAN view without signing in, and it is embedde
 
 `#factory-talk` stays the one place alerts arrive, through hasami's Beaufort bot. Grafana alerting is not used for the factory, so the dashboard and Slack never disagree about what was announced.
 
-## Steps on mini, for Scott to approve
+## Steps on mini, done on 2026-12-04 with Scott's approval
 
-1. Install the Infinity plugin, at a pinned version.
+Backups of the two edited files on mini end in `.bak-aoc-20261204-1419`.
+
+1. Install the Infinity plugin, at a pinned version: 4.1.8, through `GF_PLUGINS_PREINSTALL_SYNC`.
 2. Add two scrape targets to `prometheus.yml`: dev.local and hasami on port 9466, path `/metrics`.
 3. Provision the Infinity data source and `grafana/aoc-factory.json` from this repo.
 4. Put the dashboard in its own folder and remove the anonymous Viewer role's access to it.
