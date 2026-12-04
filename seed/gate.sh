@@ -13,6 +13,9 @@ REPO="scottrfrancis/agent-factory"
 AF="${AF_HOME:-$HOME/af}"
 TOOLCHAIN_IMAGE="af-toolchain:stage0"
 # A build branch may not change what runs on the hosts or what the rigs are told.
+# A build may add test files, but not change or delete one that exists on the base commit.
+MERGED_TEST_RE='^crates/[^/]+/tests/'
+TEST_EDIT_EXCEPTION=B-15
 OUT_OF_SCOPE_RE='^(\.github/|seed/|images/|docs/|CLAUDE\.md$|AGENTS\.md$|\.gitignore$|config/(litellm|proxy-compose)\.yaml$)'
 
 mkdir -p "$AF/logs" "$AF/gate" "$AF/records"
@@ -58,6 +61,10 @@ git merge-base --is-ancestor "$base" "$commit" || verdict mismatch
 for t in $tests; do git cat-file -e "$commit:$t" 2> /dev/null || verdict mismatch; done
 
 if [ "$id" != B-11 ] && git diff --name-only "$base" "$commit" | grep -qE "$OUT_OF_SCOPE_RE"; then
+  verdict out-of-scope
+fi
+if [ "$id" != "$TEST_EDIT_EXCEPTION" ] \
+  && git diff --no-renames --diff-filter=MDT --name-only "$base" "$commit" | grep -qE "$MERGED_TEST_RE"; then
   verdict out-of-scope
 fi
 

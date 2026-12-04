@@ -22,6 +22,8 @@ SOLVER_BUDGET_USD=12
 RIG_TIMEOUT_S=2700
 PROXY="http://127.0.0.1:4400"
 TEST_PATH_RE='^crates/[a-z0-9-]+/tests/[A-Za-z0-9_-]+\.rs$'
+MERGED_TEST_RE='^crates/[^/]+/tests/'
+TEST_EDIT_EXCEPTION=B-15
 
 mkdir -p "$AF/logs" "$AF/work" "$AF/records" "$AF/tmp"
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$AF/logs/factory.log"; }
@@ -138,6 +140,10 @@ run_rig solver "$LITELLM_KEY_RIG_A" "$SOLVER_MODEL" "$SOLVER_BUDGET_USD" "$solve
 
 # shellcheck disable=SC2086
 git diff --quiet "$tests_commit" -- $tests || fail "the solver changed the acceptance tests"
+if [ "$id" != "$TEST_EDIT_EXCEPTION" ] \
+  && git diff --no-renames --diff-filter=MDT --name-only "$base" | grep -qE "$MERGED_TEST_RE"; then
+  fail "the solver changed or deleted an earlier issue's acceptance tests"
+fi
 git add -A
 git diff --cached --quiet && fail "the solver changed nothing"
 git commit -q -m "feat($id): ${title#"$id: "}"
