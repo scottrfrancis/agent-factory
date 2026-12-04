@@ -1,0 +1,23 @@
+[package]
+name = "aoc-gate"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "The gate on hasami: rebuild and run a puzzle candidate and submit its answer, or check and merge a build issue's branch."
+publish = false
+
+[lib]
+name = "aoc_gate"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aoc-gate"
+path = "src/main.rs"
+
+[dependencies]
+acceptance = { path = "../acceptance" }
+aoc-client = { path = "../aoc-client" }
+factory-core = { path = "../factory-core" }
+poller = { path = "../poller" }
+serde_json = "1"
+thiserror = "2"

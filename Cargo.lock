@@ -19,6 +19,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aoc-gate"
+version = "0.1.0"
+dependencies = [
+ "acceptance",
+ "aoc-client",
+ "factory-core",
+ "poller",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "aoc-intake"
 version = "0.1.0"
 dependencies = [
