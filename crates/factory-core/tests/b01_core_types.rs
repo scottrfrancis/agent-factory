@@ -82,7 +82,7 @@ fn build_issue_rejects_missing_duplicate_and_unknown_fields() {
 
 fn puzzle_result() -> String {
     format!(
-        "factory-result v1\nkind: puzzle\npart: 1\nrig: A\nbranch: day-01-a\nbase: {}\ncommit: {}\nanswer: 1234",
+        "factory-result v1\nkind: puzzle\npart: 1\nrig: rig-a\nbranch: solve/day-01-a\nbase: {}\ncommit: {}\nanswer: 1234",
         h('a'),
         h('b')
     )
@@ -90,7 +90,7 @@ fn puzzle_result() -> String {
 
 fn build_result() -> String {
     format!(
-        "factory-result v1\nkind: build\nrig: A\nbranch: b-05\nbase: {}\ncommit: {}\ntests: crates/controller/tests/b05.rs",
+        "factory-result v1\nkind: build\nrig: rig-a\nbranch: build/b-05\nbase: {}\ncommit: {}\ntests: crates/controller/tests/b05.rs",
         h('a'),
         h('b')
     )
@@ -101,8 +101,8 @@ fn result_puzzle_round_trips() {
     let r = ResultComment::parse(SCOTT, &puzzle_result()).expect("valid");
     assert_eq!(r.kind, "puzzle");
     assert_eq!(r.part, Some(1));
-    assert_eq!(r.rig, "A");
-    assert_eq!(r.branch, "day-01-a");
+    assert_eq!(r.rig, "rig-a");
+    assert_eq!(r.branch, "solve/day-01-a");
     assert_eq!(r.base, h('a'));
     assert_eq!(r.commit, h('b'));
     assert_eq!(r.answer.as_deref(), Some("1234"));
@@ -254,13 +254,13 @@ fn verdict_rejects_bad_hash_and_answer() {
 // ---------- rig config ----------
 
 const RIGS: &str = r#"
-[rigs.A]
+[rigs.a]
 harness = "claude-code"
 model = "opus-5.5"
 provider = "anthropic"
 effort = "high"
 
-[rigs.C]
+[rigs.c]
 harness = "pi"
 model = "coder"
 provider = "omlx"
@@ -270,12 +270,12 @@ provider = "omlx"
 fn rig_config_parses_and_round_trips() {
     let c = RigConfig::parse(RIGS).expect("valid");
     assert_eq!(c.rigs.len(), 2);
-    let a = c.rigs.iter().find(|r| r.name == "A").expect("rig A");
+    let a = c.rigs.iter().find(|r| r.name == "a").expect("rig A");
     assert_eq!(a.harness, "claude-code");
     assert_eq!(a.model, "opus-5.5");
     assert_eq!(a.provider, "anthropic");
     assert_eq!(a.effort.as_deref(), Some("high"));
-    let cc = c.rigs.iter().find(|r| r.name == "C").expect("rig C");
+    let cc = c.rigs.iter().find(|r| r.name == "c").expect("rig C");
     assert_eq!(cc.effort, None);
     assert_eq!(RigConfig::parse(&c.render()).unwrap(), c);
 }
