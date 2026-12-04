@@ -64,6 +64,8 @@ input: 2026/day-05/input.txt
 url: https://adventofcode.com/2026/day/5
 ```
 
+A dry run adds one more field, `dry-run: yes`, and names an input under `dryrun/` ([Dry run](#dry-run)). A puzzle issue's block may carry that field and no other optional field.
+
 dev's result comment names one candidate:
 
 ```
@@ -191,6 +193,8 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-14 | The Control Tower: the metrics and status writers in the controller and the gate, the status servers, and the `AoC Factory` dashboard | [Control Tower](#control-tower) | B-05, B-06, B-08 | |
 | B-15 | Retire the acceptance crate's host runner: remove it, and replace the B-02 tests that use it with tests of the container command | [Acceptance suite](#acceptance-suite) | B-13 | |
 | B-16 | The controller records cargo's standard output, where a failing test's message goes, beside its errors in the run record | [Controller](#controller) | B-14 | |
+| B-17 | The controller program's puzzle pass: puzzle issues, the suite, every rig in `rigs.toml`, results and bounds | [Controller](#controller) | B-16 | |
+| B-18 | The dry run: the dry-run field, intake's `dryrun` mode, and the gate's verdict from known answers | [Dry run](#dry-run) | B-17 | |
 
 B-10 is configuration, so its tests are smoke checks on hasami.
 
@@ -213,7 +217,7 @@ Each build issue runs the validator and one solver. The plan estimated $5 to $10
 - a rig name matches `^[a-z][a-z0-9-]{0,31}$`;
 - a branch matches `^(build|solve)/[A-Za-z0-9][A-Za-z0-9-]{0,62}$`;
 - an acceptance test path matches `^crates/[a-z0-9-]+/tests/[A-Za-z0-9_-]+\.rs$`;
-- a build id matches `^B-[0-9]{2}$`, a day is 1 to 25, a part is 1 or 2, and an input path is `2026/day-NN/input.txt`;
+- a build id matches `^B-[0-9]{2}$`, a day is 1 to 25, a part is 1 or 2, and an input path is `2026/day-NN/input.txt`, or `dryrun/YYYY/day-NN/input.txt` only on an issue with `dry-run: yes`;
 - no value starts with `-`, so none can be read as an option.
 
 A near miss fails each rule: an account that only starts with the expected one, a header with a longer version such as `v10`, prose before the header or between fields, a line without `: `, an empty value, a hash of 39 or 41 characters or with an uppercase letter, and a branch or rig name with a space, a `..`, a `$` or a leading `-`. The run record writes only rows it can read back: an answer that fails its pattern is recorded as absent, with the verdict `invalid-answer`. Tests cover a round trip of every format, one rejection for each rule, and each near miss named here.
@@ -242,9 +246,9 @@ On both hosts, in `poller`. A poller reads issues or comments on a cadence and s
 
 ### Controller
 
-On dev. A Rust program that owns the control flow, so no model decides what happens next ([ADR-0005](decisions/ADR-0005-coded-controller-first.md)). It runs natively on dev.local as `scott`, and it is the only process there that holds Scott's gh login or talks to Docker; every rig runs in a container it starts. Its poller reads the issues with Scott's gh login, and the controller builds each run's workspace from the issue and the committed input. It starts the validator and one run per solver rig from `rigs.toml`, each a fresh one-shot container running the harness headless on the task contract. It runs each harness with streaming output (Claude Code with `--output-format stream-json --verbose`, pi with `--mode json`), writes each stream to the run directory, and keeps counters from it for the record and the [Control Tower](control-tower.md): turns, tool calls, test runs, failed builds and the last event. It enforces a wall-clock limit per part and a token budget per run through the proxy, and caps retries. It runs each solver's binary against the validator's suite, only through the acceptance runner's container and never on the host, and it passes nothing from its own environment into any container except a rig's proxy key and base URL. It pushes each passing crate and its record to a branch of `agent-factory-data`, and writes the result comment. It reads hasami's verdict comments and turns each rejection into bounds and reruns. For a build issue it follows [How a build issue runs](#how-a-build-issue-runs). It follows Greg Herlein's `factory.sh` pattern (blogs note 03). Starting a run is a Strategy behind one Rust trait, so a Docker runner and an AX runner are interchangeable.
+On dev. A Rust program that owns the control flow, so no model decides what happens next ([ADR-0005](decisions/ADR-0005-coded-controller-first.md)). It runs natively on dev.local as `scott`, and it is the only process there that holds Scott's gh login or talks to Docker; every rig runs in a container it starts. Its poller reads the issues with Scott's gh login, and the controller builds each run's workspace from the issue and the committed input. The `controller` program runs two passes each tick: the build pass over the factory repo's `build` issues, then the puzzle pass over the data repo's open `puzzle` issues. B-05 built the puzzle pieces into the library; the program has to call them. For a puzzle it starts the validator and one run per solver rig from `config/rigs.toml`, each rig with its own key `LITELLM_KEY_<NAME>`, each a fresh one-shot container running the harness headless on the task contract. It runs each harness with streaming output (Claude Code with `--output-format stream-json --verbose`, pi with `--mode json`), writes each stream to the run directory, and keeps counters from it for the record and the [Control Tower](control-tower.md): turns, tool calls, test runs, failed builds and the last event. It enforces a wall-clock limit per part and a token budget per run through the proxy, and caps retries. It runs each solver's binary against the validator's suite, only through the acceptance runner's container and never on the host, and it passes nothing from its own environment into any container except a rig's proxy key and base URL. It pushes each passing crate and its record to a branch of `agent-factory-data`, and writes the result comment. It reads hasami's verdict comments and turns each rejection into bounds and reruns. For a build issue it follows [How a build issue runs](#how-a-build-issue-runs). It follows Greg Herlein's `factory.sh` pattern (blogs note 03). Starting a run is a Strategy behind one Rust trait, so a Docker runner and an AX runner are interchangeable.
 
-Tests cover a rig container spec that carries no `GH_TOKEN`, no gh config mount and no Docker socket mount, a solver binary's container with no network and an empty environment, counters read from a recorded event stream, a failing test's message kept in the run record, a run stopped at its wall-clock limit and at its token budget, a rejection turned into bounds, an answer that fails the suite never being commented, a build issue whose acceptance tests pass on the base commit, and a restart that does not comment the same result twice.
+Tests cover a rig container spec that carries no `GH_TOKEN`, no gh config mount and no Docker socket mount, a solver binary's container with no network and an empty environment, counters read from a recorded event stream, a failing test's message kept in the run record, the program's puzzle pass end to end with a fake runner and a fake `gh` (an open puzzle issue in, every rig in `rigs.toml` started, only a suite-passing answer commented, the result comment in its exact format), a run stopped at its wall-clock limit and at its token budget, a rejection turned into bounds, an answer that fails the suite never being commented, a build issue whose acceptance tests pass on the base commit, and a restart that does not comment the same result twice.
 
 ### Rigs
 
@@ -277,6 +281,17 @@ Tests cover a rebuilt binary that prints a different answer, a part already acce
 ### Publish
 
 `aoc-publish`, on hasami. It writes each night's records, answers and scoreboard to the private data repo. Once the day is over, at the next unlock, it opens one PR in the public repo from hasami's GitHub account, with each passing solution's `src/` and a scoreboard without answers. Its filter copies only `src/` and the scoreboard, and fails the PR if any accepted answer appears in what it would publish. Rig C's solutions wait on AI-014. Tests cover a crate whose `tests/` must not be copied and a scoreboard that leaks an answer.
+
+### Dry run
+
+A dry run sends a past puzzle with a known answer through the whole loop without contacting AoC: intake, the validator's suite, every rig, the controller's result, the gate's rebuild, and a verdict. Its material sits in the data repo under `dryrun/YYYY/day-NN/`: `part1.md` and `puzzle.md` (the text of part 1, and of both parts), `input.txt`, and `answers.json` with the known answers, which no rig reads.
+
+- `aoc-intake dryrun YYYY DD` opens the part 1 issue from that material, with `dry-run: yes`, the input path under `dryrun/` and `part1.md` as the puzzle text. It sends no request to AoC.
+- The controller treats a dry-run issue like any other puzzle issue. The rigs see only the puzzle text and the input.
+- The gate rebuilds and runs the named commit as for any puzzle. For a dry-run issue it compares the answer with `answers.json` in place of submitting, and answers `accepted`, or `too-high`, `too-low` or `wrong` when the answer is numeric and differs. After part 1 is accepted, it opens the part 2 dry-run issue from `puzzle.md` in place of fetching the page.
+- A dry-run issue never counts toward the line stop's wrong submissions, the scoreboard or the stars.
+
+Tests cover a dry-run issue that sends no request to AoC (the fake client records none), each verdict from the known answer, the part 2 issue opened from the committed text, and a dry-run field on an issue whose input path is under `2026/`, which is rejected.
 
 ### Record
 
