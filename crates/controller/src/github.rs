@@ -1,0 +1,116 @@
+//! The controller's side of the issue thread on GitHub.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use factory_core::{ResultComment, SCOTT_ACCOUNT};
+use serde_json::Value;
+
+use crate::Error;
+
+/// The issue-thread calls the controller makes with Scott's gh login.
+pub trait Github {
+    /// Every comment on the issue, oldest first.
+    fn comments(&self, issue: u64) -> Result<Vec<poller::Comment>, Error>;
+    fn post_comment(&self, issue: u64, body: &str) -> Result<(), Error>;
+}
+
+/// Whether [`post_result`] wrote a comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Posted {
+    New,
+    AlreadyThere,
+}
+
+/// Posts the result comment unless Scott's account already posted an
+/// identical result on the issue, so a restart never comments twice. The
+/// issue, not the controller's memory, is the record of what was posted.
+pub fn post_result<G: Github + ?Sized>(gh: &G, issue: u64, comment: &ResultComment) -> Result<Posted, Error> {
+    let body = comment.render();
+    let parsed = ResultComment::parse(SCOTT_ACCOUNT, &body).map_err(|e| Error::Format(e.to_string()))?;
+    if &parsed != comment {
+        return Err(Error::Format("the comment does not round-trip".into()));
+    }
+    let already = gh.comments(issue)?.iter().any(|c| {
+        c.author == SCOTT_ACCOUNT && ResultComment::parse(&c.author, &c.body).is_ok_and(|r| &r == comment)
+    });
+    if already {
+        return Ok(Posted::AlreadyThere);
+    }
+    gh.post_comment(issue, &body)?;
+    Ok(Posted::New)
+}
+
+/// [`Github`] through the `gh` CLI and the login it already holds.
+#[derive(Debug, Clone)]
+pub struct GhCli {
+    /// `owner/name`.
+    pub repo: String,
+}
+
+impl GhCli {
+    fn gh(&self, args: &[&str], stdin: Option<&str>) -> Result<String, Error> {
+        let mut child = Command::new("gh")
+            .args(args)
+            .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| Error::Github(format!("gh: {e}")))?;
+        if let Some(text) = stdin {
+            let mut pipe = child.stdin.take().expect("stdin is piped");
+            pipe.write_all(text.as_bytes()).map_err(|e| Error::Github(format!("gh stdin: {e}")))?;
+        }
+        let out = child.wait_with_output().map_err(|e| Error::Github(format!("gh: {e}")))?;
+        if !out.status.success() {
+            return Err(Error::Github(format!("gh {} exited {}", args.first().unwrap_or(&""), out.status)));
+        }
+        String::from_utf8(out.stdout).map_err(|_| Error::Github("gh printed invalid UTF-8".into()))
+    }
+}
+
+/// Reads one comment per line, as `--jq '.[] | {id, author: .user.login, body}'` prints them.
+pub fn parse_comment_lines(text: &str) -> Result<Vec<poller::Comment>, Error> {
+    let mut out = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let v: Value = serde_json::from_str(line).map_err(|e| Error::Github(format!("comment JSON: {e}")))?;
+        let (Some(id), Some(author), Some(body)) =
+            (v["id"].as_u64(), v["author"].as_str(), v["body"].as_str())
+        else {
+            return Err(Error::Github("a comment lacks id, author or body".into()));
+        };
+        out.push(poller::Comment { id, author: author.into(), body: body.into() });
+    }
+    Ok(out)
+}
+
+impl Github for GhCli {
+    fn comments(&self, issue: u64) -> Result<Vec<poller::Comment>, Error> {
+        let path = format!("repos/{}/issues/{issue}/comments", self.repo);
+        let text = self.gh(
+            &["api", "--paginate", &path, "--jq", ".[] | {id, author: .user.login, body}"],
+            None,
+        )?;
+        parse_comment_lines(&text)
+    }
+
+    fn post_comment(&self, issue: u64, body: &str) -> Result<(), Error> {
+        let n = issue.to_string();
+        self.gh(&["issue", "comment", &n, "--repo", &self.repo, "--body-file", "-"], Some(body))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comment_lines_parse() {
+        let text = "{\"id\":7,\"author\":\"a\",\"body\":\"x\\ny\"}\n\n{\"id\":8,\"author\":\"b\",\"body\":\"\"}\n";
+        let c = parse_comment_lines(text).unwrap();
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0].body, "x\ny");
+        assert!(parse_comment_lines("{\"id\":\"x\"}").is_err());
+    }
+}
