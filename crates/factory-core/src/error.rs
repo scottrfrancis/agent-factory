@@ -27,4 +27,6 @@ pub enum Error {
     RigConfig(String),
     #[error("run record: {0}")]
     RunRecord(String),
+    #[error("record file: {0}")]
+    Io(String),
 }

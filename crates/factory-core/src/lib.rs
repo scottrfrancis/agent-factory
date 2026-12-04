@@ -4,7 +4,8 @@
 //! - [`thread`]: the build and puzzle issue bodies and the result and verdict comments,
 //!   parsed as data-diode allow lists.
 //! - [`rigs`]: the rig config, `config/rigs.toml`.
-//! - [`record`]: the run record's JSONL row.
+//! - [`record`]: the run record's JSONL row, the run directory, the JSONL file
+//!   and the scoreboard.
 
 pub mod error;
 pub mod record;
@@ -12,7 +13,7 @@ pub mod rigs;
 pub mod thread;
 
 pub use error::Error;
-pub use record::RunRecord;
+pub use record::{RunFiles, RunRecord, Scoreboard, append_record, read_records};
 pub use rigs::{Rig, RigConfig};
 pub use thread::{BuildIssue, HASAMI_ACCOUNT, PuzzleIssue, ResultComment, SCOTT_ACCOUNT, Verdict};
 
