@@ -12,6 +12,7 @@
 pub mod build;
 pub mod error;
 pub mod github;
+pub mod part;
 pub mod puzzle;
 pub mod runner;
 pub mod stream;
@@ -23,6 +24,7 @@ pub use build::{
 };
 pub use error::Error;
 pub use github::{Github, Posted, post_result};
+pub use part::{MAX_RUNS, PartPlan, PartState, PartThread, RunState, SolverPlan, plan_part, solve_branch};
 pub use puzzle::{apply_verdict, puzzle_result, run_suite_in_container};
 pub use runner::{
     DockerRunner, Limits, RunResult, RunSpec, RunStatus, Runner, check_limits,

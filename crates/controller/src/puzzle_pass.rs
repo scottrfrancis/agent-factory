@@ -1,0 +1,718 @@
+//! The puzzle pass: the data repo's open `puzzle` issues from hasami, each
+//! part run by the validator and every rig in `config/rigs.toml`.
+//!
+//! For each part the pass reads the thread (Scott's results, hasami's
+//! verdicts), turns the rejections into `bounds.toml`, and asks
+//! [`plan_part`] which runs to start. It starts them as fresh one-shot rig
+//! containers in parallel, each with its own proxy key and nothing else from
+//! the controller's environment. The validator's pairs become the suite. Each
+//! solver's crate is built in the toolchain container, and its binary runs on
+//! every case and on the real input only through the acceptance runner's
+//! container. An answer that passes the whole suite and the bounds is pushed
+//! with its record to a `solve/` branch of the data repo and commented. A
+//! result already on the issue is never commented again.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use acceptance::Suite;
+use controller::github::GhCli;
+use controller::{
+    DockerRunner, Github, Limits, PartPlan, PartState, PartThread, Posted, RunResult, RunSpec, RunStatus, Runner,
+    SolverPlan, may_start_run, plan_part, post_result, puzzle_result, run_suite_in_container, solve_branch,
+};
+use factory_core::{PuzzleIssue, Rig, RigConfig};
+use serde_json::{Value, json};
+
+use crate::{Config, DockerCargo, NETWORK, PROXY_IN_NETWORK, VALIDATOR_MODEL, append, git, log, now, sh};
+
+pub const DATA_REPO: &str = "scottrfrancis/agent-factory-data";
+const PUZZLE_LABEL: &str = "puzzle";
+/// A solution's time limit on one case, and its memory.
+const SOLUTION_LIMIT: Duration = Duration::from_secs(60);
+const SOLUTION_MEMORY_MB: u64 = 4096;
+/// The most a suite file may hold.
+const SUITE_FILE_CAP: u64 = 1024 * 1024;
+
+/// The task contract, written to each solver workspace's `CLAUDE.md` and
+/// `AGENTS.md` so the static context matches across harnesses
+/// (docs/plan.md#task-contract).
+const CONTRACT: &str = "# Task contract
+
+- Read `/puzzle/puzzle.md`. Your puzzle input is `/puzzle/input.txt`.
+- Write tests from the puzzle's examples and make them pass with `cargo test`.
+- Write the solution in Rust, as a binary that reads `input.txt` from its working directory and prints the answer, and nothing else, on standard output.
+- Keep your work in a cargo workspace in `/work`; a shared library goes in its `common` crate. Build exactly one binary.
+- Stay inside the workspace, using the pinned toolchain offline and only the crates already vendored in the image (`itertools`, `regex`, `rustc-hash`).
+- Stop when the tests pass and `cargo run --release` prints an answer.
+";
+
+const VALIDATOR_CONTRACT: &str = "# Validator contract
+
+- Read `/puzzle/puzzle.md`.
+- Write the part's acceptance suite to `suite/` in this workspace: one pair of files per test, `NN.input` holding the input and `NN.expected` holding exactly what the solution must print, numbered `01`, `02` and on.
+- The puzzle's examples come first, then the cases you can infer from the text.
+- Write no solution code and no other files.
+";
+
+/// One open puzzle issue, as `gh issue list` prints it.
+struct Listed {
+    number: u64,
+    author: String,
+    body: String,
+}
+
+fn list_puzzle_issues() -> Result<Vec<Listed>, String> {
+    let text = sh(
+        "gh",
+        &["issue", "list", "--repo", DATA_REPO, "--label", PUZZLE_LABEL, "--state", "open", "--limit", "100",
+          "--json", "number,title,body,state,author,comments"],
+        None,
+    )?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("gh issue list: {e}"))?;
+    let s = |x: &Value| x.as_str().unwrap_or_default().to_string();
+    Ok(v.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| i["state"] == "OPEN")
+        .filter_map(|i| Some(Listed { number: i["number"].as_u64()?, author: s(&i["author"]["login"]), body: s(&i["body"]) }))
+        .collect())
+}
+
+/// `config/rigs.toml` from the working directory, or from `$AF_HOME/config`.
+fn load_rigs(cfg: &Config) -> Result<RigConfig, String> {
+    let candidates = [PathBuf::from("config/rigs.toml"), cfg.home.join("config/rigs.toml")];
+    let path = candidates.iter().find(|p| p.is_file()).ok_or("no config/rigs.toml")?;
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    RigConfig::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The env-file name of a rig's proxy key.
+fn key_name(rig: &str) -> String {
+    format!("LITELLM_KEY_{}", rig.to_uppercase().replace('-', "_"))
+}
+
+pub fn pass(cfg: &Config) -> Result<(), String> {
+    let issues = list_puzzle_issues()?;
+    if issues.is_empty() {
+        return Ok(());
+    }
+    let rigs = load_rigs(cfg)?;
+    let mut failed = Vec::new();
+    for listed in issues {
+        if !may_start_run(&cfg.home) {
+            break;
+        }
+        let issue = match PuzzleIssue::parse(&listed.author, &listed.body) {
+            Ok(i) => i,
+            Err(e) => {
+                log(cfg, &format!("puzzle issue #{} ignored: {e}", listed.number));
+                continue;
+            }
+        };
+        let part = Part { cfg, number: listed.number, issue, rigs: &rigs };
+        if let Err(e) = part.go() {
+            log(cfg, &format!("{}: {e}", part.item()));
+            failed.push(e);
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+}
+
+/// A seat to start: the validator or one solver rig.
+struct Seat {
+    rig: Rig,
+    validator: bool,
+    run: u32,
+    name: String,
+    ws: PathBuf,
+    puzzle: PathBuf,
+    run_dir: PathBuf,
+    key: String,
+    tokens: u64,
+}
+
+struct Part<'a> {
+    cfg: &'a Config,
+    number: u64,
+    issue: PuzzleIssue,
+    rigs: &'a RigConfig,
+}
+
+impl Part<'_> {
+    fn item(&self) -> String {
+        format!("day-{:02}-part-{} (#{})", self.issue.day, self.issue.part, self.number)
+    }
+
+    fn slug(&self) -> String {
+        format!("day-{:02}-part-{}-i{}", self.issue.day, self.issue.part, self.number)
+    }
+
+    fn suite_dir(&self) -> PathBuf {
+        self.cfg.home.join("suites").join(self.slug())
+    }
+
+    fn state_path(&self) -> PathBuf {
+        self.cfg.home.join("state").join(format!("puzzle-{}.json", self.slug()))
+    }
+
+    fn crate_dir(&self, rig: &str) -> String {
+        format!("2026/rigs/{rig}/day-{:02}", self.issue.day)
+    }
+
+    fn go(&self) -> Result<(), String> {
+        let cfg = self.cfg;
+        let gh = GhCli { repo: DATA_REPO.into() };
+        let comments = gh.comments(self.number).map_err(|e| e.to_string())?;
+        let thread = PartThread::read(self.issue.part, &comments);
+        let bounds = thread.bounds();
+        let suite_dir = self.suite_dir();
+        fs::create_dir_all(&suite_dir).map_err(|e| e.to_string())?;
+        write_atomic(&suite_dir.join("bounds.toml"), &bounds.render())?;
+
+        let names: Vec<String> = self.rigs.rigs.iter().map(|r| r.name.clone()).collect();
+        let mut state = PartState::from_json(&fs::read_to_string(self.state_path()).unwrap_or_default());
+        let plan = plan_part(&thread, &names, &state, suite_has_cases(&suite_dir));
+        if plan.is_empty() {
+            return Ok(());
+        }
+        // Record the runs before they start, so a crash never repeats them.
+        state.started(&plan, &thread);
+        write_atomic(&self.state_path(), &state.to_json())?;
+
+        let ts = now();
+        let slug = self.slug();
+        let work = cfg.home.join(format!("work/{slug}-{ts}"));
+        let records = cfg.home.join(format!("records/{slug}-{ts}"));
+        fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&records).map_err(|e| e.to_string())?;
+        log(cfg, &format!("{}: start, validator {}, solvers {:?}", self.item(), plan.validator,
+            plan.solvers.iter().map(|s| s.rig.as_str()).collect::<Vec<_>>()));
+
+        // The data repo at main: the committed input, and the base of every branch.
+        let data = work.join("data");
+        sh("git", &["clone", "-q", &format!("git@github.com:{DATA_REPO}.git"), &data.display().to_string()], None)?;
+        let base = git(&data, &["rev-parse", "HEAD"])?;
+        let input = read_regular(&data.join(&self.issue.input))?;
+
+        // The puzzle as the rigs see it, read-only: the solvers get the
+        // input as well, the validator only the text.
+        let puzzle = work.join("puzzle");
+        let puzzle_text = work.join("puzzle-text");
+        for d in [&puzzle, &puzzle_text] {
+            fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            fs::write(d.join("puzzle.md"), &self.issue.text).map_err(|e| e.to_string())?;
+        }
+        fs::write(puzzle.join("input.txt"), &input).map_err(|e| e.to_string())?;
+
+        let seats = self.seats(&plan, &state, &thread, &work, &records, &data, &puzzle, &puzzle_text)?;
+        let limits_wall = Duration::from_secs(num_env("AF_PART_SECONDS", 2700));
+        let results: Vec<(usize, Result<RunResult, String>)> = thread::scope(|s| {
+            let handles: Vec<_> = seats
+                .iter()
+                .enumerate()
+                .map(|(i, seat)| {
+                    s.spawn(move || {
+                        let spec = RunSpec {
+                            name: seat.name.clone(),
+                            image: cfg.puzzle_image.clone(),
+                            rig: seat.rig.clone(),
+                            workspace: seat.ws.clone(),
+                            puzzle_dir: Some(seat.puzzle.clone()),
+                            network: NETWORK.into(),
+                            proxy_key: seat.key.clone(),
+                            proxy_base_url: PROXY_IN_NETWORK.into(),
+                        };
+                        let limits = Limits { wall: limits_wall, token_budget: seat.tokens };
+                        (i, DockerRunner::for_run(&seat.run_dir).run(&spec, &limits).map_err(|e| e.to_string()))
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap_or((usize::MAX, Err("a run panicked".into())))).collect()
+        });
+
+        // The validator's pairs first, so every solver is checked against
+        // the revised suite.
+        for (i, r) in &results {
+            if let Some(seat) = seats.get(*i).filter(|s| s.validator) {
+                log(cfg, &format!("{}: validator {}", self.item(), status_word(r)));
+                let verdict = if matches!(r, Ok(RunResult { status: RunStatus::Finished, .. })) {
+                    let n = harvest_suite(&seat.ws.join("suite"), &suite_dir)?;
+                    log(cfg, &format!("{}: suite of {n} cases", self.item()));
+                    format!("suite of {n} cases")
+                } else {
+                    status_word(r)
+                };
+                let checked = Checked { verdict, answer: None, run: None };
+                self.record(seat, r.as_ref().ok(), &checked)?;
+            }
+        }
+        for (i, r) in &results {
+            let Some(seat) = seats.get(*i).filter(|s| !s.validator) else { continue };
+            log(cfg, &format!("{}: {} {}", self.item(), seat.rig.name, status_word(r)));
+            let outcome = match r {
+                Ok(run @ RunResult { status: RunStatus::Finished, .. }) => self.check(seat, run, &data, &base, &input, &gh),
+                Ok(run) => Ok(Checked::stopped(run)),
+                Err(e) => Ok(Checked { verdict: format!("run failed: {e}"), answer: None, run: None }),
+            };
+            let checked = outcome.unwrap_or_else(|e| Checked { verdict: format!("check failed: {e}"), answer: None, run: None });
+            log(cfg, &format!("{}: {} {}", self.item(), seat.rig.name, checked.verdict));
+            self.record(seat, r.as_ref().ok(), &checked)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn seats(
+        &self,
+        plan: &PartPlan,
+        state: &PartState,
+        thread: &PartThread,
+        work: &Path,
+        records: &Path,
+        data: &Path,
+        puzzle: &Path,
+        puzzle_text: &Path,
+    ) -> Result<Vec<Seat>, String> {
+        let cfg = self.cfg;
+        let (day, part) = (self.issue.day, self.issue.part);
+        let rejected: Vec<String> = thread
+            .verdicts
+            .iter()
+            .filter(|(_, v)| controller::part::BOUND_VERDICTS.contains(&v.result.as_str()))
+            .filter_map(|(_, v)| v.answer.as_ref().map(|a| format!("{a} ({})", v.result)))
+            .collect();
+        let mut seats = Vec::new();
+        let ts = now();
+
+        if plan.validator {
+            match cfg.key("LITELLM_KEY_VALIDATOR") {
+                Err(e) => log(cfg, &format!("{}: validator not started: {e}", self.item())),
+                Ok(key) => {
+                    let ws = work.join("validator");
+                    fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
+                    for f in ["CLAUDE.md", "AGENTS.md"] {
+                        fs::write(ws.join(f), VALIDATOR_CONTRACT).map_err(|e| e.to_string())?;
+                    }
+                    let mut prompt = format!(
+                        "You are the validator for Advent of Code 2026 day {day}, part {part}. Read CLAUDE.md first. Read /puzzle/puzzle.md and write the acceptance suite for part {part} to suite/ in this workspace, as CLAUDE.md describes: the puzzle's examples first, then the cases you can infer from the text. Write no solution code."
+                    );
+                    if !rejected.is_empty() {
+                        prompt.push_str(&format!(
+                            " AoC has rejected these answers on the real input: {}. Re-read the puzzle and revise your tests where they may be wrong.",
+                            rejected.join(", ")
+                        ));
+                    }
+                    let rig = Rig {
+                        name: "validator".into(),
+                        harness: "claude-code".into(),
+                        model: VALIDATOR_MODEL.into(),
+                        provider: "anthropic".into(),
+                        effort: None,
+                    };
+                    let run = state.validator.runs;
+                    seats.push(self.seat(rig, true, run, ws, puzzle_text, records, key, cfg.validator_tokens, &prompt, ts)?);
+                }
+            }
+        }
+        for SolverPlan { rig: name, feedback, .. } in &plan.solvers {
+            let Some(rig) = self.rigs.rigs.iter().find(|r| &r.name == name) else { continue };
+            let key = match cfg.key(&key_name(name)) {
+                Ok(k) => k,
+                Err(e) => {
+                    log(cfg, &format!("{}: {name} not started: {e}", self.item()));
+                    continue;
+                }
+            };
+            let ws = work.join(name);
+            fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
+            // Part 2 is a change request against the rig's own merged code.
+            let earlier = data.join(self.crate_dir(name));
+            if earlier.is_dir() {
+                copy_crate(&earlier, &ws)?;
+            }
+            for f in ["CLAUDE.md", "AGENTS.md"] {
+                fs::write(ws.join(f), CONTRACT).map_err(|e| e.to_string())?;
+            }
+            let mut prompt = format!(
+                "Solve Advent of Code 2026 day {day}, part {part}. Read CLAUDE.md first and follow it: the puzzle is /puzzle/puzzle.md and your input is /puzzle/input.txt."
+            );
+            if earlier.is_dir() {
+                prompt.push_str(" This workspace holds your accepted code for the earlier part; extend it for this part, and make the binary print this part's answer.");
+            }
+            for (answer, word) in feedback {
+                prompt.push_str(&format!(" Your earlier answer {answer} was judged {word}."));
+            }
+            if !rejected.is_empty() {
+                prompt.push_str(&format!(" Answers rejected for this part so far: {}.", rejected.join(", ")));
+            }
+            let run = state.rigs.get(name).map_or(1, |s| s.runs);
+            seats.push(self.seat(rig.clone(), false, run, ws, puzzle, records, key, cfg.solver_tokens, &prompt, ts)?);
+        }
+        Ok(seats)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn seat(
+        &self,
+        rig: Rig,
+        validator: bool,
+        run: u32,
+        ws: PathBuf,
+        puzzle: &Path,
+        records: &Path,
+        key: String,
+        tokens: u64,
+        prompt: &str,
+        ts: u64,
+    ) -> Result<Seat, String> {
+        let run_dir = records.join(&rig.name);
+        fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
+        fs::write(run_dir.join(controller::runner::PROMPT_FILE), prompt).map_err(|e| e.to_string())?;
+        let name = format!("af-{}-{}-r{run}-{ts}", self.slug(), rig.name);
+        Ok(Seat { rig, validator, run, name, ws, puzzle: puzzle.to_path_buf(), run_dir, key, tokens })
+    }
+
+    /// Builds a solver's crate, runs its binary on the suite and the real
+    /// input in containers, and pushes and comments an answer that passes.
+    fn check(
+        &self,
+        seat: &Seat,
+        run: &RunResult,
+        data: &Path,
+        base: &str,
+        input: &str,
+        gh: &GhCli,
+    ) -> Result<Checked, String> {
+        let mut out = Checked { verdict: String::new(), answer: None, run: Some(run.clone()) };
+        let cargo = DockerCargo {
+            ws: &seat.ws,
+            image: &self.cfg.puzzle_toolchain_image,
+            log: seat.run_dir.join("cargo.log"),
+        };
+        let (built, _) = cargo.cargo(&["build", "--release", "--offline"]).map_err(|e| e.to_string())?;
+        if !built {
+            out.verdict = "build-failed".into();
+            return Ok(out);
+        }
+        let Some(binary) = release_binary(&seat.ws.join("target/release")) else {
+            out.verdict = "no single binary in target/release".into();
+            return Ok(out);
+        };
+        let suite = match Suite::load(&self.suite_dir()) {
+            Ok(s) if !s.cases.is_empty() => s,
+            Ok(_) => {
+                out.verdict = "no suite".into();
+                return Ok(out);
+            }
+            Err(e) => {
+                out.verdict = format!("suite unreadable: {e}");
+                return Ok(out);
+            }
+        };
+        let limit = Duration::from_secs(num_env("AF_SOLUTION_SECONDS", SOLUTION_LIMIT.as_secs()));
+        let started = Instant::now();
+        let (report, answer) =
+            run_suite_in_container(&self.cfg.puzzle_toolchain_image, &binary, &suite, limit, SOLUTION_MEMORY_MB, Some(input))
+                .map_err(|e| e.to_string())?;
+        log(self.cfg, &format!("{}: {} suite ran in {:.1}s", self.item(), seat.rig.name, started.elapsed().as_secs_f64()));
+        out.answer = answer.clone();
+        let Some(answer) = answer.filter(|_| report.passed()) else {
+            let failing: Vec<String> = report
+                .results
+                .iter()
+                .chain(report.real.iter())
+                .filter(|c| c.outcome != acceptance::Outcome::Pass)
+                .map(|c| format!("{}: {:?}", c.name, c.outcome))
+                .collect();
+            out.verdict = format!("failed the suite ({})", failing.join(", "));
+            return Ok(out);
+        };
+        // A placeholder commit only asks whether every other field fits its
+        // pattern before anything is pushed.
+        let branch = solve_branch(self.issue.day, self.issue.part, &seat.rig.name, self.number, seat.run);
+        if puzzle_result(&report, &seat.rig.name, self.issue.part, &branch, base, base, &answer).is_none() {
+            out.verdict = "answer does not fit the result format".into();
+            return Ok(out);
+        }
+        let commit = self.push(seat, data, base, &branch, &answer, run)?;
+        let comment = puzzle_result(&report, &seat.rig.name, self.issue.part, &branch, base, &commit, &answer)
+            .ok_or("the result comment does not round-trip")?;
+        let posted = post_result(gh, self.number, &comment).map_err(|e| e.to_string())?;
+        out.verdict = match posted {
+            Posted::New => format!("passed the suite; commented {commit} on {branch}"),
+            Posted::AlreadyThere => format!("passed the suite; {commit} already commented"),
+        };
+        Ok(out)
+    }
+
+    /// Commits the rig's crate, its record and its run directory on `branch`
+    /// from `base`, pushes it, and returns the commit.
+    fn push(&self, seat: &Seat, data: &Path, base: &str, branch: &str, answer: &str, run: &RunResult) -> Result<String, String> {
+        let rig = &seat.rig.name;
+        git(data, &["checkout", "-q", "-f", "-B", branch, base])?;
+        git(data, &["clean", "-fdq"])?;
+        let dest_rel = self.crate_dir(rig);
+        let dest = data.join(&dest_rel);
+        if dest.exists() {
+            fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
+        }
+        fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+        copy_crate(&seat.ws, &dest)?;
+
+        let run_id = format!("{}-{rig}-r{}", self.slug(), seat.run);
+        let runs_rel = format!("2026/runs/{run_id}");
+        let runs = data.join(&runs_rel);
+        fs::create_dir_all(&runs).map_err(|e| e.to_string())?;
+        for f in fs::read_dir(&seat.run_dir).map_err(|e| e.to_string())?.flatten() {
+            if f.file_type().is_ok_and(|t| t.is_file()) {
+                fs::copy(f.path(), runs.join(f.file_name())).map_err(|e| e.to_string())?;
+            }
+        }
+        let records_rel = "2026/records".to_string();
+        fs::create_dir_all(data.join(&records_rel)).map_err(|e| e.to_string())?;
+        let row = self.row(seat, Some(run), Some(answer), "suite-passed");
+        fs::write(data.join(&records_rel).join(format!("{run_id}.jsonl")), format!("{row}\n")).map_err(|e| e.to_string())?;
+
+        git(data, &["add", "-A", "--", &dest_rel, &runs_rel, &records_rel])?;
+        let msg = format!("feat(day-{:02}): part {} from {rig}", self.issue.day, self.issue.part);
+        git(data, &["commit", "-q", "-m", &msg])?;
+        let commit = git(data, &["rev-parse", "HEAD"])?;
+        git(data, &["push", "-q", "origin", &format!("{branch}:refs/heads/{branch}")])?;
+        Ok(commit)
+    }
+
+    fn row(&self, seat: &Seat, run: Option<&RunResult>, answer: Option<&str>, verdict: &str) -> Value {
+        let counters = run.map(|r| {
+            json!({
+                "status": format!("{:?}", r.status), "turns": r.counters.turns, "tool_calls": r.counters.tool_calls,
+                "test_runs": r.counters.test_runs, "failed_builds": r.counters.failed_builds,
+                "tokens": r.counters.tokens, "last_event": r.counters.last_event,
+            })
+        });
+        json!({
+            "kind": "puzzle", "issue": self.number, "day": self.issue.day, "part": self.issue.part,
+            "role": if seat.validator { "validator" } else { "solver" },
+            "rig": seat.rig.name, "harness": seat.rig.harness, "model": seat.rig.model, "provider": seat.rig.provider,
+            "effort": seat.rig.effort, "run": seat.run, "controller": controller::VERSION, "language": "rust",
+            "mode": "live", "ended": now(), "answer": answer, "verdict": verdict, "counters": counters,
+        })
+    }
+
+    fn record(&self, seat: &Seat, run: Option<&RunResult>, checked: &Checked) -> Result<(), String> {
+        let row = self.row(seat, run.or(checked.run.as_ref()), checked.answer.as_deref(), &checked.verdict);
+        append(&self.cfg.home.join("records/puzzle.jsonl"), &row.to_string())
+    }
+}
+
+/// What checking one solver run found.
+struct Checked {
+    verdict: String,
+    answer: Option<String>,
+    run: Option<RunResult>,
+}
+
+impl Checked {
+    fn stopped(run: &RunResult) -> Self {
+        Checked { verdict: format!("stopped: {:?}", run.status), answer: None, run: Some(run.clone()) }
+    }
+}
+
+fn status_word(r: &Result<RunResult, String>) -> String {
+    match r {
+        Ok(run) => format!("{:?}", run.status),
+        Err(e) => format!("failed: {e}"),
+    }
+}
+
+fn num_env(k: &str, d: u64) -> u64 {
+    std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
+}
+
+fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, path)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Reads a regular file, refusing a symlink.
+fn read_regular(path: &Path) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn suite_has_cases(dir: &Path) -> bool {
+    fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x == "input"))
+}
+
+/// Is `name` a suite file the validator may write: `NN.input` or `NN.expected`?
+fn suite_file(name: &str) -> bool {
+    let Some((stem, ext)) = name.split_once('.') else { return false };
+    (1..=3).contains(&stem.len()) && stem.bytes().all(|b| b.is_ascii_digit()) && (ext == "input" || ext == "expected")
+}
+
+/// Replaces the suite's pairs with the validator's complete pairs, and
+/// returns how many there are. Symlinks, other names, oversized files and
+/// unpaired files are dropped; with no complete pair the old suite stays.
+fn harvest_suite(from: &Path, to: &Path) -> Result<usize, String> {
+    let mut pairs = std::collections::BTreeMap::<String, (Option<String>, Option<String>)>::new();
+    for e in fs::read_dir(from).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Ok(meta) = fs::symlink_metadata(e.path()) else { continue };
+        if !suite_file(&name) || !meta.file_type().is_file() || meta.len() > SUITE_FILE_CAP {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(e.path()) else { continue };
+        let (stem, ext) = name.split_once('.').expect("checked by suite_file");
+        let slot = pairs.entry(stem.to_string()).or_default();
+        if ext == "input" { slot.0 = Some(text) } else { slot.1 = Some(text) }
+    }
+    let complete: Vec<(String, String, String)> =
+        pairs.into_iter().filter_map(|(k, (i, x))| Some((k, i?, x?))).collect();
+    if complete.is_empty() {
+        return Ok(0);
+    }
+    for e in fs::read_dir(to).map_err(|e| e.to_string())?.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if suite_file(&name) {
+            fs::remove_file(e.path()).map_err(|e| e.to_string())?;
+        }
+    }
+    for (stem, input, expected) in &complete {
+        fs::write(to.join(format!("{stem}.input")), input).map_err(|e| e.to_string())?;
+        fs::write(to.join(format!("{stem}.expected")), expected).map_err(|e| e.to_string())?;
+    }
+    Ok(complete.len())
+}
+
+/// The release binary: the only executable regular file directly in `dir`.
+fn release_binary(dir: &Path) -> Option<PathBuf> {
+    let found: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            fs::symlink_metadata(e.path()).is_ok_and(|m| m.file_type().is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .map(|e| e.path())
+        .collect();
+    match found.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// Copies a rig's crate: every `Cargo.toml` and `Cargo.lock`, and every file
+/// under a `src/` or `tests/` directory, as the data diode toward hasami
+/// allows. `target/`, hidden directories and symlinks are skipped.
+fn copy_crate(from: &Path, to: &Path) -> Result<(), String> {
+    fn walk(dir: &Path, rel: &Path, to: &Path, in_code: bool) -> Result<(), String> {
+        for e in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.flatten() {
+            let name = e.file_name();
+            let name_s = name.to_string_lossy();
+            let Ok(meta) = fs::symlink_metadata(e.path()) else { continue };
+            let rel = rel.join(&name);
+            if meta.is_dir() {
+                if name_s == "target" || name_s.starts_with('.') {
+                    continue;
+                }
+                walk(&e.path(), &rel, to, in_code || name_s == "src" || name_s == "tests")?;
+            } else if meta.file_type().is_file() && (in_code || name_s == "Cargo.toml" || name_s == "Cargo.lock") {
+                let dest = to.join(&rel);
+                if let Some(p) = dest.parent() {
+                    fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                }
+                fs::copy(e.path(), &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+            }
+        }
+        Ok(())
+    }
+    walk(from, Path::new(""), to, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("pp-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn keys_are_named_from_the_rig() {
+        assert_eq!(key_name("rig-a"), "LITELLM_KEY_RIG_A");
+    }
+
+    #[test]
+    fn suite_files_are_numbered_pairs() {
+        assert!(suite_file("01.input") && suite_file("12.expected"));
+        assert!(!suite_file("bounds.toml") && !suite_file("a1.input") && !suite_file("01.input.bak"));
+    }
+
+    #[test]
+    fn the_harvest_keeps_complete_regular_pairs_only() {
+        let (from, to) = (tmp("hv-from"), tmp("hv-to"));
+        fs::write(from.join("01.input"), "3\n").unwrap();
+        fs::write(from.join("01.expected"), "6\n").unwrap();
+        fs::write(from.join("02.input"), "4\n").unwrap();
+        fs::write(from.join("notes.md"), "x").unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", from.join("03.input")).unwrap();
+        fs::write(from.join("03.expected"), "x").unwrap();
+        fs::write(to.join("09.input"), "old").unwrap();
+        fs::write(to.join("bounds.toml"), "").unwrap();
+        assert_eq!(harvest_suite(&from, &to).unwrap(), 1);
+        let mut names: Vec<String> = fs::read_dir(&to).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
+        names.sort();
+        assert_eq!(names, ["01.expected", "01.input", "bounds.toml"]);
+        // No complete pair leaves the old suite alone.
+        assert_eq!(harvest_suite(&tmp("hv-empty"), &to).unwrap(), 0);
+        assert!(to.join("01.input").exists());
+    }
+
+    #[test]
+    fn a_crate_copy_keeps_manifests_and_code_only() {
+        let (from, to) = (tmp("cc-from"), tmp("cc-to"));
+        for (p, t) in [
+            ("Cargo.toml", "[workspace]"),
+            ("Cargo.lock", ""),
+            ("CLAUDE.md", "contract"),
+            ("day05/Cargo.toml", "[package]"),
+            ("day05/src/main.rs", "fn main() {}"),
+            ("day05/tests/ex.rs", ""),
+            ("target/release/day05", "bin"),
+            (".git/config", ""),
+        ] {
+            let path = from.join(p);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, t).unwrap();
+        }
+        copy_crate(&from, &to).unwrap();
+        for p in ["Cargo.toml", "Cargo.lock", "day05/Cargo.toml", "day05/src/main.rs", "day05/tests/ex.rs"] {
+            assert!(to.join(p).is_file(), "{p}");
+        }
+        for p in ["CLAUDE.md", "target", ".git"] {
+            assert!(!to.join(p).exists(), "{p}");
+        }
+    }
+
+    #[test]
+    fn the_release_binary_is_the_single_executable() {
+        let d = tmp("rb");
+        assert!(release_binary(&d).is_none());
+        fs::write(d.join("day05.d"), "").unwrap();
+        fs::create_dir(d.join("deps")).unwrap();
+        fs::write(d.join("day05"), "").unwrap();
+        fs::set_permissions(d.join("day05"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(release_binary(&d), Some(d.join("day05")));
+        fs::write(d.join("other"), "").unwrap();
+        fs::set_permissions(d.join("other"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(release_binary(&d).is_none(), "two binaries are ambiguous");
+    }
+}

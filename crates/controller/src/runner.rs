@@ -168,6 +168,9 @@ impl DockerRunner {
 fn proxy_vars(rig: &Rig) -> (&'static str, &'static str) {
     if rig.harness == "claude-code" || rig.provider == "anthropic" {
         ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL")
+    } else if rig.provider == "litellm" {
+        // pi's `litellm` provider in images/puzzle/pi-models.json.
+        ("LITELLM_API_KEY", "LITELLM_BASE_URL")
     } else {
         ("OPENAI_API_KEY", "OPENAI_BASE_URL")
     }
@@ -281,6 +284,12 @@ mod tests {
     fn a_pi_rig_on_a_local_model_gets_openai_style_variables() {
         assert_eq!(proxy_vars(&rig("pi", "omlx")), ("OPENAI_API_KEY", "OPENAI_BASE_URL"));
         assert_eq!(proxy_vars(&rig("pi", "anthropic")), ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"));
+    }
+
+    #[test]
+    fn a_pi_rig_on_the_litellm_provider_gets_the_key_pi_reads_for_it() {
+        // images/puzzle/pi-models.json: the `litellm` provider reads LITELLM_API_KEY.
+        assert_eq!(proxy_vars(&rig("pi", "litellm")), ("LITELLM_API_KEY", "LITELLM_BASE_URL"));
     }
 
     #[test]
