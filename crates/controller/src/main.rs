@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use controller::github::GhCli;
 use controller::{
     BuildAction, BuildTower, DockerRunner, Error, IssueView, Limits, Posted, RunResult, RunSpec, Runner,
-    TestExecutor, may_start_run, next_build_action, post_result, tests_unchanged, verify_red,
+    TestExecutor, append_cargo_output, may_start_run, next_build_action, post_result, tests_unchanged, verify_red,
 };
 use factory_core::thread::is_test_path;
 use factory_core::{ResultComment, Rig};
@@ -128,9 +128,7 @@ impl DockerCargo<'_> {
         if out.status.code() == Some(125) {
             return Err(Error::Executor(format!("docker run exited {}", out.status)));
         }
-        let mut f = fs::OpenOptions::new().create(true).append(true).open(&self.log).map_err(|e| Error::Executor(e.to_string()))?;
-        use std::io::Write;
-        let _ = f.write_all(&out.stderr);
+        append_cargo_output(&self.log, &out.stdout, &out.stderr)?;
         Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned()))
     }
 

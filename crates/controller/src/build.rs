@@ -3,13 +3,27 @@
 //! left the acceptance tests alone, the rerun cap and the `STOP` file.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 
 use factory_core::thread::is_test_path;
 use factory_core::{BuildIssue, HASAMI_ACCOUNT, ResultComment, SCOTT_ACCOUNT, Verdict};
 
 use crate::Error;
+
+/// Appends both streams of one cargo run to the run's log file, creating it
+/// when missing. Standard output comes first, because `cargo test` prints a
+/// failing test's message there, then standard error, where the compiler's
+/// errors go. Both are written byte for byte, and earlier content is kept.
+pub fn append_cargo_output(log: &Path, stdout: &[u8], stderr: &[u8]) -> Result<(), Error> {
+    let context = || format!("cargo log {}", log.display());
+    let mut f = fs::OpenOptions::new().create(true).append(true).open(log).map_err(|e| Error::io(context(), e))?;
+    let mut record = Vec::with_capacity(stdout.len() + stderr.len());
+    record.extend_from_slice(stdout);
+    record.extend_from_slice(stderr);
+    f.write_all(&record).map_err(|e| Error::io(context(), e))?;
+    f.flush().map_err(|e| Error::io(context(), e))
+}
 
 /// Runs a build's acceptance tests at a commit.
 pub trait TestExecutor {

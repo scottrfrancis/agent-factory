@@ -18,7 +18,7 @@ pub mod stream;
 pub mod tower;
 
 pub use build::{
-    BuildAction, IssueView, Rerun, TestExecutor, may_start_run, next_build_action, rerun_decision,
+    BuildAction, IssueView, append_cargo_output, Rerun, TestExecutor, may_start_run, next_build_action, rerun_decision,
     tests_unchanged, verify_red,
 };
 pub use error::Error;
