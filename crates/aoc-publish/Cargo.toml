@@ -1,0 +1,20 @@
+[package]
+name = "aoc-publish"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Publish on hasami: write the night's records and scoreboard to the data repo, and open the day's PR in the public repo through a data-diode filter."
+publish = false
+
+[lib]
+name = "aoc_publish"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aoc-publish"
+path = "src/main.rs"
+
+[dependencies]
+factory-core = { path = "../factory-core" }
+poller = { path = "../poller" }
+thiserror = "2"
