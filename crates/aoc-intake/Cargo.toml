@@ -1,0 +1,21 @@
+[package]
+name = "aoc-intake"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Intake on hasami: fetch and cache the day's page and input, commit the input to the data repo and open the part's issue."
+publish = false
+
+[lib]
+name = "aoc_intake"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aoc-intake"
+path = "src/main.rs"
+
+[dependencies]
+aoc-client = { path = "../aoc-client" }
+factory-core = { path = "../factory-core" }
+poller = { path = "../poller" }
+thiserror = "2"

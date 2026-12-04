@@ -1,0 +1,209 @@
+//! Intake, on hasami (docs/plan.md#intake).
+//!
+//! [`run_part1`] works out the day from the clock, fetches the puzzle page
+//! and the input once through the AoC client, keeps both in a cache outside
+//! every repo, commits the input to the private data repo and opens the
+//! part's issue there. [`run_part2`] is the gate's path once AoC accepts
+//! part 1: it fetches the page again for part 2's text and reuses the
+//! cached input.
+//!
+//! The helper is idempotent: an existing issue means no work, and a cache
+//! hit sends no request. The data repo is behind the [`Repo`] trait, a
+//! Strategy, so the binary wires `git` and `gh` while the tests use a fake.
+//! A `STOP` file makes every path do nothing (jidoka).
+
+mod cache;
+mod clock;
+pub mod page;
+
+use std::path::PathBuf;
+
+use aoc_client::{Client, Fetch};
+use factory_core::PuzzleIssue;
+
+use cache::Cache;
+pub use clock::unlock_day;
+
+/// GitHub caps an issue body at this many characters.
+pub const MAX_BODY_LEN: usize = 65_536;
+/// The private data repo, where inputs and puzzle issues live.
+pub const DATA_REPO: &str = "scottrfrancis/agent-factory-data";
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The session cookie has expired; the job raises an alert.
+    #[error("the AoC session is logged out")]
+    LoggedOut,
+    #[error("data repo: {0}")]
+    Repo(String),
+    #[error("AoC client: {0}")]
+    Client(aoc_client::Error),
+    #[error("cache: {0}")]
+    Cache(String),
+    #[error("the page has no text for part {0}")]
+    NoPuzzleText(u8),
+    #[error("the input is empty")]
+    EmptyInput,
+    #[error("day {0} is not 1 to 25")]
+    InvalidDay(u8),
+    #[error("the issue body is {0} characters, over the cap")]
+    BodyTooLong(usize),
+    #[error("the issue body does not parse: {0}")]
+    Format(factory_core::Error),
+}
+
+impl From<aoc_client::Error> for Error {
+    fn from(e: aoc_client::Error) -> Self {
+        match e {
+            aoc_client::Error::LoggedOut => Error::LoggedOut,
+            other => Error::Client(other),
+        }
+    }
+}
+
+/// What a run did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Opened,
+    AlreadyExists,
+    BeforeUnlock,
+    Stopped,
+}
+
+/// The seam for the private data repo and its issues.
+pub trait Repo {
+    /// True when the puzzle issue for (`day`, `part`) exists, open or closed.
+    fn issue_exists(&self, day: u8, part: u8) -> Result<bool, Error>;
+    /// Commits `contents` at `path` and returns the 40-hex commit that holds
+    /// it, the same commit when the contents are unchanged.
+    fn commit_input(&self, path: &str, contents: &str) -> Result<String, Error>;
+    fn open_issue(&self, title: &str, body: &str, labels: &[String]) -> Result<(), Error>;
+}
+
+/// Where the cache and the `STOP` file live, both outside every repo.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub cache_dir: PathBuf,
+    pub stop_dir: PathBuf,
+}
+
+impl Config {
+    pub fn new(cache_dir: PathBuf, stop_dir: PathBuf) -> Self {
+        Config { cache_dir, stop_dir }
+    }
+
+    fn stopped(&self) -> bool {
+        poller::stop_requested(&self.stop_dir)
+    }
+}
+
+/// Part 1: the day comes from `now` (Unix seconds).
+pub fn run_part1<F: Fetch, R: Repo>(
+    client: &Client<F>,
+    repo: &R,
+    config: &Config,
+    now: i64,
+) -> Result<Outcome, Error> {
+    if config.stopped() {
+        return Ok(Outcome::Stopped);
+    }
+    let Some(day) = unlock_day(now) else {
+        return Ok(Outcome::BeforeUnlock);
+    };
+    run(client, repo, config, day, 1)
+}
+
+/// Part 2, run by the gate once AoC accepts part 1.
+pub fn run_part2<F: Fetch, R: Repo>(
+    client: &Client<F>,
+    repo: &R,
+    config: &Config,
+    day: u8,
+) -> Result<Outcome, Error> {
+    if config.stopped() {
+        return Ok(Outcome::Stopped);
+    }
+    if !(1..=25).contains(&day) {
+        return Err(Error::InvalidDay(day));
+    }
+    run(client, repo, config, day, 2)
+}
+
+/// The path of the day's input, in the data repo and in the cache.
+pub fn input_path(day: u8) -> String {
+    format!("2026/day-{day:02}/input.txt")
+}
+
+pub fn puzzle_url(day: u8) -> String {
+    format!("https://adventofcode.com/2026/day/{day}")
+}
+
+pub fn input_link(commit: &str, day: u8) -> String {
+    format!("https://github.com/{DATA_REPO}/blob/{commit}/{}", input_path(day))
+}
+
+pub fn labels(day: u8, part: u8) -> Vec<String> {
+    vec!["puzzle".to_string(), format!("day-{day:02}"), format!("part-{part}")]
+}
+
+fn run<F: Fetch, R: Repo>(
+    client: &Client<F>,
+    repo: &R,
+    config: &Config,
+    day: u8,
+    part: u8,
+) -> Result<Outcome, Error> {
+    if repo.issue_exists(day, part)? {
+        return Ok(Outcome::AlreadyExists);
+    }
+    let cache = Cache::new(&config.cache_dir, day);
+
+    let statement = match cache.page(part)?.and_then(|p| page::statement(&p, part)) {
+        Some(text) => text,
+        None => {
+            let fetched = client.fetch_puzzle(day)?;
+            let text = page::statement(&fetched, part).ok_or(Error::NoPuzzleText(part))?;
+            cache.store_page(part, &fetched)?;
+            text
+        }
+    };
+
+    let input = match cache.input()?.filter(|i| !i.is_empty()) {
+        Some(input) => input,
+        None => {
+            let fetched = client.fetch_input(day)?;
+            if fetched.is_empty() {
+                return Err(Error::EmptyInput);
+            }
+            cache.store_input(&fetched)?;
+            fetched
+        }
+    };
+
+    let path = input_path(day);
+    let commit = repo.commit_input(&path, &input)?;
+    if !is_commit(&commit) {
+        return Err(Error::Repo(format!("not a 40-hex commit: {commit:?}")));
+    }
+
+    let issue = PuzzleIssue {
+        day,
+        part,
+        input: path,
+        url: puzzle_url(day),
+        text: format!("{statement}\n\nInput: {}\n", input_link(&commit, day)),
+    };
+    let body = issue.render();
+    if body.len() > MAX_BODY_LEN {
+        return Err(Error::BodyTooLong(body.len()));
+    }
+    PuzzleIssue::parse(factory_core::HASAMI_ACCOUNT, &body).map_err(Error::Format)?;
+
+    let title = format!("Day {day}, part {part}");
+    repo.open_issue(&title, &body, &labels(day, part))?;
+    Ok(Outcome::Opened)
+}
+
+fn is_commit(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
