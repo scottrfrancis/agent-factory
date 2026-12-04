@@ -11,5 +11,5 @@ datasources:
     editable: false
     jsonData:
       allowedHosts:
-        - http://dev.local:9466
-        - http://hasami.local:9466
+        - http://192.168.4.5:9466
+        - http://192.168.7.237:9466

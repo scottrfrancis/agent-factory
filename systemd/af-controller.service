@@ -1,0 +1,6 @@
+[Unit]
+Description=agent-factory controller on dev.local, one pass (built by B-05)
+
+[Service]
+Type=oneshot
+ExecStart=%h/af/bin/controller
