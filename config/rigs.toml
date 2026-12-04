@@ -1,21 +1,19 @@
-# The solver rigs the controller runs on each puzzle part (plan: Rigs). Each rig gets its own
-# proxy key with a budget, LITELLM_KEY_<NAME> in ~/.config/agent-factory/env on dev.local.
-# The validator seat is separate: Claude Code on Sonnet 5.5 (AI-017).
+# The solver rigs the controller runs on each puzzle part (plan: Rigs), one table per rig,
+# read by factory-core's RigConfig. Each rig gets its own proxy key with a budget,
+# LITELLM_KEY_<NAME> in ~/.config/agent-factory/env on dev.local. The validator seat is
+# separate: Claude Code on Sonnet 5.5 (AI-017).
 
-[[rigs]]
-name = "rig-a"
+[rigs.rig-a]
 harness = "claude-code"
 model = "claude-opus-5-5"
 provider = "anthropic"
 
-[[rigs]]
-name = "rig-b"
+[rigs.rig-b]
 harness = "pi"
 model = "claude-opus-5-5"
 provider = "anthropic"
 
-[[rigs]]
-name = "rig-c"
+[rigs.rig-c]
 harness = "pi"
 model = "coder"
 provider = "litellm"
