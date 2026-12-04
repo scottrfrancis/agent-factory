@@ -74,7 +74,7 @@ hasami's verdict comment answers one result:
 factory-verdict v1
 commit: <40-character hash>
 answer: <answer, puzzle only>
-result: accepted | too-high | too-low | wrong | wait | mismatch | build-failed | tests-failed | not-red
+result: accepted | too-high | too-low | wrong | wait | mismatch | build-failed | tests-failed | not-red | out-of-scope
 wait-seconds: <seconds, with result: wait only>
 ```
 
@@ -138,8 +138,8 @@ The factory's first instantiation builds the factory ([ADR-0011](decisions/ADR-0
 
 Scott builds the seed with a Claude Code session on Studio. Later build issues delete it, so it is scaffolding, exempt from the test-first rule, and build issue B-00 is its smoke test.
 
-- The LiteLLM proxy on dev.local, with a key and a budget per rig.
-- The build image: the pinned Rust toolchain, Claude Code and pi, and the factory's dependency set vendored for offline builds.
+- The LiteLLM proxy on dev.local, with a key and a budget per rig (`config/litellm.yaml`, `config/proxy-compose.yaml`). It runs v1.112.1 with a Postgres database for the keys, listens on `127.0.0.1:4400` on the host and on `litellm:4000` inside the rig network, and prices every Anthropic model explicitly so the budgets hold. The bootstrap's keys are `validator` (Sonnet 5.5, $40) and `rig-a` (Opus 5.5, $90).
+- The build image (`images/build/`): Rust 1.100.0 on Debian bookworm, Claude Code 2.1.336 with its web tools denied, and the factory's dependency set vendored from a committed lockfile, run as a non-root user with uid 1000. Its `toolchain` target, without Claude Code, is the gate's image. pi joins the image before the puzzle rigs that use it.
 - The rigs' internal network on dev.local, whose only other member is the proxy.
 - `seed/factory.sh` on dev, after Greg Herlein's `factory.sh` (blogs note 03). It polls the public repo's open build issues every minute, runs one build issue at a time as described below, pushes the branch, and writes the result comment.
 - `seed/gate.sh` on hasami, under a systemd timer that runs it every minute. It reads the build issues' result comments, repeats the checks in its own clean container, opens and merges a PR of the branch, closes the issue, and writes the verdict comment.
@@ -153,7 +153,7 @@ The workspace is a checkout of `agent-factory` at `main`, so the repo's own `CLA
 2. The controller runs them on the base commit, where they must fail, since a test that passes before the work starts tests nothing new.
 3. One solver rig writes the code until the whole workspace passes `cargo test --offline`. It is rig A unless the issue names another. The controller checks that the acceptance test files are unchanged.
 4. The controller pushes the branch and writes the result comment, with `kind: build`, the base commit and the test paths.
-5. hasami's gate repeats both checks in its own clean container: the acceptance tests fail on the base commit, and the whole workspace passes on the named commit. If both hold, it opens and merges a PR of the branch and closes the issue. Otherwise it writes the verdict, and the controller reruns the solver with the verdict in its prompt, up to three times before it stops the line.
+5. hasami's gate rejects a branch that changes `seed/`, `images/`, `docs/`, `CLAUDE.md`, `AGENTS.md`, `.github/`, `.gitignore` or the proxy's config, with `out-of-scope`, since those decide what runs on the hosts and what the rigs are told. Only B-11 may delete `seed/`. It then repeats both checks in its own clean container: the acceptance tests fail on the base commit, and the whole workspace passes on the named commit. If both hold, it opens and merges a PR of the branch and closes the issue. Otherwise it writes the verdict, and the controller reruns the solver with the verdict in its prompt, up to three times before it stops the line.
 
 ### Build issues
 
