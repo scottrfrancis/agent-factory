@@ -4,10 +4,6 @@ Open items for building and running the factory. Each id is stable and is the `i
 
 ## Open / Active
 
-#### AI-004 · open · since 2026-11-26
-Owner: Scott. Due: 2026-11-27.
-Decide the night-one controller: the coded Rust controller (recommended, ADR-0005) or OpenRig from the start. This also confirms that the controller, gate and helpers are written in Rust.
-
 #### AI-008 · open · since 2026-11-26
 Owner: Scott.
 Decide whether to remove the 16 puzzle inputs committed in 2023 from the public `AdventOfCode` repo. Taking them out of history needs a force push. The AoC FAQ asks that inputs stay out of repositories.
@@ -37,10 +33,13 @@ Owner: Scott. Due: 2026-12-02.
 Decide whether publishing rig C's solutions in the public repo fits the Qwen Community Licence on Qwen3.8-Flash-Next. Its internal-use exemption holds "provided that such Use does not make the Software, its outputs, or its underlying model capabilities available to any third party" (`okf-knowledge/infra/runbooks/studio-local-ai.md`, D7). If it does not, rig C publishes scores only. The first public publish follows day 1.
 
 #### AI-015 · open · since 2026-11-29
-Owner: Scott. Due: 2026-12-04.
-Decide whether CodeAF joins in week 2 as a local rig: `codeaf senior-dev` on `workhorse`, against pi on the same model. If so, approve a half-day spike on dev.local in week 1, with the five pass checks in blogs research note 06. Its telemetry and update check go off by environment variable, and its web tools cannot be switched off, so the rig network alone blocks them. See the plan's Rigs section.
+Owner: Scott. Due: 2026-12-11.
+Decide whether CodeAF joins in week 3 as a local rig: `codeaf senior-dev` on `workhorse`, against pi on the same model. If so, approve a half-day spike on dev.local in week 2, with the five pass checks in blogs research note 06. Its telemetry and update check go off by environment variable, and its web tools cannot be switched off, so the rig network alone blocks them. See the plan's Rigs section.
 
 ## Done
+
+#### AI-004 · done · since 2026-11-26
+Scott chose the coded Rust controller on 2026-12-04, which accepts ADR-0005. The controller, gate and helpers are written in Rust, and OpenRig joins in week 2 as a comparison.
 
 #### AI-017 · done · since 2026-11-29
 Scott chose Claude Code on Sonnet 5.5 for the validator seat on 2026-12-04. No solver uses that model, it costs half of Opus 5.5 per token, and it shares rig A's harness and image. The cost is a second model family: an Anthropic validator may misread a puzzle the way the Opus solvers do, which AoC then catches as a wrong answer, and `workhorse` could join later as a second validator.

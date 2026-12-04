@@ -1,8 +1,8 @@
 # ADR-0005: Run night one through a coded controller, and add OpenRig in week 2
 
-- **Status:** Proposed
-- **Date:** 2026-11-26
-- **Deciders:** Scott Francis (pending, AI-004)
+- **Status:** Accepted
+- **Date:** 2026-12-04
+- **Deciders:** Scott Francis (AI-004)
 - **Related ADRs:** ADR-0006 (related)
 
 ## Context
