@@ -1,5 +1,20 @@
 //! `factory-core`: the formats and types shared by the controller on dev.local
-//! and the helpers on hasami. B-00 sets up the crate; B-01 fills in the types.
+//! and the helpers on hasami (docs/plan.md, "Core types").
+//!
+//! - [`thread`]: the build issue body and the result and verdict comments,
+//!   parsed as data-diode allow lists.
+//! - [`rigs`]: the rig config, `config/rigs.toml`.
+//! - [`record`]: the run record's JSONL row.
+
+pub mod error;
+pub mod record;
+pub mod rigs;
+pub mod thread;
+
+pub use error::Error;
+pub use record::RunRecord;
+pub use rigs::{Rig, RigConfig};
+pub use thread::{BuildIssue, HASAMI_ACCOUNT, ResultComment, SCOTT_ACCOUNT, Verdict};
 
 /// The crate version, as recorded in run records.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
