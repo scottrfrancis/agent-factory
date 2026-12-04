@@ -8,7 +8,7 @@ name: af-proxy
 
 services:
   db:
-    image: postgres:17.7-alpine
+    image: postgres:17.7-alpine@sha256:bb377b7239d2774ac8cc76f481596ce96c5a6b5e9d141f6d0a0ee371a6e7c0f2
     restart: unless-stopped
     environment:
       POSTGRES_DB: litellm
@@ -24,7 +24,7 @@ services:
       retries: 12
 
   litellm:
-    image: ghcr.io/berriai/litellm:v1.112.1
+    image: ghcr.io/berriai/litellm:v1.112.1@sha256:2a7674629d3fe9307c7906a2d72488de6a875e27228fbe0332756753ec4d24b2
     restart: unless-stopped
     command: ["--config", "/app/config.yaml", "--port", "4000"]
     env_file:
