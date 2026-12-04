@@ -297,18 +297,20 @@ config/           rigs.toml, litellm.yaml
 contract/         the puzzle task contract given to every rig
 openclaw/         job declarations for openclaw-cron-apply
 systemd/          units for the pollers and the watchdog
+2026/             this year's published solutions and scoreboards, by day (AI-008)
 docs/             this plan and the ADRs
 ```
 
 The private data repo:
 
 ```
-2026/day-NN/        puzzle.md, input.txt, answers.json
-suites/day-NN/      the validator's acceptance suite and the bounds, per part
-rigs/<rig>/day-NN/  each rig's full crate, tests included
-records/            JSONL run records, answers included
-runs/               run directories, or pointers to them on hasami and vault
-fixtures/real/      AoC pages recorded for the client's tests
+2026/                 everything from this year's event (AI-008)
+  day-NN/             puzzle.md, input.txt, answers.json
+  suites/day-NN/      the validator's acceptance suite and the bounds, per part
+  rigs/<rig>/day-NN/  each rig's full crate, tests included
+  records/            JSONL run records, answers included
+  runs/               run directories, or pointers to them on hasami and vault
+fixtures/real/        AoC pages recorded for the client's tests
 ```
 
 ## Rigs

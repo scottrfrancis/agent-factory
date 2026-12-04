@@ -4,14 +4,6 @@ Open items for building and running the factory. Each id is stable and is the `i
 
 ## Open / Active
 
-#### AI-008 · open · since 2026-11-26
-Owner: Scott.
-Decide whether to remove the 16 puzzle inputs committed in 2023 from the public `AdventOfCode` repo. Taking them out of history needs a force push. The AoC FAQ asks that inputs stay out of repositories.
-
-#### AI-009 · open · since 2026-11-26
-Owner: Scott.
-Decide whether to solve some days by hand on your own AoC account, as the human baseline for the posts.
-
 #### AI-010 · open · since 2026-11-26
 Owner: Scott. Due: 2026-11-30.
 Choose where the factory's alerts and morning note go: for example the channel hasami's other OpenClaw jobs deliver to, email, or a Beaufort item. Alerts cover an expired AoC cookie, a missing nightly issue, a line stop and a budget breach.
@@ -37,6 +29,12 @@ Owner: Scott. Due: 2026-12-11.
 Decide whether CodeAF joins in week 3 as a local rig: `codeaf senior-dev` on `workhorse`, against pi on the same model. If so, approve a half-day spike on dev.local in week 2, with the five pass checks in blogs research note 06. Its telemetry and update check go off by environment variable, and its web tools cannot be switched off, so the rig network alone blocks them. See the plan's Rigs section.
 
 ## Done
+
+#### AI-008 · done · since 2026-11-26
+Scott decided on 2026-12-04 to keep the history of the public `AdventOfCode` repo, so the 2023 inputs stay and nothing is force-pushed. The factory organizes its work by year: everything from this event lives under `2026/`, in the data repo and for the published solutions in the public repo.
+
+#### AI-009 · dropped · since 2026-11-26
+Scott may solve some days by hand or in parallel, and that is outside this project (2026-12-04). The factory has no human baseline.
 
 #### AI-004 · done · since 2026-11-26
 Scott chose the coded Rust controller on 2026-12-04, which accepts ADR-0005. The controller, gate and helpers are written in Rust, and OpenRig joins in week 2 as a comparison.
