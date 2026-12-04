@@ -1,0 +1,15 @@
+{
+  "providers": {
+    "anthropic": { "baseUrl": "http://litellm:4000" },
+    "litellm": {
+      "baseUrl": "http://litellm:4000/v1",
+      "api": "openai-completions",
+      "apiKey": "${LITELLM_API_KEY}",
+      "models": [
+        { "id": "coder" },
+        { "id": "workhorse" },
+        { "id": "smoke-local" }
+      ]
+    }
+  }
+}
