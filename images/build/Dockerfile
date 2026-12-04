@@ -9,6 +9,11 @@ FROM rust:1.100.0-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe5
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/*
+# cargo-mutants for the gate's mutation report (plan: Gate). It installs from crates.io, so it
+# goes in before the vendored source and offline mode are configured below.
+ARG CARGO_MUTANTS_VERSION=27.1.0
+RUN cargo install --locked "cargo-mutants@${CARGO_MUTANTS_VERSION}" \
+ && rm -rf "$CARGO_HOME/registry" "$CARGO_HOME/git"
 COPY vendor-set/ /opt/vendor-set/
 RUN cd /opt/vendor-set \
  && cargo vendor --locked --versioned-dirs /opt/vendor > /tmp/vendor.toml \
