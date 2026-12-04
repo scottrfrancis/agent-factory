@@ -8,6 +8,11 @@
 //! pushes the branch and comments the result for hasami's gate. As it goes
 //! it rewrites `~/af/status/` for the Control Tower: the line, the build's
 //! state, the run in progress, the time in each stage and the attempt's event.
+//!
+//! Then the puzzle pass (`puzzle_pass.rs`) takes the data repo's open puzzle
+//! issues: the validator and every rig in `config/rigs.toml` run on each
+//! part, and only an answer that passes the suite and the bounds is pushed
+//! and commented.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -15,6 +20,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod puzzle_pass;
 
 use controller::github::GhCli;
 use controller::{
@@ -36,8 +43,10 @@ struct Config {
     home: PathBuf,
     build_image: String,
     toolchain_image: String,
-    validator_key: String,
-    solver_key: String,
+    puzzle_image: String,
+    puzzle_toolchain_image: String,
+    /// `~/.config/agent-factory/env`: the proxy keys, `LITELLM_KEY_<NAME>`.
+    env: HashMap<String, String>,
     validator_tokens: u64,
     solver_tokens: u64,
 }
@@ -57,18 +66,25 @@ fn config() -> Result<Config, String> {
     let home_dir = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
     let home = std::env::var_os("AF_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir.join("af"));
     let env = env_file(&home_dir.join(".config/agent-factory/env"))?;
-    let get = |k: &str| env.get(k).cloned().filter(|v| !v.is_empty()).ok_or(format!("{k} is not set"));
     let var = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
     let num = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
     Ok(Config {
         home,
         build_image: var("AF_BUILD_IMAGE", "af-build:stage0"),
         toolchain_image: var("AF_TOOLCHAIN_IMAGE", "af-toolchain:stage0"),
-        validator_key: get("LITELLM_KEY_VALIDATOR")?,
-        solver_key: get("LITELLM_KEY_RIG_A")?,
+        puzzle_image: var("AF_PUZZLE_IMAGE", "af-puzzle:stage0"),
+        puzzle_toolchain_image: var("AF_PUZZLE_TOOLCHAIN_IMAGE", "af-puzzle-toolchain:stage0"),
         validator_tokens: num("AF_VALIDATOR_TOKENS", 20_000_000),
         solver_tokens: num("AF_SOLVER_TOKENS", 50_000_000),
+        env,
     })
+}
+
+impl Config {
+    /// A proxy key from the env file; an empty value counts as missing.
+    fn key(&self, name: &str) -> Result<String, String> {
+        self.env.get(name).filter(|v| !v.is_empty()).cloned().ok_or(format!("{name} is not set"))
+    }
 }
 
 fn now() -> u64 {
@@ -264,7 +280,7 @@ impl Run<'_> {
         let started = Instant::now();
         self.tower.borrow_mut().run_started("suite", "validator", VALIDATOR_MODEL);
         let prompt = format!("You are the validator for build issue {id} ({title}) in this repository. Read CLAUDE.md first. The spec is {spec_text}. Write the acceptance tests for it and nothing else: Rust integration tests under crates/<crate>/tests/ for the crate this issue builds, even when that crate does not exist yet. Do not write implementation code, Cargo.toml files or any other file. The tests must fail now and pass once the spec is implemented, and they may use only the standard library and the crates CLAUDE.md allows. {feedback}");
-        let v = run_rig(cfg, run_dir, ws, &format!("af-{id}-{attempt}-validator"), "validator", VALIDATOR_MODEL, &cfg.validator_key, cfg.validator_tokens, &prompt)?;
+        let v = run_rig(cfg, run_dir, ws, &format!("af-{id}-{attempt}-validator"), "validator", VALIDATOR_MODEL, &cfg.key("LITELLM_KEY_VALIDATOR")?, cfg.validator_tokens, &prompt)?;
         log(cfg, &format!("{id} attempt {attempt}: validator {:?}", v.status));
         self.tower.borrow_mut().run_ended("suite", started.elapsed().as_secs_f64(), &v.counters);
 
@@ -291,7 +307,7 @@ impl Run<'_> {
         let started = Instant::now();
         self.tower.borrow_mut().run_started("solving", "rig-a", SOLVER_MODEL);
         let prompt = format!("You are rig A, the solver for build issue {id} ({title}) in this repository. Read CLAUDE.md first. Build {spec_text}. The acceptance tests are {} and you must not change them. If a test sits in a crate that does not exist yet, create that crate and add it to the workspace members. Write the code until cargo test --offline --workspace passes for the whole workspace, then stop. Leave your changes uncommitted in the working tree. {feedback}", tests.join(" "));
-        let s = run_rig(cfg, run_dir, ws, &format!("af-{id}-{attempt}-solver"), "rig-a", SOLVER_MODEL, &cfg.solver_key, cfg.solver_tokens, &prompt)?;
+        let s = run_rig(cfg, run_dir, ws, &format!("af-{id}-{attempt}-solver"), "rig-a", SOLVER_MODEL, &cfg.key("LITELLM_KEY_RIG_A")?, cfg.solver_tokens, &prompt)?;
         log(cfg, &format!("{id} attempt {attempt}: solver {:?}", s.status));
         self.tower.borrow_mut().run_ended("solve", started.elapsed().as_secs_f64(), &s.counters);
         self.tower.borrow_mut().state("checking");
@@ -368,7 +384,8 @@ fn stop_line(cfg: &Config, why: &str) {
     let _ = w.set_line_stopped(true);
 }
 
-fn pass(cfg: &Config) -> Result<(), String> {
+/// The build pass: the next build issue in the factory repo.
+fn build_pass(cfg: &Config) -> Result<(), String> {
     match next_build_action(&list_build_issues()?) {
         BuildAction::Idle | BuildAction::Wait { .. } => Ok(()),
         BuildAction::Stop { id, reason } => {
@@ -403,6 +420,16 @@ fn pass(cfg: &Config) -> Result<(), String> {
     }
 }
 
+/// One tick: the build pass over the factory repo's `build` issues, then the
+/// puzzle pass over the data repo's open `puzzle` issues. A failed build
+/// attempt does not hold back the puzzles, and a `STOP` written by the build
+/// pass does.
+fn pass(cfg: &Config) -> Result<(), String> {
+    let build = build_pass(cfg);
+    let puzzles = if may_start_run(&cfg.home) { puzzle_pass::pass(cfg) } else { Ok(()) };
+    build.and(puzzles)
+}
+
 fn main() -> ExitCode {
     let cfg = match config() {
         Ok(c) => c,
@@ -411,7 +438,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    for d in ["logs", "work", "records"] {
+    for d in ["logs", "work", "records", "state", "suites"] {
         let _ = fs::create_dir_all(cfg.home.join(d));
     }
     // One pass at a time.
