@@ -29,6 +29,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aoc-publish"
+version = "0.1.0"
+dependencies = [
+ "factory-core",
+ "poller",
+ "thiserror",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
