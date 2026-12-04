@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# systemd/bin/af-intake-watch: hasami's intake watchdog (docs/plan.md#openclaw-runs-the-hasami-side).
+# af-intake-watch.timer starts it at 05:20 UTC (00:20 EST), outside OpenClaw, because a watchdog
+# that shares the runtime it watches fails along with it. On December 1 to 25 it checks that the
+# night's part 1 issue exists in the data repo, and alerts #factory-talk if it does not, or if it
+# cannot tell. It reads only the issue count, never an issue's body. The channel ID is
+# FACTORY_SLACK_CHANNEL in hasami's env file.
+set -euo pipefail
+
+REPO="scottrfrancis/agent-factory-data"
+AF="${AF_HOME:-$HOME/af}"
+ENV_FILE="$HOME/.config/agent-factory/env"
+mkdir -p "$AF/logs"
+
+# shellcheck source=/dev/null
+. "$ENV_FILE"
+: "${FACTORY_SLACK_CHANNEL:?FACTORY_SLACK_CHANNEL is not set in $ENV_FILE}"
+
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$AF/logs/intake-watch.log"; }
+post() {
+  if ! openclaw message send --channel slack --target "$FACTORY_SLACK_CHANNEL" -m "$1" > /dev/null 2>&1; then
+    log "could not post the alert"
+  fi
+}
+
+# 05:20 UTC falls on the same date as 00:20 EST.
+month="$(date -u +%m)"
+day="$((10#$(date -u +%d)))"
+if [ "$month" != 12 ] || [ "$day" -lt 1 ] || [ "$day" -gt 25 ]; then
+  exit 0
+fi
+label="$(printf 'day-%02d' "$day")"
+
+stop_note=""
+[ -e "$AF/STOP" ] && stop_note=" The STOP file exists on hasami, so the helpers are doing nothing."
+
+if ! count="$(gh issue list --repo "$REPO" --state all --label puzzle --label "$label" --label part-1 \
+    --json number --jq length 2> /dev/null)"; then
+  log "$label: could not list issues"
+  post "Intake watchdog: could not check for day $day's part 1 issue in the data repo.$stop_note"
+  exit 0
+fi
+
+if [ "$count" = 0 ]; then
+  log "$label: part 1 issue missing"
+  post "Intake watchdog: day $day's part 1 issue does not exist at 00:20 EST. The intake job did not run or failed.$stop_note"
+else
+  log "$label: part 1 issue exists"
+fi

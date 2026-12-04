@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# openclaw/bin/af-helper: the one command an OpenClaw job on hasami runs
+# (docs/plan.md#openclaw-runs-the-hasami-side).
+#
+# It loads hasami's env file, which the helpers read from their environment, and runs one helper
+# from a fixed list. Each job's message names one entry of that list, so the model passes no free
+# argument: anything else is refused. The helper prints one validated word, and that word is all
+# the model sees. Helpers live in AF_BIN (default ~/af/bin), built in the gate image and copied out.
+set -euo pipefail
+
+ENV_FILE="$HOME/.config/agent-factory/env"
+AF="${AF_HOME:-$HOME/af}"
+BIN="${AF_BIN:-$AF/bin}"
+
+# Allow-list of commands. One helper per line.
+case "$*" in
+  "aoc-intake") ;;
+  "aoc-gate build") ;;
+  "aoc-gate puzzle") ;;
+  "aoc-publish") ;;
+  *)
+    echo "refused"
+    exit 2 ;;
+esac
+
+# shellcheck source=/dev/null
+set -a; . "$ENV_FILE"; set +a
+# The gate runs intake's part 2 path itself after AoC accepts part 1.
+export AOC_INTAKE_BIN="$BIN/aoc-intake"
+
+helper="$1"
+shift
+exec "$BIN/$helper" "$@"

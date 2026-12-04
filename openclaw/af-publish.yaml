@@ -1,0 +1,33 @@
+# OpenClaw job: publish (docs/plan.md#openclaw-runs-the-hasami-side, #publish).
+# Applied on hasami with openclaw-cron-apply. A day is over at the next unlock, 05:00 UTC, so the
+# job runs after intake and the intake watchdog. The helper works out the due day from the clock
+# and does nothing if that day's PR already exists, so a retried run is harmless.
+name: af-publish
+description: Publish the day that just ended to the public repo.
+enabled: true
+schedule:
+  kind: cron
+  expr: "40 5 * * *"
+  tz: UTC
+sessionTarget: isolated
+wakeMode: now
+payload:
+  kind: agentTurn
+  lightContext: true
+  timeoutSeconds: 900
+  message: |
+    Run this one command, exactly as written, once, and wait for it to finish:
+
+    ~/af/agent-factory/openclaw/bin/af-helper aoc-publish
+
+    Do not add arguments. Do not run any other command, and do not open any file, issue or web page.
+    The command prints one word. Use only that word:
+    - opened, already-exists, day-not-over or stopped: reply NO_REPLY.
+    - leak: write a short alert that publishing stopped because its filter found private material
+      in the day's output, and nothing was published.
+    - failed, refused, anything else, or no output: write a short alert that the publish job
+      failed on hasami. Quote the word, nothing more.
+delivery:
+  mode: announce
+  channel: slack
+  to: env:FACTORY_SLACK_CHANNEL

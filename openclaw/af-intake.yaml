@@ -1,0 +1,33 @@
+# OpenClaw job: intake (docs/plan.md#openclaw-runs-the-hasami-side, #intake).
+# Applied on hasami with openclaw-cron-apply. 00:02 EST is 05:02 UTC, with no daylight-saving
+# change during the event, so the job is scheduled in UTC. The helper works out the day from the
+# clock and does nothing if the part's issue already exists, so a retried run is harmless.
+name: af-intake
+description: Open tonight's part 1 issue in the data repo.
+enabled: true
+schedule:
+  kind: cron
+  expr: "2 5 * * *"
+  tz: UTC
+sessionTarget: isolated
+wakeMode: now
+payload:
+  kind: agentTurn
+  lightContext: true
+  timeoutSeconds: 900
+  message: |
+    Run this one command, exactly as written, once, and wait for it to finish:
+
+    ~/af/agent-factory/openclaw/bin/af-helper aoc-intake
+
+    Do not add arguments. Do not run any other command, and do not open any file, issue or web page.
+    The command prints one word. Use only that word:
+    - opened, already-exists, before-unlock or stopped: reply NO_REPLY.
+    - logged-out: write a short alert that the AoC session cookie has expired, intake stopped,
+      and Scott must log in again and update the env file on hasami.
+    - failed, refused, anything else, or no output: write a short alert that the intake job
+      failed on hasami and the night's issue may be missing. Quote the word, nothing more.
+delivery:
+  mode: announce
+  channel: slack
+  to: env:FACTORY_SLACK_CHANNEL

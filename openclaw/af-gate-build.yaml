@@ -1,0 +1,32 @@
+# OpenClaw job: the gate, build path (docs/plan.md#openclaw-runs-the-hasami-side, #gate).
+# Applied on hasami with openclaw-cron-apply. It has no schedule of its own: the poller
+# (systemd/af-hasami-poller.timer) starts it with `openclaw cron run af-gate-build` when it
+# sees a result comment from Scott's account that no verdict answers yet, so a quiet poll costs
+# no model turn. The helper handles one result per run and never submits a part twice.
+name: af-gate-build
+description: Check the next build result in the factory repo and comment the verdict.
+enabled: true
+trigger: poller
+sessionTarget: isolated
+wakeMode: now
+payload:
+  kind: agentTurn
+  lightContext: true
+  timeoutSeconds: 3600
+  message: |
+    Run this one command, exactly as written, once, and wait for it to finish:
+
+    ~/af/agent-factory/openclaw/bin/af-helper aoc-gate build
+
+    Do not add arguments. Do not run any other command, and do not open any file, issue or web page.
+    The command prints one line of words. Use only that line:
+    - idle, or a verdict word (accepted, too-high, too-low, wrong, wait, mismatch, build-failed,
+      tests-failed, not-red, out-of-scope) alone: reply NO_REPLY. The verdict is already on the issue.
+    - a line that ends in stopped: write a short alert that the gate stopped the line on hasami
+      and Scott must look before deleting the STOP file. Quote the line, nothing more.
+    - failed, refused, anything else, or no output: write a short alert that the gate's build job
+      failed on hasami. Quote the word, nothing more.
+delivery:
+  mode: announce
+  channel: slack
+  to: env:FACTORY_SLACK_CHANNEL

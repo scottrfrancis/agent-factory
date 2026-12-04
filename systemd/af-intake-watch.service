@@ -1,0 +1,8 @@
+[Unit]
+Description=agent-factory intake watchdog: alert #factory-talk if the night's issue is missing (hasami)
+Documentation=https://github.com/scottrfrancis/agent-factory/blob/main/docs/plan.md#openclaw-runs-the-hasami-side
+
+[Service]
+Type=oneshot
+# Runs outside OpenClaw. Reads FACTORY_SLACK_CHANNEL from ~/.config/agent-factory/env.
+ExecStart=%h/af/agent-factory/systemd/bin/af-intake-watch
