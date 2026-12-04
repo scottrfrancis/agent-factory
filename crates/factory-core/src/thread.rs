@@ -1,10 +1,13 @@
 //! The issue-thread formats of docs/plan.md, "The issue thread": the build
-//! issue body, dev's result comment and hasami's verdict comment.
+//! issue body, the puzzle issue body, dev's result comment and hasami's
+//! verdict comment.
 //!
 //! Each parser is a data-diode allow list: it accepts a body only from the
 //! expected account, with the exact header line and version, each required
 //! field once, no unknown field, and every value checked against its pattern.
-//! Anything else is an error, which the pollers treat as "not for us".
+//! Anything else is an error, which the pollers treat as "not for us". The
+//! controller and the gate pass these values to `git` and `gh`, so no value
+//! may start with `-`.
 
 use crate::error::Error;
 
@@ -31,6 +34,7 @@ pub const VERDICT_RESULTS: &[&str] = &[
 ];
 
 const BUILD_HEADER: &str = "factory-build v1";
+const PUZZLE_HEADER: &str = "factory-puzzle v1";
 const RESULT_HEADER: &str = "factory-result v1";
 const VERDICT_HEADER: &str = "factory-verdict v1";
 
@@ -65,23 +69,45 @@ fn check_author(author: &str, expected: &'static str) -> Result<(), Error> {
     }
 }
 
-fn parse_block(
-    body: &str,
+/// Yields each line of `body` (without its `\n` or `\r\n`) together with
+/// everything after it, so the text after the block comes back unchanged.
+fn lines_with_rest(body: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut rest = body;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let (line, next) = match rest.find('\n') {
+            Some(i) => (&rest[..i], &rest[i + 1..]),
+            None => (rest, ""),
+        };
+        rest = next;
+        Some((line.strip_suffix('\r').unwrap_or(line), next))
+    })
+}
+
+/// Reads the header line and the `key: value` lines up to the first empty
+/// line or the end. Returns the fields and everything after the empty line.
+fn parse_block<'a>(
+    body: &'a str,
     header: &'static str,
     keys: &[&'static str],
     after: After,
-) -> Result<Fields, Error> {
-    let mut lines = body.lines();
-    if lines.next() != Some(header) {
-        return Err(Error::WrongHeader { expected: header });
+) -> Result<(Fields, &'a str), Error> {
+    let mut lines = lines_with_rest(body);
+    match lines.next() {
+        Some((first, _)) if first == header => {}
+        _ => return Err(Error::WrongHeader { expected: header }),
     }
     let mut fields = Fields(Vec::new());
-    for line in lines.by_ref() {
-        if line.trim().is_empty() {
+    let mut text = "";
+    for (line, rest) in lines.by_ref() {
+        if line.is_empty() {
+            text = rest;
             break;
         }
         let (key, value) = line
-            .split_once(':')
+            .split_once(": ")
             .ok_or_else(|| Error::MalformedLine(line.to_string()))?;
         let key = keys
             .iter()
@@ -91,53 +117,26 @@ fn parse_block(
         if fields.0.iter().any(|(k, _)| *k == key) {
             return Err(Error::DuplicateField(key.to_string()));
         }
-        let value = value.trim();
         if value.is_empty() {
             return Err(invalid(key, "empty"));
         }
+        if value.starts_with('-') {
+            return Err(invalid(key, "starts with '-'"));
+        }
         fields.0.push((key, value.to_string()));
     }
-    if after == After::Nothing && lines.any(|l| !l.trim().is_empty()) {
+    if after == After::Nothing && !text.trim().is_empty() {
         return Err(Error::TrailingText);
     }
-    Ok(fields)
+    Ok((fields, text))
 }
 
 fn invalid(field: &'static str, reason: &str) -> Error {
     Error::InvalidValue { field, reason: reason.to_string() }
 }
 
-/// A commit hash: exactly 40 lowercase hex characters.
-pub fn is_hash(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// An answer: 1 to 64 characters drawn from ASCII letters, digits, `-` and `,`.
-pub fn is_answer(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= MAX_ANSWER_LEN
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b',')
-}
-
-/// A name such as a rig, a branch or an issue id: printable ASCII, no spaces.
-fn is_name(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic())
-}
-
-fn hash(field: &'static str, v: String) -> Result<String, Error> {
-    if is_hash(&v) { Ok(v) } else { Err(invalid(field, "not 40 lowercase hex characters")) }
-}
-
-fn answer(field: &'static str, v: String) -> Result<String, Error> {
-    if is_answer(&v) {
-        Ok(v)
-    } else {
-        Err(invalid(field, "not 1 to 64 letters, digits, '-' or ','"))
-    }
-}
-
-fn name(field: &'static str, v: String) -> Result<String, Error> {
-    if is_name(&v) { Ok(v) } else { Err(invalid(field, "not printable ASCII without spaces")) }
+fn check(field: &'static str, v: String, ok: fn(&str) -> bool, reason: &str) -> Result<String, Error> {
+    if ok(&v) { Ok(v) } else { Err(invalid(field, reason)) }
 }
 
 fn forbid(fields: &mut Fields, key: &'static str) -> Result<(), Error> {
@@ -146,6 +145,118 @@ fn forbid(fields: &mut Fields, key: &'static str) -> Result<(), Error> {
         None => Ok(()),
     }
 }
+
+// ---------- value patterns ----------
+
+fn is_lower_or_digit(b: u8) -> bool {
+    b.is_ascii_lowercase() || b.is_ascii_digit()
+}
+
+fn is_alnum_or_dash(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-'
+}
+
+/// A commit hash: exactly 40 lowercase hex characters.
+pub fn is_hash(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// An answer: 1 to 64 characters drawn from ASCII letters, digits, `-` and
+/// `,`, not starting with `-`.
+pub fn is_answer(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_ANSWER_LEN
+        && !s.starts_with('-')
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b',')
+}
+
+/// A rig name: `^[a-z][a-z0-9-]{0,31}$`.
+pub fn is_rig_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=32).contains(&b.len()) && b[0].is_ascii_lowercase() && b.iter().all(|&c| is_lower_or_digit(c) || c == b'-')
+}
+
+/// A branch: `^(build|solve)/[A-Za-z0-9][A-Za-z0-9-]{0,62}$`.
+pub fn is_branch(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("build/").or_else(|| s.strip_prefix("solve/")) else {
+        return false;
+    };
+    let b = rest.as_bytes();
+    (1..=63).contains(&b.len()) && b[0].is_ascii_alphanumeric() && b.iter().all(|&c| is_alnum_or_dash(c))
+}
+
+/// An acceptance test path: `^crates/[a-z0-9-]+/tests/[A-Za-z0-9_-]+\.rs$`.
+pub fn is_test_path(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("crates/") else { return false };
+    let Some((krate, file)) = rest.split_once("/tests/") else { return false };
+    let Some(stem) = file.strip_suffix(".rs") else { return false };
+    !krate.is_empty()
+        && krate.bytes().all(|c| is_lower_or_digit(c) || c == b'-')
+        && !stem.is_empty()
+        && stem.bytes().all(|c| is_alnum_or_dash(c) || c == b'_')
+}
+
+/// A build id: `^B-[0-9]{2}$`.
+pub fn is_build_id(s: &str) -> bool {
+    s.len() == 4 && s.starts_with("B-") && s.bytes().skip(2).all(|b| b.is_ascii_digit())
+}
+
+/// A spec reference: `^docs/plan\.md#[a-z0-9][a-z0-9-]*$`.
+pub fn is_spec(s: &str) -> bool {
+    match s.strip_prefix("docs/plan.md#") {
+        Some(a) => {
+            !a.is_empty()
+                && is_lower_or_digit(a.as_bytes()[0])
+                && a.bytes().all(|c| is_lower_or_digit(c) || c == b'-')
+        }
+        None => false,
+    }
+}
+
+/// A day: `1` to `25`, digits only, no leading zero.
+fn parse_day(s: &str) -> Option<u8> {
+    if !matches!(s.len(), 1 | 2) || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let d: u8 = s.parse().ok()?;
+    (1..=25).contains(&d).then_some(d)
+}
+
+/// A part: exactly `1` or `2`.
+fn parse_part(s: &str) -> Option<u8> {
+    match s {
+        "1" => Some(1),
+        "2" => Some(2),
+        _ => None,
+    }
+}
+
+/// An input path: `2026/day-NN/input.txt`, with NN from `01` to `25`.
+pub fn is_input_path(s: &str) -> bool {
+    match s.strip_prefix("2026/day-").and_then(|r| r.strip_suffix("/input.txt")) {
+        Some(nn) => {
+            nn.len() == 2
+                && nn.bytes().all(|b| b.is_ascii_digit())
+                && (1..=25).contains(&nn.parse::<u8>().unwrap_or(0))
+        }
+        None => false,
+    }
+}
+
+/// A puzzle URL: `https://adventofcode.com/2026/day/D`, with D from 1 to 25.
+pub fn is_puzzle_url(s: &str) -> bool {
+    s.strip_prefix("https://adventofcode.com/2026/day/").and_then(parse_day).is_some()
+}
+
+fn hash(field: &'static str, v: String) -> Result<String, Error> {
+    check(field, v, is_hash, "not 40 lowercase hex characters")
+}
+
+fn answer(field: &'static str, v: String) -> Result<String, Error> {
+    check(field, v, is_answer, "not 1 to 64 letters, digits, '-' or ','")
+}
+
+// ---------- build issue ----------
 
 /// The block that starts a build issue's body in `agent-factory`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,37 +271,68 @@ pub struct BuildIssue {
 
 impl BuildIssue {
     /// Parses an issue body written by `author`. Prose may follow the block
-    /// after a blank line. `depends-on:` may be left out when there is none.
+    /// after a blank line. `depends-on:` lists build ids, or `none`.
     pub fn parse(author: &str, body: &str) -> Result<Self, Error> {
         check_author(author, SCOTT_ACCOUNT)?;
-        let mut f = parse_block(body, BUILD_HEADER, &["id", "spec", "depends-on"], After::Prose)?;
-        let id = build_id("id", f.require("id")?)?;
-        let spec = name("spec", f.require("spec")?)?;
-        let depends_on = match f.take("depends-on") {
-            None => Vec::new(),
-            Some(list) => list
-                .split(',')
-                .map(|d| build_id("depends-on", d.trim().to_string()))
-                .collect::<Result<_, _>>()?,
+        let (mut f, _) = parse_block(body, BUILD_HEADER, &["id", "spec", "depends-on"], After::Prose)?;
+        let id = check("id", f.require("id")?, is_build_id, "not a build id like B-05")?;
+        let spec = check("spec", f.require("spec")?, is_spec, "not docs/plan.md#<section>")?;
+        let list = f.require("depends-on")?;
+        let depends_on = if list == "none" {
+            Vec::new()
+        } else {
+            list.split(", ")
+                .map(|d| check("depends-on", d.to_string(), is_build_id, "not build ids or none"))
+                .collect::<Result<_, _>>()?
         };
         Ok(Self { id, spec, depends_on })
     }
 
-    /// Renders the block, with `depends-on:` only when there is a dependency.
+    /// Renders the block, with `depends-on: none` when there is no dependency.
     pub fn render(&self) -> String {
-        let mut out = format!("{BUILD_HEADER}\nid: {}\nspec: {}", self.id, self.spec);
-        if !self.depends_on.is_empty() {
-            out.push_str(&format!("\ndepends-on: {}", self.depends_on.join(", ")));
-        }
-        out
+        let deps = if self.depends_on.is_empty() { "none".to_string() } else { self.depends_on.join(", ") };
+        format!("{BUILD_HEADER}\nid: {}\nspec: {}\ndepends-on: {deps}", self.id, self.spec)
     }
 }
 
-/// A build issue id: `B-` and one or more digits.
-fn build_id(field: &'static str, v: String) -> Result<String, Error> {
-    match v.strip_prefix("B-") {
-        Some(n) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => Ok(v),
-        _ => Err(invalid(field, "not a build issue id like B-05")),
+// ---------- puzzle issue ----------
+
+/// The block that starts a puzzle issue's body in `agent-factory-data`,
+/// followed after one blank line by the puzzle's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PuzzleIssue {
+    /// 1 to 25.
+    pub day: u8,
+    /// 1 or 2.
+    pub part: u8,
+    /// `2026/day-NN/input.txt`.
+    pub input: String,
+    /// `https://adventofcode.com/2026/day/D`.
+    pub url: String,
+    /// Everything after the block and its blank line, kept as is and never
+    /// interpreted.
+    pub text: String,
+}
+
+impl PuzzleIssue {
+    /// Parses an issue body written by `author`, which must be hasami's account.
+    pub fn parse(author: &str, body: &str) -> Result<Self, Error> {
+        check_author(author, HASAMI_ACCOUNT)?;
+        let keys = ["day", "part", "input", "url"];
+        let (mut f, text) = parse_block(body, PUZZLE_HEADER, &keys, After::Prose)?;
+        let day = parse_day(&f.require("day")?).ok_or_else(|| invalid("day", "not 1 to 25"))?;
+        let part = parse_part(&f.require("part")?).ok_or_else(|| invalid("part", "not 1 or 2"))?;
+        let input = check("input", f.require("input")?, is_input_path, "not 2026/day-NN/input.txt")?;
+        let url = check("url", f.require("url")?, is_puzzle_url, "not an AoC 2026 day URL")?;
+        Ok(Self { day, part, input, url, text: text.to_string() })
+    }
+
+    /// Renders the block, one blank line and the text.
+    pub fn render(&self) -> String {
+        format!(
+            "{PUZZLE_HEADER}\nday: {}\npart: {}\ninput: {}\nurl: {}\n\n{}",
+            self.day, self.part, self.input, self.url, self.text
+        )
     }
 }
 
@@ -218,15 +360,11 @@ impl ResultComment {
     pub fn parse(author: &str, body: &str) -> Result<Self, Error> {
         check_author(author, SCOTT_ACCOUNT)?;
         let keys = ["kind", "part", "rig", "branch", "base", "commit", "answer", "tests"];
-        let mut f = parse_block(body, RESULT_HEADER, &keys, After::Nothing)?;
+        let (mut f, _) = parse_block(body, RESULT_HEADER, &keys, After::Nothing)?;
         let kind = f.require("kind")?;
         let (part, answer_, tests) = match kind.as_str() {
             "puzzle" => {
-                let part = match f.require("part")?.as_str() {
-                    "1" => 1,
-                    "2" => 2,
-                    _ => return Err(invalid("part", "not 1 or 2")),
-                };
+                let part = parse_part(&f.require("part")?).ok_or_else(|| invalid("part", "not 1 or 2"))?;
                 let a = answer("answer", f.require("answer")?)?;
                 forbid(&mut f, "tests")?;
                 (Some(part), Some(a), None)
@@ -235,8 +373,8 @@ impl ResultComment {
                 forbid(&mut f, "part")?;
                 forbid(&mut f, "answer")?;
                 let tests = f.require("tests")?;
-                if tests.chars().any(char::is_control) {
-                    return Err(invalid("tests", "control character"));
+                if !tests.split(", ").all(is_test_path) {
+                    return Err(invalid("tests", "not paths like crates/<crate>/tests/<name>.rs"));
                 }
                 (None, None, Some(tests))
             }
@@ -245,8 +383,8 @@ impl ResultComment {
         Ok(Self {
             kind,
             part,
-            rig: name("rig", f.require("rig")?)?,
-            branch: name("branch", f.require("branch")?)?,
+            rig: check("rig", f.require("rig")?, is_rig_name, "not a rig name")?,
+            branch: check("branch", f.require("branch")?, is_branch, "not a build/ or solve/ branch")?,
             base: hash("base", f.require("base")?)?,
             commit: hash("commit", f.require("commit")?)?,
             answer: answer_,
@@ -291,7 +429,7 @@ impl Verdict {
     pub fn parse(author: &str, body: &str) -> Result<Self, Error> {
         check_author(author, HASAMI_ACCOUNT)?;
         let keys = ["commit", "answer", "result", "wait-seconds"];
-        let mut f = parse_block(body, VERDICT_HEADER, &keys, After::Nothing)?;
+        let (mut f, _) = parse_block(body, VERDICT_HEADER, &keys, After::Nothing)?;
         let commit = hash("commit", f.require("commit")?)?;
         let answer = f.take("answer").map(|a| answer("answer", a)).transpose()?;
         let result = f.require("result")?;
@@ -332,16 +470,50 @@ mod tests {
     const H: &str = "0123456789abcdef0123456789abcdef01234567";
 
     #[test]
-    fn build_issue_without_depends_on_round_trips() {
-        let i = BuildIssue::parse(SCOTT_ACCOUNT, "factory-build v1\nid: B-00\nspec: docs/plan.md#x").unwrap();
+    fn build_issue_with_depends_on_none_round_trips() {
+        let i = BuildIssue::parse(SCOTT_ACCOUNT, "factory-build v1\nid: B-00\nspec: docs/plan.md#x\ndepends-on: none").unwrap();
         assert!(i.depends_on.is_empty());
-        assert!(!i.render().contains("depends-on"));
+        assert!(i.render().ends_with("\ndepends-on: none"));
         assert_eq!(BuildIssue::parse(SCOTT_ACCOUNT, &i.render()).unwrap(), i);
     }
 
     #[test]
+    fn build_issue_requires_depends_on() {
+        let body = "factory-build v1\nid: B-00\nspec: docs/plan.md#x";
+        assert_eq!(BuildIssue::parse(SCOTT_ACCOUNT, body), Err(Error::MissingField("depends-on")));
+    }
+
+    #[test]
+    fn puzzle_issue_keeps_crlf_text_unchanged() {
+        let body = "factory-puzzle v1\r\nday: 1\r\npart: 2\r\ninput: 2026/day-01/input.txt\r\nurl: https://adventofcode.com/2026/day/1\r\n\r\nline\r\n";
+        let i = PuzzleIssue::parse(HASAMI_ACCOUNT, body).unwrap();
+        assert_eq!((i.day, i.part), (1, 2));
+        assert_eq!(i.text, "line\r\n");
+    }
+
+    #[test]
+    fn puzzle_issue_rejects_a_day_outside_the_url_pattern() {
+        let body = "factory-puzzle v1\nday: 1\npart: 1\ninput: 2026/day-01/input.txt\nurl: https://adventofcode.com/2026/day/26";
+        assert!(PuzzleIssue::parse(HASAMI_ACCOUNT, body).is_err());
+    }
+
+    #[test]
+    fn several_test_paths_are_a_comma_list() {
+        let ok = format!(
+            "factory-result v1\nkind: build\nrig: rig-a\nbranch: build/b-01\nbase: {H}\ncommit: {H}\ntests: crates/a/tests/x.rs, crates/b/tests/y.rs"
+        );
+        assert!(ResultComment::parse(SCOTT_ACCOUNT, &ok).is_ok());
+        assert!(ResultComment::parse(SCOTT_ACCOUNT, &ok.replace(", ", ",")).is_err());
+    }
+
+    #[test]
+    fn an_answer_may_not_start_with_a_dash() {
+        assert!(is_answer("1-2"));
+        assert!(!is_answer("-12"));
+    }
+    #[test]
     fn build_issue_rejects_a_bad_id() {
-        let body = "factory-build v1\nid: five\nspec: docs/plan.md#x";
+        let body = "factory-build v1\nid: five\nspec: docs/plan.md#x\ndepends-on: none";
         assert!(BuildIssue::parse(SCOTT_ACCOUNT, body).is_err());
     }
 
@@ -360,18 +532,18 @@ mod tests {
     #[test]
     fn a_puzzle_result_rejects_tests_and_a_build_result_rejects_an_answer() {
         let p = format!(
-            "factory-result v1\nkind: puzzle\npart: 1\nrig: A\nbranch: b\nbase: {H}\ncommit: {H}\nanswer: 1\ntests: t.rs"
+            "factory-result v1\nkind: puzzle\npart: 1\nrig: rig-a\nbranch: solve/b\nbase: {H}\ncommit: {H}\nanswer: 1\ntests: crates/a/tests/t.rs"
         );
         assert_eq!(ResultComment::parse(SCOTT_ACCOUNT, &p), Err(Error::ForbiddenField("tests")));
         let b = format!(
-            "factory-result v1\nkind: build\nrig: A\nbranch: b\nbase: {H}\ncommit: {H}\nanswer: 1\ntests: t.rs"
+            "factory-result v1\nkind: build\nrig: rig-a\nbranch: solve/b\nbase: {H}\ncommit: {H}\nanswer: 1\ntests: crates/a/tests/t.rs"
         );
         assert_eq!(ResultComment::parse(SCOTT_ACCOUNT, &b), Err(Error::ForbiddenField("answer")));
     }
 
     #[test]
     fn a_part_other_than_one_or_two_is_rejected() {
-        let p = format!("factory-result v1\nkind: puzzle\npart: 3\nrig: A\nbranch: b\nbase: {H}\ncommit: {H}\nanswer: 1");
+        let p = format!("factory-result v1\nkind: puzzle\npart: 3\nrig: rig-a\nbranch: solve/b\nbase: {H}\ncommit: {H}\nanswer: 1");
         assert!(ResultComment::parse(SCOTT_ACCOUNT, &p).is_err());
     }
 

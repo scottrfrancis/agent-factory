@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
+use crate::thread::is_rig_name;
 
 /// One rig: who runs it and on which model.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,8 +40,8 @@ struct Table {
 }
 
 impl RigConfig {
-    /// Parses the TOML. Unknown keys, missing or mistyped keys, empty values
-    /// and a config with no rigs are errors.
+    /// Parses the TOML. Unknown keys, missing or mistyped keys, empty values,
+    /// a rig name outside its pattern and a config with no rigs are errors.
     pub fn parse(text: &str) -> Result<Self, Error> {
         let file: File = toml::from_str(text).map_err(|e| Error::RigConfig(e.message().to_string()))?;
         if file.rigs.is_empty() {
@@ -50,6 +51,9 @@ impl RigConfig {
             .rigs
             .into_iter()
             .map(|(name, t)| {
+                if !is_rig_name(&name) {
+                    return Err(Error::RigConfig(format!("rig name {name:?} does not match ^[a-z][a-z0-9-]{{0,31}}$")));
+                }
                 let values = [&name, &t.harness, &t.model, &t.provider];
                 if values.iter().chain(t.effort.as_ref().iter()).any(|v| v.trim().is_empty()) {
                     return Err(Error::RigConfig(format!("rig {name:?} has an empty value")));
@@ -91,6 +95,6 @@ mod tests {
 
     #[test]
     fn an_empty_value_is_rejected() {
-        assert!(RigConfig::parse("[rigs.A]\nharness = \"\"\nmodel = \"m\"\nprovider = \"p\"\n").is_err());
+        assert!(RigConfig::parse("[rigs.a]\nharness = \"\"\nmodel = \"m\"\nprovider = \"p\"\n").is_err());
     }
 }

@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 use crate::error::Error;
 use crate::thread::{VERDICT_RESULTS, is_answer};
 
+/// The record's verdict for an answer that failed its pattern. It appears only
+/// in run records, never in a verdict comment.
+pub const INVALID_ANSWER: &str = "invalid-answer";
+
 /// One run of one rig on one issue.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -71,16 +75,27 @@ impl RunRecord {
         Ok(r)
     }
 
-    /// Renders the row as one line of JSON with no trailing newline.
+    /// Renders the row as one line of JSON with no trailing newline. An answer
+    /// that fails its pattern is written as absent, with the verdict
+    /// [`INVALID_ANSWER`], so the row can always be read back and the bad
+    /// answer never reaches the record.
     pub fn to_jsonl(&self) -> String {
-        serde_json::to_string(self).expect("a record of plain fields always serializes")
+        let row = match &self.answer {
+            Some(a) if !is_answer(a) => {
+                &Self { answer: None, verdict: Some(INVALID_ANSWER.to_string()), ..self.clone() }
+            }
+            _ => self,
+        };
+        serde_json::to_string(row).expect("a record of plain fields always serializes")
     }
 
     fn validate(&self) -> Result<(), Error> {
         one_of("issue_kind", &self.issue_kind, &["puzzle", "build"])?;
         one_of("role", &self.role, &["solver", "validator"])?;
         one_of("mode", &self.mode, &["live", "backfill"])?;
-        if let Some(v) = &self.verdict {
+        if let Some(v) = &self.verdict
+            && v != INVALID_ANSWER
+        {
             one_of("verdict", v, VERDICT_RESULTS)?;
         }
         if let Some(a) = &self.answer
@@ -113,7 +128,7 @@ mod tests {
 
     fn sample() -> RunRecord {
         RunRecord {
-            rig: "A".into(),
+            rig: "rig-a".into(),
             harness: "claude-code".into(),
             harness_version: "2.1.0".into(),
             model: "opus-5.5".into(),
@@ -161,9 +176,16 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_outside_the_pattern_is_rejected() {
-        let r = RunRecord { answer: Some("1 2".into()), ..sample() };
-        assert!(RunRecord::from_jsonl(&r.to_jsonl()).is_err());
+    fn an_answer_outside_the_pattern_is_rejected_on_read() {
+        let line = sample().to_jsonl().replace("\"answer\":null", "\"answer\":\"1 2\"");
+        assert!(RunRecord::from_jsonl(&line).is_err());
+    }
+
+    #[test]
+    fn an_answer_outside_the_pattern_is_written_as_invalid_answer() {
+        let r = RunRecord { answer: Some("-5".into()), verdict: Some("accepted".into()), ..sample() };
+        let back = RunRecord::from_jsonl(&r.to_jsonl()).unwrap();
+        assert_eq!(back, RunRecord { answer: None, verdict: Some(INVALID_ANSWER.into()), ..sample() });
     }
 
     #[test]
