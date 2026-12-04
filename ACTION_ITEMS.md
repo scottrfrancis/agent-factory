@@ -4,39 +4,33 @@ Open items for building and running the factory. Each id is stable and is the `i
 
 ## Open / Active
 
-#### AI-008 · open · since 2026-11-26
-Owner: Scott.
-Decide whether to remove the 16 puzzle inputs committed in 2023 from the public `AdventOfCode` repo. Taking them out of history needs a force push. The AoC FAQ asks that inputs stay out of repositories.
-
-#### AI-009 · open · since 2026-11-26
-Owner: Scott.
-Decide whether to solve some days by hand on your own AoC account, as the human baseline for the posts.
-
-#### AI-010 · open · since 2026-11-26
-Owner: Scott. Due: 2026-11-30.
-Choose where the factory's alerts and morning note go: for example the channel hasami's other OpenClaw jobs deliver to, email, or a Beaufort item. Alerts cover an expired AoC cookie, a missing nightly issue, a line stop and a budget breach.
-
-#### AI-011 · open · since 2026-11-26
-Owner: Scott. Due: 2026-11-28.
-Accept or change ADR-0007: commit synthetic AoC fixtures to the public repo, and keep recorded pages in the private data repo's `fixtures/real/`. It settles a conflict between the verification-layers guideline and the AoC FAQ.
-
 #### AI-012 · open · since 2026-11-26
-Owner: Scott.
+Owner: Scott. Due: 2026-12-11.
 Decide whether to revive dev-ai's Ollama as a gateway to Ollama's cloud models for a week-2 or week-3 rig. If so, choose which models and set a spend cap. Check [ollama.com/pricing](https://ollama.com/pricing) first, since secondary sources disagree about the free tier and the per-token rates.
 
-#### AI-013 · open · since 2026-11-26
-Owner: Scott. Due: 2026-11-29.
-Keep Studio awake overnight for the event. Its system sleep is 1 minute, held off only by running assertions, so rig C fails if Studio sleeps. Options: a LaunchAgent that runs `caffeinate -i` from 20:55 to 09:00 Pacific each night, or `sudo pmset sleep 0` for December. The Sunday dry run is the test.
-
-#### AI-014 · open · since 2026-11-26
-Owner: Scott. Due: 2026-12-02.
-Decide whether publishing rig C's solutions in the public repo fits the Qwen Community Licence on Qwen3.8-Flash-Next. Its internal-use exemption holds "provided that such Use does not make the Software, its outputs, or its underlying model capabilities available to any third party" (`okf-knowledge/infra/runbooks/studio-local-ai.md`, D7). If it does not, rig C publishes scores only. The first public publish follows day 1.
-
 #### AI-015 · open · since 2026-11-29
-Owner: Scott. Due: 2026-12-11.
-Decide whether CodeAF joins in week 3 as a local rig: `codeaf senior-dev` on `workhorse`, against pi on the same model. If so, approve a half-day spike on dev.local in week 2, with the five pass checks in blogs research note 06. Its telemetry and update check go off by environment variable, and its web tools cannot be switched off, so the rig network alone blocks them. See the plan's Rigs section.
+Owner: Scott. Due: 2026-12-18.
+Decide whether CodeAF joins in week 4 or after the event as a local rig: `codeaf senior-dev` on `workhorse`, against pi on the same model. If so, approve a half-day spike on dev.local first, with the five pass checks in blogs research note 06. Its telemetry and update check go off by environment variable, and its web tools cannot be switched off, so the rig network alone blocks them. See the plan's Rigs section.
 
 ## Done
+
+#### AI-013 · done · since 2026-11-26
+Studio is kept awake by a `caffeinate` running since early November, read 2026-12-04, and Scott wants it always on. Its system sleep is still 1 minute and `autorestart` is off, so a reboot or a power loss leaves Studio asleep until something holds it again. The watchdog in B-10 alerts `#factory-talk` when oMLX stops answering.
+
+#### AI-014 · done · since 2026-11-26
+Scott judged on 2026-12-04 that the project complies with the Qwen Community Licence: it offers no one else access to the model, so rig C's solutions can be published.
+
+#### AI-011 · done · since 2026-11-26
+Scott accepted ADR-0007 on 2026-12-04: synthetic AoC fixtures are committed to the public repo, and recorded pages stay in the private data repo's `fixtures/real/`.
+
+#### AI-010 · done · since 2026-11-26
+Scott chose `#factory-talk` in the ScooterSoft Slack on 2026-12-04 for the factory's alerts and morning note. hasami's OpenClaw Slack bot posts there once it is a member of the channel, and the channel ID is `FACTORY_SLACK_CHANNEL` in hasami's env file.
+
+#### AI-008 · done · since 2026-11-26
+Scott decided on 2026-12-04 to keep the history of the public `AdventOfCode` repo, so the 2023 inputs stay and nothing is force-pushed. The factory organizes its work by year: everything from this event lives under `2026/`, in the data repo and for the published solutions in the public repo.
+
+#### AI-009 · dropped · since 2026-11-26
+Scott may solve some days by hand or in parallel, and that is outside this project (2026-12-04). The factory has no human baseline.
 
 #### AI-004 · done · since 2026-11-26
 Scott chose the coded Rust controller on 2026-12-04, which accepts ADR-0005. The controller, gate and helpers are written in Rust, and OpenRig joins in week 2 as a comparison.

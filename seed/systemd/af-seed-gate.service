@@ -1,0 +1,6 @@
+[Unit]
+Description=agent-factory stage 0 seed gate, one pass (hasami)
+
+[Service]
+Type=oneshot
+ExecStart=%h/af/agent-factory/seed/gate.sh

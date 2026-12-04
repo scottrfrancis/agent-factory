@@ -1,0 +1,6 @@
+[Unit]
+Description=agent-factory stage 0 seed factory, one pass (dev.local)
+
+[Service]
+Type=oneshot
+ExecStart=%h/af/agent-factory/seed/factory.sh

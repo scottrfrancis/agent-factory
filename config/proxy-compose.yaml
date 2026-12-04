@@ -1,0 +1,54 @@
+# The LiteLLM proxy and its database on dev.local.
+#   docker compose -f config/proxy-compose.yaml --env-file ~/.config/agent-factory/env up -d
+# The proxy joins three networks: `backend` to reach its database, `egress` to reach Anthropic
+# and the local model servers, and `af-rigs`, the internal network the rig containers run on.
+# On `af-rigs` the proxy is the only other member, so a rig can reach `litellm:4000` and nothing
+# else. The host reaches the proxy on 127.0.0.1:4400, since another service holds port 4000.
+name: af-proxy
+
+services:
+  db:
+    image: postgres:17.7-alpine@sha256:bb377b7239d2774ac8cc76f481596ce96c5a6b5e9d141f6d0a0ee371a6e7c0f2
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: litellm
+      POSTGRES_USER: litellm
+      POSTGRES_PASSWORD: ${LITELLM_DB_PASSWORD:?set LITELLM_DB_PASSWORD in ~/.config/agent-factory/env}
+    volumes:
+      - db:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U litellm -d litellm"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  litellm:
+    image: ghcr.io/berriai/litellm:v1.112.1@sha256:2a7674629d3fe9307c7906a2d72488de6a875e27228fbe0332756753ec4d24b2
+    restart: unless-stopped
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    env_file:
+      - ${HOME}/.config/agent-factory/env
+      - ${HOME}/.config/llm/vllm.env
+    environment:
+      DATABASE_URL: postgresql://litellm:${LITELLM_DB_PASSWORD}@db:5432/litellm
+      STORE_MODEL_IN_DB: "False"
+    volumes:
+      - ./litellm.yaml:/app/config.yaml:ro
+    ports:
+      - "127.0.0.1:4400:4000"
+    networks: [backend, egress, rigs]
+    depends_on:
+      db:
+        condition: service_healthy
+
+networks:
+  backend:
+    internal: true
+  egress: {}
+  rigs:
+    name: af-rigs
+    internal: true
+
+volumes:
+  db: {}
