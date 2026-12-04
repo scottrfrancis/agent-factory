@@ -1,5 +1,10 @@
-//! The run record row: one JSON object per line in the run's JSONL file
-//! (docs/plan.md, "Record").
+//! The run record: its JSONL row, the run directory, the JSONL file and the
+//! scoreboard (docs/plan.md, "Record").
+
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -80,13 +85,7 @@ impl RunRecord {
     /// [`INVALID_ANSWER`], so the row can always be read back and the bad
     /// answer never reaches the record.
     pub fn to_jsonl(&self) -> String {
-        let row = match &self.answer {
-            Some(a) if !is_answer(a) => {
-                &Self { answer: None, verdict: Some(INVALID_ANSWER.to_string()), ..self.clone() }
-            }
-            _ => self,
-        };
-        serde_json::to_string(row).expect("a record of plain fields always serializes")
+        serde_json::to_string(&self.recorded()).expect("a record of plain fields always serializes")
     }
 
     fn validate(&self) -> Result<(), Error> {
@@ -119,6 +118,202 @@ impl RunRecord {
             }
         }
         Ok(())
+    }
+}
+
+
+/// The files of one run, written into its run directory by
+/// [`RunRecord::write_run_dir`].
+#[derive(Debug, Clone, Default)]
+pub struct RunFiles {
+    pub prompt: String,
+    pub transcript: String,
+    pub diff: String,
+    pub gate_output: String,
+    /// The proxy's usage rows, one JSON object per line.
+    pub usage: String,
+}
+
+/// A name that can sit in a path as a single segment: 1 to 64 ASCII letters,
+/// digits, `.`, `_` or `-`, starting with a letter or digit, with no `..`.
+fn is_path_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && !s.contains("..")
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+}
+
+fn io_error(what: &str, path: &Path, e: std::io::Error) -> Error {
+    Error::Io(format!("{what} {}: {e}", path.display()))
+}
+
+impl RunRecord {
+    /// The run directory's name: issue id, rig, role, mode and the start time
+    /// with its separators removed. The issue id, rig, role and mode must each
+    /// be a single safe path segment, so the name can never leave its root.
+    pub fn run_dir_name(&self) -> Result<String, Error> {
+        let parts = [
+            ("issue_id", &self.issue_id),
+            ("rig", &self.rig),
+            ("role", &self.role),
+            ("mode", &self.mode),
+        ];
+        for (field, value) in parts {
+            if !is_path_segment(value) {
+                return Err(Error::RunRecord(format!("{field} {value:?} cannot name a run directory")));
+            }
+        }
+        let stamp: String = self.started_at.chars().filter(char::is_ascii_alphanumeric).collect();
+        let mut name = format!("{}_{}_{}_{}", self.issue_id, self.rig, self.role, self.mode);
+        if !stamp.is_empty() {
+            name.push('_');
+            name.push_str(&stamp);
+        }
+        Ok(name)
+    }
+
+    /// Creates this run's directory directly under `root` and writes the
+    /// run's files into it. Fails if the directory already exists, so an
+    /// earlier run is never overwritten. Returns the directory.
+    pub fn write_run_dir(&self, root: &Path, files: &RunFiles) -> Result<PathBuf, Error> {
+        let dir = root.join(self.run_dir_name()?);
+        fs::create_dir(&dir).map_err(|e| io_error("creating run directory", &dir, e))?;
+        let contents = [
+            ("prompt.txt", &files.prompt),
+            ("transcript.txt", &files.transcript),
+            ("diff.patch", &files.diff),
+            ("gate.txt", &files.gate_output),
+            ("usage.jsonl", &files.usage),
+        ];
+        for (name, text) in contents {
+            let path = dir.join(name);
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .map_err(|e| io_error("creating", &path, e))?;
+            f.write_all(text.as_bytes()).map_err(|e| io_error("writing", &path, e))?;
+        }
+        Ok(dir)
+    }
+
+    /// The row as the record keeps it: an answer that fails its pattern is
+    /// absent, with the verdict [`INVALID_ANSWER`].
+    fn recorded(&self) -> Self {
+        match &self.answer {
+            Some(a) if !is_answer(a) => {
+                Self { answer: None, verdict: Some(INVALID_ANSWER.to_string()), ..self.clone() }
+            }
+            _ => self.clone(),
+        }
+    }
+}
+
+/// Appends `r` as one JSONL row to `path`, creating the file if needed. A row
+/// that would not read back (an unknown word, a negative duration) is refused
+/// and nothing is written.
+pub fn append_record(path: &Path, r: &RunRecord) -> Result<(), Error> {
+    let line = r.to_jsonl();
+    RunRecord::from_jsonl(&line)?;
+    let mut f = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)
+        .map_err(|e| io_error("opening", path, e))?;
+    f.write_all(format!("{line}\n").as_bytes()).map_err(|e| io_error("appending to", path, e))
+}
+
+/// Reads every row of a JSONL record file in order. Blank lines are skipped;
+/// any row that does not parse fails the whole file.
+pub fn read_records(path: &Path) -> Result<Vec<RunRecord>, Error> {
+    let text = fs::read_to_string(path).map_err(|e| io_error("reading", path, e))?;
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+        .map(|(i, l)| {
+            RunRecord::from_jsonl(l).map_err(|e| Error::RunRecord(format!("{} line {}: {e}", path.display(), i + 1)))
+        })
+        .collect()
+}
+
+/// The scoreboard over a set of run records, rendered with answers for the
+/// private data repo and without them for the public repo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scoreboard {
+    /// The records as the record keeps them, in a fixed order.
+    rows: Vec<RunRecord>,
+}
+
+fn sort_key(r: &RunRecord) -> (String, String, String, String, String, String) {
+    (
+        r.issue_id.clone(),
+        r.rig.clone(),
+        r.role.clone(),
+        r.mode.clone(),
+        r.started_at.clone(),
+        r.to_jsonl(),
+    )
+}
+
+/// A Markdown table cell: pipes escaped, line breaks flattened.
+fn cell(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('|', "\\|").replace(['\r', '\n'], " ")
+}
+
+impl Scoreboard {
+    /// Builds the scoreboard. The result does not depend on the order of
+    /// `records`, and an answer that fails its pattern counts as absent.
+    pub fn from_records(records: &[RunRecord]) -> Self {
+        let mut rows: Vec<RunRecord> = records.iter().map(RunRecord::recorded).collect();
+        rows.sort_by_cached_key(sort_key);
+        Scoreboard { rows }
+    }
+
+    /// Renders the scoreboard as Markdown: one line per rig with its run
+    /// count, accepted count and total cost, then one line per run. Answers
+    /// appear only when `with_answers` is true.
+    pub fn render(&self, with_answers: bool) -> String {
+        let mut rigs: BTreeMap<&str, (usize, usize, f64)> = BTreeMap::new();
+        for r in &self.rows {
+            let e = rigs.entry(r.rig.as_str()).or_default();
+            e.0 += 1;
+            if r.verdict.as_deref() == Some("accepted") {
+                e.1 += 1;
+            }
+            e.2 += r.cost_usd;
+        }
+
+        let mut out = String::from("# Scoreboard\n\n## Rigs\n\n");
+        out.push_str("| Rig | Runs | Accepted | Cost |\n| --- | ---: | ---: | ---: |\n");
+        for (rig, (runs, accepted, cost)) in &rigs {
+            out.push_str(&format!("| {} | {runs} | {accepted} | ${cost:.2} |\n", cell(rig)));
+        }
+
+        out.push_str("\n## Runs\n\n");
+        if with_answers {
+            out.push_str("| Issue | Rig | Role | Mode | Verdict | Wall s | Answer |\n");
+            out.push_str("| --- | --- | --- | --- | --- | ---: | --- |\n");
+        } else {
+            out.push_str("| Issue | Rig | Role | Mode | Verdict | Wall s |\n");
+            out.push_str("| --- | --- | --- | --- | --- | ---: |\n");
+        }
+        for r in &self.rows {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {:.0} |",
+                cell(&r.issue_id),
+                cell(&r.rig),
+                cell(&r.role),
+                cell(&r.mode),
+                cell(r.verdict.as_deref().unwrap_or("-")),
+                r.wall_seconds,
+            ));
+            if with_answers {
+                out.push_str(&format!(" {} |", cell(r.answer.as_deref().unwrap_or("-"))));
+            }
+            out.push('\n');
+        }
+        out
     }
 }
 
@@ -192,5 +387,23 @@ mod tests {
     fn absent_options_serialize_as_null_and_read_back() {
         let r = sample();
         assert_eq!(RunRecord::from_jsonl(&r.to_jsonl()).unwrap(), r);
+    }
+
+    #[test]
+    fn a_row_that_would_not_read_back_is_not_appended() {
+        let dir = std::env::temp_dir().join(format!("record-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("records.jsonl");
+        let r = RunRecord { cost_usd: -1.0, ..sample() };
+        assert!(append_record(&path, &r).is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_pipe_in_a_name_cannot_add_a_table_column() {
+        let r = RunRecord { rig: "a|b".into(), ..sample() };
+        let text = Scoreboard::from_records(&[r]).render(false);
+        assert!(text.contains("a\\|b"), "{text}");
     }
 }
