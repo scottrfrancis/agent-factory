@@ -25,6 +25,10 @@ The proposed code layout (`crates/`, `images/`, `config/`, `contract/`, `opencla
 
 The factory builds itself first: a hand-built seed runs build issues for its own components through the same issue loop the puzzles use, and the components replace the seed as they merge (ADR-0011). The first live night is 2026-12-01. The repo lives on GitHub as `agent-factory` under Scott's personal account, with the private `agent-factory-data` beside it (ADR-0008).
 
+## License
+
+MIT. See [`LICENSE`](LICENSE).
+
 ## Related
 
 Research and the blog series: `/Volumes/workspace/blogs/agent-factory/`.
