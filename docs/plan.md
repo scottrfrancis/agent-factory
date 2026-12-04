@@ -357,6 +357,7 @@ crates/
   aoc-intake/     hasami
   aoc-gate/       hasami
   aoc-publish/    hasami
+  control-tower/  the metrics and status.json writers for the AoC Factory dashboard
 seed/             stage 0: factory.sh and gate.sh, deleted by B-11
 images/           Dockerfiles: the build image, the puzzle rig images, the gate image
 config/           rigs.toml, litellm.yaml, the proxy's and the status servers' compose files
