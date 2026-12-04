@@ -1,0 +1,184 @@
+#!/usr/bin/env -S python3 -I
+"""systemd/bin/af-hasami-poll: hasami's poller (docs/plan.md#pollers, #openclaw-runs-the-hasami-side).
+
+One pass per run; af-hasami-poller.timer starts it a minute after the last pass ends. It reads the
+open build issues in the factory repo and the open puzzle issues in the data repo with conditional
+requests through gh, so an unchanged issue costs nothing against GitHub's rate limit, and no model
+is involved. When an issue's newest result comment from Scott's account has no verdict from
+hasami's account for its commit, it starts the gate's OpenClaw job for that kind of issue. That is
+the only time a model turn is spent. It reads only the thread's field blocks, and never the issue
+body after them.
+
+Cadence, from the poller crate: a build issue's comments every minute; a puzzle issue's comments
+every minute for two hours after it opens and every fifteen minutes after. A job already started
+for a pending result is started again only after fifteen minutes, in case the run was skipped.
+It exits at once while AF_HOME/STOP exists. Data-diode list control: only the expected account's
+comments, in the fixed formats, count.
+"""
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+SCOTT = "scottrfrancis"
+HASAMI = "hasami-scootersoft"
+TARGETS = [
+    # (repo, label, job, kind)
+    ("scottrfrancis/agent-factory", "build", "af-gate-build", "build"),
+    ("scottrfrancis/agent-factory-data", "puzzle", "af-gate-puzzle", "puzzle"),
+]
+MINUTE = 60
+FIFTEEN_MINUTES = 900
+FAST_WINDOW = 2 * 3600
+RETRIGGER_AFTER = FIFTEEN_MINUTES
+
+AF = Path(os.environ.get("AF_HOME", str(Path.home() / "af")))
+STATE = AF / "state" / "poller"
+LOG = AF / "logs" / "poller.log"
+
+
+def log(msg):
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with LOG.open("a") as f:
+        f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {msg}\n")
+
+
+def load(name, default):
+    try:
+        return json.loads((STATE / name).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def save(name, value):
+    path = STATE / name
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(value))
+    tmp.replace(path)
+
+
+def conditional_get(endpoint, key):
+    """GET with If-None-Match. Returns the parsed body, from the cache on 304."""
+    cached = load(key, {})
+    args = ["gh", "api", "--include", endpoint]
+    if cached.get("etag"):
+        args += ["-H", f"If-None-Match: {cached['etag']}"]
+    out = subprocess.run(args, capture_output=True, text=True, timeout=60).stdout
+    head, _, body = out.replace("\r\n", "\n").partition("\n\n")
+    lines = head.split("\n")
+    status = lines[0].split()[1] if lines and len(lines[0].split()) > 1 else ""
+    if status == "304" and "body" in cached:
+        return cached["body"]
+    if status != "200":
+        raise RuntimeError(f"GET {endpoint}: HTTP {status or 'none'}")
+    etag = next((l.split(":", 1)[1].strip() for l in lines[1:] if l.lower().startswith("etag:")), None)
+    parsed = json.loads(body)
+    save(key, {"etag": etag, "body": parsed})
+    return parsed
+
+
+def field_block(body):
+    """The `key: value` lines of a comment, or None if it is not one of the fixed formats."""
+    lines = (body or "").strip().split("\n")
+    header = lines[0].strip() if lines else ""
+    if header not in ("factory-result v1", "factory-verdict v1"):
+        return None
+    fields = {"_kind": header}
+    for line in lines[1:]:
+        k, sep, v = line.partition(":")
+        if sep:
+            fields[k.strip()] = v.strip()
+    return fields
+
+
+def pending_commit(comments):
+    """The commit of the newest result from Scott that no later verdict from hasami answers."""
+    blocks = [((c.get("user") or {}).get("login"), field_block(c.get("body"))) for c in comments]
+    for i in range(len(blocks) - 1, -1, -1):
+        author, fields = blocks[i]
+        if author == SCOTT and fields and fields["_kind"] == "factory-result v1":
+            commit = fields.get("commit", "")
+            if len(commit) != 40 or any(ch not in "0123456789abcdef" for ch in commit):
+                return None
+            answered = any(
+                a == HASAMI and f and f["_kind"] == "factory-verdict v1" and f.get("commit") == commit
+                for a, f in blocks[i + 1:]
+            )
+            return None if answered else commit
+    return None
+
+
+def interval(kind, opened_at, now):
+    if kind == "build":
+        return MINUTE
+    return MINUTE if now - opened_at < FAST_WINDOW else FIFTEEN_MINUTES
+
+
+def start_job(job):
+    r = subprocess.run(["openclaw", "cron", "run", job], capture_output=True, text=True, timeout=120)
+    return r.returncode == 0
+
+
+def poll(repo, label, job, kind, now):
+    issues = conditional_get(f"repos/{repo}/issues?state=open&labels={label}&per_page=100", f"{kind}-issues.json")
+    due = load(f"{kind}-due.json", {})
+    started = load(f"{kind}-started.json", {})
+    want_job = False
+    for issue in issues:
+        if "pull_request" in issue:
+            continue
+        n = str(issue["number"])
+        opened_at = int(datetime.fromisoformat(issue["created_at"].replace("Z", "+00:00")).timestamp())
+        if now < due.get(n, 0):
+            continue
+        due[n] = now + interval(kind, opened_at, now) - 5
+        comments = conditional_get(f"repos/{repo}/issues/{n}/comments?per_page=100", f"{kind}-{n}-comments.json")
+        commit = pending_commit(comments)
+        if commit is None:
+            started.pop(n, None)
+            continue
+        last = started.get(n, {})
+        if last.get("commit") != commit or now - last.get("at", 0) >= RETRIGGER_AFTER:
+            want_job = True
+            started[n] = {"commit": commit, "at": now}
+            log(f"{kind} #{n}: result {commit} waits for a verdict")
+    open_numbers = {str(i["number"]) for i in issues}
+    due = {k: v for k, v in due.items() if k in open_numbers}
+    started = {k: v for k, v in started.items() if k in open_numbers}
+    if want_job:
+        # One run handles one result; a second pending result starts the job again on a later pass.
+        if start_job(job):
+            log(f"started {job}")
+        else:
+            log(f"could not start {job}")
+            started = {k: v for k, v in started.items() if v.get("at") != now}
+    save(f"{kind}-due.json", due)
+    save(f"{kind}-started.json", started)
+
+
+def main():
+    if (AF / "STOP").exists():
+        return 0
+    STATE.mkdir(parents=True, exist_ok=True)
+    lock = open(AF / "state" / "poller.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0
+    now = int(time.time())
+    status = 0
+    for repo, label, job, kind in TARGETS:
+        try:
+            poll(repo, label, job, kind, now)
+        except Exception as e:  # noqa: BLE001 - one target's failure must not stop the other
+            log(f"{kind}: {e}")
+            status = 1
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

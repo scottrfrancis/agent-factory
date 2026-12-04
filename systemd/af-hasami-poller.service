@@ -1,0 +1,8 @@
+[Unit]
+Description=agent-factory poller on hasami: start the gate's OpenClaw job when a result waits for a verdict
+Documentation=https://github.com/scottrfrancis/agent-factory/blob/main/docs/plan.md#pollers
+
+[Service]
+Type=oneshot
+# A plain command: it reads the issues through gh with conditional requests, and no model turn runs.
+ExecStart=%h/af/agent-factory/systemd/bin/af-hasami-poll
