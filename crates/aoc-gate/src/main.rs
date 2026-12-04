@@ -3,7 +3,9 @@
 //! next puzzle result in the data repo. One pass per run. It wires the real
 //! clean container (Docker with the toolchain image and no network), `gh`,
 //! git, `cargo mutants` and `aoc-intake part2` into the library, and prints
-//! one validated word: the verdict, `idle`, `stopped` or `failed`.
+//! one validated word: the verdict, `idle`, `stopped` or `failed`. After each
+//! pass it rewrites `~/af/status/` for the Control Tower: the line, the job's
+//! last run, and the checked item's state from the verdict word.
 //!
 //! Environment, from `~/.config/agent-factory/env`: `GH_TOKEN` (the bot
 //! account), `AOC_SESSION` and `AOC_USER_AGENT` for the puzzle path, and
@@ -18,6 +20,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aoc_client::{Client, Curl};
+use aoc_gate::status::{Checked, report};
 use aoc_gate::{
     BuildChecks, BuildJob, Change, ChangeKind, Checkout, Error, Gate, Github, Intake, Mutant, PuzzleJob, RunOutput,
     Sandbox, ThreadComment, other_candidates, parse_missed, pending_result,
@@ -73,6 +76,14 @@ fn env() -> Result<Env, Error> {
 
 fn run_build() -> Result<String, Error> {
     let env = env()?;
+    let started = Instant::now();
+    let mut checked = None;
+    let result = build_pass(&env, &mut checked);
+    show(&env.af, "af-gate-build", &result, checked, started);
+    result
+}
+
+fn build_pass(env: &Env, checked: &mut Option<(Checked, String)>) -> Result<String, Error> {
     let gate = Gate::new(env.af.clone());
     if poller::stop_requested(&env.af) {
         return Ok("stopped".into());
@@ -89,6 +100,9 @@ fn run_build() -> Result<String, Error> {
         let checks = GitChecks::prepare(&work, &env.image, &job)?;
         let gh = GhGithub { repo: FACTORY_REPO };
         let out = gate.check_build(&checks, &gh, &job)?;
+        if let Some(v) = &out.verdict {
+            *checked = Some((Checked::Build(job.id.clone()), v.result.clone()));
+        }
         let _ = fs::remove_dir_all(&work);
         return Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped));
     }
@@ -97,6 +111,14 @@ fn run_build() -> Result<String, Error> {
 
 fn run_puzzle() -> Result<String, Error> {
     let env = env()?;
+    let started = Instant::now();
+    let mut checked = None;
+    let result = puzzle_pass(&env, &mut checked);
+    show(&env.af, "af-gate-puzzle", &result, checked, started);
+    result
+}
+
+fn puzzle_pass(env: &Env, checked: &mut Option<(Checked, String)>) -> Result<String, Error> {
     let gate = Gate::new(env.af.clone());
     if poller::stop_requested(&env.af) {
         return Ok("stopped".into());
@@ -119,10 +141,20 @@ fn run_puzzle() -> Result<String, Error> {
         let gh = GhGithub { repo: DATA_REPO };
         let intake = IntakeBin;
         let out = gate.check_puzzle(&client, &sandbox, &gh, &intake, &job)?;
+        if let Some(v) = &out.verdict {
+            *checked = Some((Checked::Part { day: body.day, part: body.part }, v.result.clone()));
+        }
         let _ = fs::remove_dir_all(&work);
         return Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped));
     }
     Ok("idle".into())
+}
+
+/// Writes the pass to `~/af/status/` for the Control Tower, best effort.
+fn show(af: &Path, job: &str, result: &Result<String, Error>, checked: Option<(Checked, String)>, started: Instant) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let verdict = checked.as_ref().map(|(c, w)| (c, w.as_str()));
+    report(af, now, job, result.is_ok(), verdict, started.elapsed().as_secs_f64());
 }
 
 /// A verdict word from the fixed list, or `stopped` or `idle`.

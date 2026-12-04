@@ -6,10 +6,12 @@
 //! - [`rigs`]: the rig config, `config/rigs.toml`.
 //! - [`record`]: the run record's JSONL row, the run directory, the JSONL file
 //!   and the scoreboard.
+//! - [`status`]: the Control Tower's `metrics` and `status.json` writer.
 
 pub mod error;
 pub mod record;
 pub mod rigs;
+pub mod status;
 pub mod thread;
 
 pub use error::Error;

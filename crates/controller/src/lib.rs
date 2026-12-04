@@ -15,6 +15,7 @@ pub mod github;
 pub mod puzzle;
 pub mod runner;
 pub mod stream;
+pub mod tower;
 
 pub use build::{
     BuildAction, IssueView, Rerun, TestExecutor, may_start_run, next_build_action, rerun_decision,
@@ -28,6 +29,7 @@ pub use runner::{
     solver_container_command,
 };
 pub use stream::{Counters, StreamReader};
+pub use tower::BuildTower;
 
 /// The controller's version, recorded in every run record.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

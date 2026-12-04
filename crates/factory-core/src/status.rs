@@ -1,0 +1,633 @@
+//! The Control Tower's writers (docs/plan.md, "Control Tower"): the `metrics` file in
+//! Prometheus's text format and `status.json`, which the controller on dev and the gate on
+//! hasami keep in `~/af/status/`.
+//!
+//! The writer is the data-diode allow list applied to one more destination. A metric is one of
+//! the plan's list, each label key is one the metric defines, and each label value, queue field
+//! and event field must match its pattern from this crate. Anything else is dropped and never
+//! written. Events are rendered only from fixed templates, so no free text reaches a file.
+//!
+//! Every change of state rewrites both files through a temporary file and a rename, so a
+//! reader sees the old file or the new one and never half of either.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+use crate::thread::{VERDICT_RESULTS, is_build_id, is_rig_name};
+
+/// The metrics file's name in the status directory.
+pub const METRICS_FILE: &str = "metrics";
+/// The status file's name in the status directory.
+pub const STATUS_FILE: &str = "status.json";
+/// How many events `status.json` keeps.
+pub const MAX_EVENTS: usize = 50;
+
+/// The hosts that write status files.
+pub const HOSTS: &[&str] = &["dev", "hasami"];
+/// An item's states, in pipeline order.
+pub const STATES: &[&str] =
+    &["waiting", "fetched", "suite", "solving", "checking", "gate", "submitted", "accepted", "rejected"];
+/// The pipeline's stages.
+pub const STAGES: &[&str] = &["intake", "suite", "solve", "check", "gate", "submit"];
+/// A rig's results for a part.
+pub const RIG_RESULTS: &[&str] = &["accepted", "rejected", "unsolved"];
+/// The token types counted from a run's event stream, and `total` where the stream gives only a sum.
+pub const TOKEN_TYPES: &[&str] = &["input", "output", "cache_read", "cache_write", "total"];
+/// A hasami job's outcomes.
+pub const JOB_OUTCOMES: &[&str] = &["ok", "failed", "skipped", "stopped"];
+/// The controller's own words for a build attempt, beside the verdict words of
+/// [`VERDICT_RESULTS`].
+pub const ATTEMPT_WORDS: &[&str] = &["green", "red", "rejected", "stopped"];
+
+/// Why the writer dropped a value or could not write.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StatusError {
+    #[error("metric {0:?} is not in the plan's list")]
+    UnknownMetric(String),
+    #[error("metric {0:?} is kept by the writer itself")]
+    Reserved(&'static str),
+    #[error("metric {metric:?} has no label {key:?}")]
+    UnknownLabel { metric: &'static str, key: String },
+    #[error("metric {metric:?} needs label {key:?} once")]
+    MissingLabel { metric: &'static str, key: &'static str },
+    #[error("label {key:?} has a value that fails its pattern")]
+    InvalidLabel { key: &'static str },
+    #[error("metric {0:?} has a value that is not a finite number")]
+    InvalidValue(&'static str),
+    #[error("{0} queue item(s) failed their patterns and were dropped")]
+    InvalidQueueItems(usize),
+    #[error("event field {0:?} fails its pattern")]
+    InvalidEvent(&'static str),
+    #[error("status directory: {0}")]
+    Io(String),
+}
+
+/// A label value's pattern.
+#[derive(Clone, Copy)]
+enum Pattern {
+    Host,
+    Kind,
+    Item,
+    State,
+    Stage,
+    Rig,
+    Id,
+    TokenType,
+    RigResult,
+    Outcome,
+}
+
+impl Pattern {
+    fn holds(self, v: &str) -> bool {
+        match self {
+            Pattern::Host => HOSTS.contains(&v),
+            Pattern::Kind => matches!(v, "build" | "part"),
+            Pattern::Item => is_item(v),
+            Pattern::State => STATES.contains(&v),
+            Pattern::Stage => STAGES.contains(&v),
+            Pattern::Rig => is_rig_name(v),
+            Pattern::Id => is_id(v),
+            Pattern::TokenType => TOKEN_TYPES.contains(&v),
+            Pattern::RigResult => RIG_RESULTS.contains(&v),
+            Pattern::Outcome => JOB_OUTCOMES.contains(&v),
+        }
+    }
+}
+
+use Pattern as P;
+
+/// The plan's metrics and the labels each defines, in the order they are written.
+const METRICS: &[(&str, &[(&str, Pattern)])] = &[
+    ("af_line_stopped", &[("host", P::Host)]),
+    ("af_last_change_seconds", &[("host", P::Host)]),
+    ("af_item_state", &[("kind", P::Kind), ("item", P::Item), ("state", P::State)]),
+    ("af_stage_seconds", &[("item", P::Item), ("stage", P::Stage)]),
+    ("af_run_active", &[("item", P::Item), ("rig", P::Rig), ("harness", P::Id), ("model", P::Id)]),
+    ("af_run_turns", &[]),
+    ("af_run_tool_calls", &[]),
+    ("af_run_tokens", &[("type", P::TokenType)]),
+    ("af_rig_parts", &[("rig", P::Rig), ("result", P::RigResult)]),
+    ("af_rig_cost_usd", &[("rig", P::Rig), ("item", P::Item)]),
+    ("af_rig_wrong_submissions", &[("rig", P::Rig)]),
+    ("af_key_spend_usd", &[("key", P::Rig)]),
+    ("af_key_budget_usd", &[("key", P::Rig)]),
+    ("af_month_spend_usd", &[]),
+    ("af_month_cap_usd", &[]),
+    ("af_stars", &[]),
+    ("af_job_last_run", &[("job", P::Rig), ("outcome", P::Outcome)]),
+];
+
+/// The metrics the writer keeps for its own host; [`StatusWriter::set_metric`] refuses them.
+const RESERVED: &[&str] = &["af_line_stopped", "af_last_change_seconds"];
+
+/// A part's item id: `day-NN-part-P`, with NN from `01` to `25` and P `1` or `2`.
+pub fn is_part_item(s: &str) -> bool {
+    let Some((nn, p)) = s.strip_prefix("day-").and_then(|r| r.split_once("-part-")) else { return false };
+    nn.len() == 2
+        && nn.bytes().all(|b| b.is_ascii_digit())
+        && (1..=25).contains(&nn.parse::<u8>().unwrap_or(0))
+        && matches!(p, "1" | "2")
+}
+
+/// The item id of a day and part, `day-05-part-1`, or `None` outside days 1 to 25 and parts 1 and 2.
+pub fn part_item(day: u8, part: u8) -> Option<String> {
+    ((1..=25).contains(&day) && matches!(part, 1 | 2)).then(|| format!("day-{day:02}-part-{part}"))
+}
+
+/// An item: a build id or a part's item id.
+pub fn is_item(s: &str) -> bool {
+    is_build_id(s) || is_part_item(s)
+}
+
+/// A harness or model id: `^[a-z][a-z0-9._-]{0,63}$`.
+pub fn is_id(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=64).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b.iter().all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-'))
+}
+
+/// A verdict or attempt word: one of [`VERDICT_RESULTS`] or [`ATTEMPT_WORDS`].
+pub fn is_verdict_word(s: &str) -> bool {
+    VERDICT_RESULTS.contains(&s) || ATTEMPT_WORDS.contains(&s)
+}
+
+/// One entry of the queue in `status.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueItem {
+    pub item: String,
+    pub state: String,
+    pub depends_on: Vec<String>,
+    pub attempt: u32,
+    pub verdict: Option<String>,
+}
+
+impl QueueItem {
+    fn valid(&self) -> bool {
+        is_item(&self.item)
+            && STATES.contains(&self.state.as_str())
+            && self.depends_on.iter().all(|d| is_item(d))
+            && self.verdict.as_deref().is_none_or(is_verdict_word)
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "item": self.item,
+            "state": self.state,
+            "depends_on": self.depends_on,
+            "attempt": self.attempt,
+            "verdict": self.verdict,
+        })
+    }
+
+    fn from_json(v: &Value) -> Option<Self> {
+        let item = QueueItem {
+            item: v.get("item")?.as_str()?.to_string(),
+            state: v.get("state")?.as_str()?.to_string(),
+            depends_on: v
+                .get("depends_on")?
+                .as_array()?
+                .iter()
+                .map(|d| d.as_str().map(String::from))
+                .collect::<Option<_>>()?,
+            attempt: u32::try_from(v.get("attempt")?.as_u64()?).ok()?,
+            verdict: match v.get("verdict")? {
+                Value::Null => None,
+                Value::String(s) => Some(s.clone()),
+                _ => return None,
+            },
+        };
+        item.valid().then_some(item)
+    }
+}
+
+/// An event, rendered only from its template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// `B-07 attempt 1: green`
+    BuildAttempt { id: String, attempt: u32, verdict: String },
+    /// `day 5 part 1: rig-a passed the suite`
+    RigPassedSuite { day: u8, part: u8, rig: String },
+}
+
+impl Event {
+    fn validate(&self) -> Result<(), StatusError> {
+        match self {
+            Event::BuildAttempt { id, attempt, verdict } => {
+                if !is_build_id(id) {
+                    return Err(StatusError::InvalidEvent("id"));
+                }
+                if *attempt == 0 {
+                    return Err(StatusError::InvalidEvent("attempt"));
+                }
+                if !is_verdict_word(verdict) {
+                    return Err(StatusError::InvalidEvent("verdict"));
+                }
+            }
+            Event::RigPassedSuite { day, part, rig } => {
+                if !(1..=25).contains(day) {
+                    return Err(StatusError::InvalidEvent("day"));
+                }
+                if !matches!(part, 1 | 2) {
+                    return Err(StatusError::InvalidEvent("part"));
+                }
+                if !is_rig_name(rig) {
+                    return Err(StatusError::InvalidEvent("rig"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The event's line, from its template. Validate first.
+    fn render(&self) -> String {
+        match self {
+            Event::BuildAttempt { id, attempt, verdict } => format!("{id} attempt {attempt}: {verdict}"),
+            Event::RigPassedSuite { day, part, rig } => format!("day {day} part {part}: {rig} passed the suite"),
+        }
+    }
+
+    /// Reads a line back into its event, if it is exactly a valid template's rendering.
+    pub fn parse(text: &str) -> Option<Self> {
+        let e = if let Some(rest) = text.strip_prefix("day ") {
+            let (day, rest) = rest.split_once(" part ")?;
+            let (part, rest) = rest.split_once(": ")?;
+            let rig = rest.strip_suffix(" passed the suite")?;
+            Event::RigPassedSuite { day: day.parse().ok()?, part: part.parse().ok()?, rig: rig.into() }
+        } else {
+            let (id, rest) = text.split_once(" attempt ")?;
+            let (attempt, verdict) = rest.split_once(": ")?;
+            Event::BuildAttempt { id: id.into(), attempt: attempt.parse().ok()?, verdict: verdict.into() }
+        };
+        (e.validate().is_ok() && e.render() == text).then_some(e)
+    }
+}
+
+type SampleKey = (&'static str, Vec<(&'static str, String)>);
+
+/// The writer of `~/af/status/` for one host.
+///
+/// It reads back what the directory already holds, through the same patterns, so a process
+/// that runs one pass at a time keeps the state of the passes before it.
+pub struct StatusWriter {
+    dir: PathBuf,
+    host: String,
+    clock: Option<u64>,
+    line_stopped: bool,
+    last_change: u64,
+    samples: BTreeMap<SampleKey, f64>,
+    queue: Vec<QueueItem>,
+    events: VecDeque<(u64, String)>,
+}
+
+impl StatusWriter {
+    /// A writer for `dir`, created if missing, on `host` (`dev` or `hasami`). A host outside
+    /// that list is never written as a label, so its line and last change are left out.
+    pub fn new(dir: &Path, host: &str) -> StatusWriter {
+        let _ = fs::create_dir_all(dir);
+        let mut w = StatusWriter {
+            dir: dir.to_path_buf(),
+            host: host.to_string(),
+            clock: None,
+            line_stopped: false,
+            last_change: 0,
+            samples: BTreeMap::new(),
+            queue: Vec::new(),
+            events: VecDeque::new(),
+        };
+        w.load();
+        w
+    }
+
+    /// Fixes the time the writer uses, in Unix seconds. Without it, the system clock.
+    pub fn set_clock(&mut self, unix_seconds: u64) {
+        self.clock = Some(unix_seconds);
+    }
+
+    fn now(&self) -> u64 {
+        self.clock
+            .unwrap_or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
+    }
+
+    /// Sets one sample, replacing any with the same name and labels.
+    pub fn set_metric(&mut self, name: &str, labels: &[(&str, &str)], value: f64) -> Result<(), StatusError> {
+        if let Some(r) = RESERVED.iter().find(|r| **r == name) {
+            return Err(StatusError::Reserved(r));
+        }
+        let key = sample_key(name, labels)?;
+        if !value.is_finite() {
+            return Err(StatusError::InvalidValue(key.0));
+        }
+        self.samples.insert(key, value);
+        self.changed()
+    }
+
+    /// Removes one sample, such as the run that has ended. Removing a sample that is not
+    /// there changes nothing and writes nothing.
+    pub fn remove_metric(&mut self, name: &str, labels: &[(&str, &str)]) -> Result<(), StatusError> {
+        let key = sample_key(name, labels)?;
+        if self.samples.remove(&key).is_some() { self.changed() } else { Ok(()) }
+    }
+
+    /// Removes every sample of a metric, such as the counters of a run that has ended.
+    pub fn clear_metric(&mut self, name: &str) -> Result<(), StatusError> {
+        if RESERVED.contains(&name) {
+            return Err(StatusError::Reserved("af_line_stopped"));
+        }
+        let before = self.samples.len();
+        self.samples.retain(|(n, _), _| *n != name);
+        if self.samples.len() != before { self.changed() } else { Ok(()) }
+    }
+
+    /// Sets `af_line_stopped` for this host, from the `STOP` file.
+    pub fn set_line_stopped(&mut self, stopped: bool) -> Result<(), StatusError> {
+        if self.line_stopped == stopped {
+            return Ok(());
+        }
+        self.line_stopped = stopped;
+        self.changed()
+    }
+
+    /// Replaces the queue. Items that fail a pattern are dropped and the call is `Err`; the
+    /// valid items are written.
+    pub fn set_queue(&mut self, items: Vec<QueueItem>) -> Result<(), StatusError> {
+        let total = items.len();
+        self.queue = items.into_iter().filter(QueueItem::valid).collect();
+        let dropped = total - self.queue.len();
+        self.changed()?;
+        if dropped > 0 { Err(StatusError::InvalidQueueItems(dropped)) } else { Ok(()) }
+    }
+
+    /// Adds an event at the writer's time, keeping the last [`MAX_EVENTS`].
+    pub fn push_event(&mut self, e: Event) -> Result<(), StatusError> {
+        e.validate()?;
+        self.events.push_back((self.now(), e.render()));
+        while self.events.len() > MAX_EVENTS {
+            self.events.pop_front();
+        }
+        self.changed()
+    }
+
+    /// The metrics file, as written.
+    pub fn metrics_text(&self) -> String {
+        let mut out = String::new();
+        for (name, _) in METRICS {
+            let mut lines = Vec::new();
+            match *name {
+                "af_line_stopped" | "af_last_change_seconds" => {
+                    if HOSTS.contains(&self.host.as_str()) {
+                        let v = if *name == "af_line_stopped" { u64::from(self.line_stopped) } else { self.last_change };
+                        lines.push(format!("{name}{{host=\"{}\"}} {v}", self.host));
+                    }
+                }
+                _ => {
+                    for ((n, labels), v) in &self.samples {
+                        if n == name {
+                            lines.push(format!("{name}{} {v}", render_labels(labels)));
+                        }
+                    }
+                }
+            }
+            if !lines.is_empty() {
+                out.push_str(&format!("# TYPE {name} gauge\n"));
+                for l in lines {
+                    out.push_str(&l);
+                    out.push('\n');
+                }
+            }
+        }
+        out
+    }
+
+    /// The status file, as written.
+    pub fn status_json(&self) -> String {
+        let v = json!({
+            "host": if HOSTS.contains(&self.host.as_str()) { Value::from(self.host.as_str()) } else { Value::Null },
+            "queue": self.queue.iter().map(QueueItem::to_json).collect::<Vec<_>>(),
+            "events": self.events.iter().map(|(t, text)| json!({"time": t, "text": text})).collect::<Vec<_>>(),
+        });
+        let mut s = serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".into());
+        s.push('\n');
+        s
+    }
+
+    fn changed(&mut self) -> Result<(), StatusError> {
+        self.last_change = self.now();
+        self.write()
+    }
+
+    fn write(&self) -> Result<(), StatusError> {
+        fs::create_dir_all(&self.dir).map_err(|e| StatusError::Io(e.to_string()))?;
+        replace(&self.dir, METRICS_FILE, &self.metrics_text())?;
+        replace(&self.dir, STATUS_FILE, &self.status_json())
+    }
+
+    /// Reads back what the directory holds, keeping only what passes the patterns.
+    fn load(&mut self) {
+        if let Ok(text) = fs::read_to_string(self.dir.join(METRICS_FILE)) {
+            for line in text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+                let Some((name, labels, value)) = parse_line(line) else { continue };
+                let pairs: Vec<(&str, &str)> = labels.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                match name.as_str() {
+                    "af_line_stopped" if pairs == [("host", self.host.as_str())] => self.line_stopped = value != 0.0,
+                    "af_last_change_seconds" if pairs == [("host", self.host.as_str())] => {
+                        self.last_change = value as u64
+                    }
+                    _ => {
+                        if let (Ok(key), true) = (sample_key(&name, &pairs), value.is_finite()) {
+                            if !RESERVED.contains(&key.0) {
+                                self.samples.insert(key, value);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let Some(v) = fs::read_to_string(self.dir.join(STATUS_FILE))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        else {
+            return;
+        };
+        if let Some(q) = v.get("queue").and_then(Value::as_array) {
+            self.queue = q.iter().filter_map(QueueItem::from_json).collect();
+        }
+        if let Some(es) = v.get("events").and_then(Value::as_array) {
+            for e in es {
+                let (Some(t), Some(text)) = (e.get("time").and_then(Value::as_u64), e.get("text").and_then(Value::as_str))
+                else {
+                    continue;
+                };
+                if Event::parse(text).is_some() {
+                    self.events.push_back((t, text.to_string()));
+                }
+            }
+            while self.events.len() > MAX_EVENTS {
+                self.events.pop_front();
+            }
+        }
+    }
+}
+
+/// Checks a sample's name and labels against the plan's list and returns its key, with the
+/// labels in the metric's order.
+fn sample_key(name: &str, labels: &[(&str, &str)]) -> Result<SampleKey, StatusError> {
+    let (name, keys) =
+        METRICS.iter().find(|(n, _)| *n == name).ok_or_else(|| StatusError::UnknownMetric(name.to_string()))?;
+    for (k, _) in labels {
+        if !keys.iter().any(|(d, _)| d == k) {
+            return Err(StatusError::UnknownLabel { metric: name, key: k.to_string() });
+        }
+    }
+    let mut out = Vec::with_capacity(keys.len());
+    for (key, pattern) in keys.iter() {
+        let mut values = labels.iter().filter(|(k, _)| k == key);
+        let (Some((_, v)), None) = (values.next(), values.next()) else {
+            return Err(StatusError::MissingLabel { metric: name, key });
+        };
+        if !pattern.holds(v) {
+            return Err(StatusError::InvalidLabel { key });
+        }
+        out.push((*key, v.to_string()));
+    }
+    if *name == "af_item_state" {
+        let kind = &out[0].1;
+        let item = &out[1].1;
+        let agrees = if kind == "build" { is_build_id(item) } else { is_part_item(item) };
+        if !agrees {
+            return Err(StatusError::InvalidLabel { key: "item" });
+        }
+    }
+    Ok((name, out))
+}
+
+fn render_labels(labels: &[(&'static str, String)]) -> String {
+    if labels.is_empty() {
+        return String::new();
+    }
+    let inner: Vec<String> = labels.iter().map(|(k, v)| format!("{k}=\"{v}\"")).collect();
+    format!("{{{}}}", inner.join(","))
+}
+
+/// Reads one sample line of the writer's own output: `name{k="v",..} value`. Values never
+/// hold `"`, `,` or `\`, since every pattern excludes them.
+fn parse_line(line: &str) -> Option<(String, Vec<(String, String)>, f64)> {
+    let (head, value) = line.rsplit_once(' ')?;
+    let value: f64 = value.parse().ok()?;
+    let (name, labels) = match head.split_once('{') {
+        None => (head.to_string(), Vec::new()),
+        Some((n, rest)) => {
+            let inner = rest.strip_suffix('}')?;
+            let mut ls = Vec::new();
+            if !inner.is_empty() {
+                for pair in inner.split(',') {
+                    let (k, v) = pair.split_once('=')?;
+                    ls.push((k.to_string(), v.strip_prefix('"')?.strip_suffix('"')?.to_string()));
+                }
+            }
+            (n.to_string(), ls)
+        }
+    };
+    Some((name, labels, value))
+}
+
+/// Writes `name` in `dir` through a temporary file in the same directory and a rename.
+fn replace(dir: &Path, name: &str, text: &str) -> Result<(), StatusError> {
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let io = |e: std::io::Error| StatusError::Io(format!("{name}: {e}"));
+    let result = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, dir.join(name))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result.map_err(io)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("status-unit-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn part_items() {
+        assert!(is_part_item("day-05-part-1"));
+        assert!(is_part_item("day-25-part-2"));
+        for bad in ["day-5-part-1", "day-00-part-1", "day-26-part-1", "day-05-part-3", "day-05-part-1x"] {
+            assert!(!is_part_item(bad), "{bad}");
+        }
+        assert_eq!(part_item(5, 1).as_deref(), Some("day-05-part-1"));
+        assert_eq!(part_item(26, 1), None);
+    }
+
+    #[test]
+    fn ids() {
+        assert!(is_id("opus-5.5") && is_id("claude-code") && is_id("pi"));
+        assert!(!is_id("48151623420") && !is_id("Opus") && !is_id("a b") && !is_id(""));
+    }
+
+    #[test]
+    fn events_round_trip_through_their_templates() {
+        for e in [
+            Event::BuildAttempt { id: "B-07".into(), attempt: 3, verdict: "not-red".into() },
+            Event::RigPassedSuite { day: 25, part: 2, rig: "rig-b".into() },
+        ] {
+            assert_eq!(Event::parse(&e.render()), Some(e));
+        }
+        assert_eq!(Event::parse("B-07 attempt 1: green and more"), None);
+        assert_eq!(Event::parse("B-07 attempt 01: green"), None);
+    }
+
+    #[test]
+    fn a_new_writer_keeps_the_state_already_on_disk() {
+        let d = dir("reload");
+        let mut w = StatusWriter::new(&d, "hasami");
+        w.set_clock(1_800_000_000);
+        w.set_line_stopped(true).unwrap();
+        w.set_metric("af_job_last_run", &[("job", "af-gate-build"), ("outcome", "ok")], 1_800_000_000.0).unwrap();
+        w.set_queue(vec![QueueItem {
+            item: "B-07".into(),
+            state: "gate".into(),
+            depends_on: vec!["B-03".into()],
+            attempt: 1,
+            verdict: None,
+        }])
+        .unwrap();
+        w.push_event(Event::BuildAttempt { id: "B-07".into(), attempt: 1, verdict: "green".into() }).unwrap();
+        let (metrics, status) = (w.metrics_text(), w.status_json());
+        drop(w);
+        let w = StatusWriter::new(&d, "hasami");
+        assert_eq!(w.metrics_text(), metrics);
+        assert_eq!(w.status_json(), status);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_writers_own_metrics_are_refused_and_removal_works() {
+        let d = dir("reserved");
+        let mut w = StatusWriter::new(&d, "dev");
+        assert!(w.set_metric("af_line_stopped", &[("host", "dev")], 1.0).is_err());
+        assert!(w.set_metric("af_stars", &[], f64::NAN).is_err());
+        let run = [("item", "B-07"), ("rig", "rig-a"), ("harness", "claude-code"), ("model", "opus-5.5")];
+        w.set_metric("af_run_active", &run, 1.0).unwrap();
+        w.set_metric("af_run_tokens", &[("type", "input")], 10.0).unwrap();
+        assert!(w.metrics_text().contains("af_run_active{"));
+        w.remove_metric("af_run_active", &run).unwrap();
+        w.clear_metric("af_run_tokens").unwrap();
+        assert!(!w.metrics_text().contains("af_run_active{") && !w.metrics_text().contains("af_run_tokens"));
+        let _ = fs::remove_dir_all(&d);
+    }
+}

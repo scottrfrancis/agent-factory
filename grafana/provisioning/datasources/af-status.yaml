@@ -1,0 +1,15 @@
+# Grafana data source on mini for the Control Tower: the Infinity plugin, which reads the
+# status.json files that dev.local and hasami publish on port 9466. It holds no credentials,
+# and its allowed hosts are the two status servers only.
+apiVersion: 1
+
+datasources:
+  - name: AF status
+    uid: af-status
+    type: yesoreyeram-infinity-datasource
+    access: proxy
+    editable: false
+    jsonData:
+      allowedHosts:
+        - http://dev.local:9466
+        - http://hasami.local:9466
