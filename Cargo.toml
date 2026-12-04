@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/factory-core", "crates/acceptance", "crates/poller", "crates/aoc-client", "crates/aoc-intake", "crates/aoc-publish"]
+members = ["crates/factory-core", "crates/acceptance", "crates/poller", "crates/aoc-client", "crates/aoc-intake", "crates/aoc-publish", "crates/controller"]
 
 [workspace.package]
 edition = "2024"

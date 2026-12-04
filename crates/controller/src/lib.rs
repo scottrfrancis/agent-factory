@@ -1,0 +1,33 @@
+//! The controller on dev (docs/plan.md#controller).
+//!
+//! A coded controller owns the control flow, so no model decides what happens
+//! next (ADR-0005). Starting a run is a Strategy: [`Runner`] is the one trait,
+//! and [`DockerRunner`] is the implementation that starts one-shot rig
+//! containers. The puzzle path checks a solver's binary only through the
+//! acceptance runner's container, turns hasami's rejections into bounds, and
+//! comments only an answer whose binary passes the whole suite. The build path
+//! follows docs/plan.md#how-a-build-issue-runs. The binary in `main.rs` wires
+//! the real `gh`, Docker and clock into these pieces.
+
+pub mod build;
+pub mod error;
+pub mod github;
+pub mod puzzle;
+pub mod runner;
+pub mod stream;
+
+pub use build::{
+    BuildAction, IssueView, Rerun, TestExecutor, may_start_run, next_build_action, rerun_decision,
+    tests_unchanged, verify_red,
+};
+pub use error::Error;
+pub use github::{Github, Posted, post_result};
+pub use puzzle::{apply_verdict, puzzle_result, run_suite_in_container};
+pub use runner::{
+    DockerRunner, Limits, RunResult, RunSpec, RunStatus, Runner, check_limits,
+    solver_container_command,
+};
+pub use stream::{Counters, StreamReader};
+
+/// The controller's version, recorded in every run record.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
