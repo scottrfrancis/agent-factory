@@ -1,0 +1,6 @@
+[Unit]
+Description=agent-factory watchdog: alert #factory-talk when Studio's oMLX stops answering (hasami)
+
+[Service]
+Type=oneshot
+ExecStart=%h/af/agent-factory/seed/studio-watch.sh

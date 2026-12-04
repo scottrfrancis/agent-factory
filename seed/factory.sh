@@ -135,7 +135,7 @@ run_rig solver "$LITELLM_KEY_RIG_A" "$SOLVER_MODEL" "$SOLVER_BUDGET_USD" "$solve
 git diff --quiet "$tests_commit" -- $tests || fail "the solver changed the acceptance tests"
 git add -A
 git diff --cached --quiet && fail "the solver changed nothing"
-git commit -q -m "feat($id): $title"
+git commit -q -m "feat($id): ${title#"$id: "}"
 commit="$(git rev-parse HEAD)"
 cargo_test || fail "not green: cargo test fails on $commit"
 log "$id attempt $attempt: green on $commit"
@@ -146,6 +146,7 @@ gh issue comment "$issue" --repo "$REPO" --body "$(printf 'factory-result v1\nki
   "$branch" "$base" "$commit" "$tests_csv")" > /dev/null
 popd > /dev/null
 
+sleep 30  # LiteLLM writes spend a few seconds after a request, so read it once it has settled
 python3 -I - "$RUN" "$id" "$attempt" "$base" "$commit" "$branch" \
   "$spend_v0" "$(key_spend "$LITELLM_KEY_VALIDATOR")" "$spend_s0" "$(key_spend "$LITELLM_KEY_RIG_A")" \
   >> "$AF/records/bootstrap.jsonl" <<'PY'
