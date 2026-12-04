@@ -15,7 +15,7 @@ Decide whether CodeAF joins in week 4 or after the event as a local rig: `codeaf
 ## Done
 
 #### AI-013 · done · since 2026-11-26
-Studio is kept awake by a `caffeinate` running since early November, read 2026-12-04, and Scott wants it always on. Its system sleep is still 1 minute and `autorestart` is off, so a reboot or a power loss leaves Studio asleep until something holds it again. The watchdog in B-10 alerts `#factory-talk` when oMLX stops answering.
+Scott set Studio to never sleep and to restart after a power loss on 2026-12-04 (`pmset -a sleep 0 autorestart 1`). hasami's `seed/studio-watch.sh` checks oMLX every five minutes and posts to `#factory-talk` when it stops answering and when it recovers.
 
 #### AI-014 · done · since 2026-11-26
 Scott judged on 2026-12-04 that the project complies with the Qwen Community Licence: it offers no one else access to the model, so rig C's solutions can be published.
