@@ -7,6 +7,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=seed/lib.sh
+. "$SCRIPT_DIR/lib.sh"
 REPO="scottrfrancis/agent-factory"
 AF="${AF_HOME:-$HOME/af}"
 TOOLCHAIN_IMAGE="af-toolchain:stage0"
@@ -63,11 +65,14 @@ fi
 git checkout -q "$base"
 # shellcheck disable=SC2086  # state.py validated each path, so they hold no spaces
 git checkout -q "$commit" -- $tests
-if cargo_in_clean_container test; then verdict not-red; fi
+# shellcheck disable=SC2086
+if tests_in_workspace "$WS" "$TOOLCHAIN_IMAGE" $tests && cargo_in_clean_container test; then verdict not-red; fi
 
 # Green: the named commit must build and pass.
 git checkout -q -f "$commit"
 git clean -fdq
+# shellcheck disable=SC2086  # every acceptance test must really run
+tests_in_workspace "$WS" "$TOOLCHAIN_IMAGE" $tests || verdict tests-failed
 cargo_in_clean_container test --no-run || verdict build-failed
 cargo_in_clean_container test || verdict tests-failed
 popd > /dev/null

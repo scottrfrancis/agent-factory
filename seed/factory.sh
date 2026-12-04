@@ -7,6 +7,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=seed/lib.sh
+. "$SCRIPT_DIR/lib.sh"
 REPO="scottrfrancis/agent-factory"
 AF="${AF_HOME:-$HOME/af}"
 ENV_FILE="$HOME/.config/agent-factory/env"
@@ -108,7 +110,7 @@ fi
 spend_v0="$(key_spend "$LITELLM_KEY_VALIDATOR")"
 spend_s0="$(key_spend "$LITELLM_KEY_RIG_A")"
 
-validator_prompt="You are the validator for build issue $id ($title) in this repository. Read CLAUDE.md first. The spec is $spec_text. Write the acceptance tests for it and nothing else: Rust integration tests under crates/<crate>/tests/ for the crate this issue builds. Do not write implementation code, Cargo.toml files or any other file. The tests must fail now and pass once the spec is implemented, and they may use only the standard library and the crates CLAUDE.md allows. $feedback"
+validator_prompt="You are the validator for build issue $id ($title) in this repository. Read CLAUDE.md first. The spec is $spec_text. Write the acceptance tests for it and nothing else: Rust integration tests under crates/<crate>/tests/ for the crate this issue builds, even when that crate does not exist yet. Do not write implementation code, Cargo.toml files or any other file. The tests must fail now and pass once the spec is implemented, and they may use only the standard library and the crates CLAUDE.md allows. $feedback"
 run_rig validator "$LITELLM_KEY_VALIDATOR" "$VALIDATOR_MODEL" "$VALIDATOR_BUDGET_USD" "$validator_prompt" \
   || fail "the validator run failed"
 
@@ -124,10 +126,13 @@ git clean -fdq
 git checkout -q -- .
 tests_commit="$(git rev-parse HEAD)"
 
-if cargo_test; then fail "not red: the acceptance tests pass on the base commit"; fi
+# shellcheck disable=SC2086  # paths match TEST_PATH_RE, so they hold no spaces
+if tests_in_workspace "$WS" "$TOOLCHAIN_IMAGE" $tests && cargo_test; then
+  fail "not red: the acceptance tests pass on the base commit"
+fi
 log "$id attempt $attempt: red on the base commit"
 
-solver_prompt="You are rig A, the solver for build issue $id ($title) in this repository. Read CLAUDE.md first. Build $spec_text. The acceptance tests are $(printf '%s ' $tests)and you must not change them. Write the code until cargo test --offline --workspace passes for the whole workspace, then stop. Leave your changes uncommitted in the working tree. $feedback"
+solver_prompt="You are rig A, the solver for build issue $id ($title) in this repository. Read CLAUDE.md first. Build $spec_text. The acceptance tests are $(printf '%s ' $tests)and you must not change them. If a test sits in a crate that does not exist yet, create that crate and add it to the workspace members. Write the code until cargo test --offline --workspace passes for the whole workspace, then stop. Leave your changes uncommitted in the working tree. $feedback"
 run_rig solver "$LITELLM_KEY_RIG_A" "$SOLVER_MODEL" "$SOLVER_BUDGET_USD" "$solver_prompt" \
   || fail "the solver run failed"
 
@@ -137,6 +142,9 @@ git add -A
 git diff --cached --quiet && fail "the solver changed nothing"
 git commit -q -m "feat($id): ${title#"$id: "}"
 commit="$(git rev-parse HEAD)"
+# shellcheck disable=SC2086
+tests_in_workspace "$WS" "$TOOLCHAIN_IMAGE" $tests \
+  || fail "not green: an acceptance test's crate is not a workspace member on $commit"
 cargo_test || fail "not green: cargo test fails on $commit"
 log "$id attempt $attempt: green on $commit"
 
