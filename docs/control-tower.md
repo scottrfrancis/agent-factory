@@ -1,16 +1,16 @@
 ---
 id: SPEC-control-tower
 type: spec
-status: draft
+status: accepted
 owner: author
 updated: 2026-12-04
 visibility: public
 tags: [agent-factory, control-tower, andon, grafana, prometheus, data-diode]
 ---
 
-# Control Tower (draft spec)
+# Control Tower: design notes
 
-One Grafana dashboard on mini that shows how the factory is running, a single pane of glass for Scott: the line, the queue, the run in progress, the checks and verdicts, spend against the caps, and the hosts. It is an andon board, the display that goes with the `STOP` file the plan already uses as its andon cord. It only shows; it runs nothing.
+The buildable spec is the [Control Tower](plan.md#control-tower) section of the plan, built as B-14 after B-05, B-06 and B-08 (Scott, 2026-12-04). These notes keep the reasoning and the steps on mini. One Grafana dashboard on mini, `AoC Factory`, shows how the factory is running, a single pane of glass for Scott: the line, the queue, the run in progress, the checks and verdicts, spend against the caps, and the hosts. It is an andon board, the display that goes with the `STOP` file the plan already uses as its andon cord. It only shows; it runs nothing.
 
 The research behind this draft is blogs note 07 (`research/07-control-tower.md`, 2026-12-04). None of the frameworks studied in notes 03 to 06 can watch this factory, since each shows only work its own runtime started. Scott chose Grafana over a page served from dev (2026-12-04), because mini already runs it beside a Prometheus that scrapes node-exporter on every host, dev.local and hasami included.
 
@@ -18,33 +18,13 @@ The research behind this draft is blogs note 07 (`research/07-control-tower.md`,
 
 Scott, on the home LAN, in a browser on a desk screen or a phone. It works with the internet down, and it is safe to screenshot for the blog series, so it never shows puzzle text, answers, prompts, model output or credentials.
 
-## The dashboard
+## The dashboard and the data path
 
-One dashboard, `Factory`, read from top to bottom:
+The plan's section lists the metrics, the status file, the rows and the tests. In short: the controller and the gate write a Prometheus-format `metrics` file and a `status.json` into `~/af/status/` on each host; a static server publishes that directory on port 9466; mini's Prometheus scrapes it and Grafana's Infinity plugin reads the JSON. The rows follow the pipeline: the line and the run in progress, the advent calendar of days by part, time in each stage, the rig scoreboard, spend, the bootstrap, and capacity.
 
-| Row | Panels | Source |
-| --- | --- | --- |
-| Line | a stat per host: running, or stopped with the reason and when | factory metrics |
-| Now | the issue or day and part in progress, its rig, harness and model, elapsed time, turns, tool calls, tokens, and the age of the last event | factory metrics and the status file |
-| Queue | a table of every build issue or puzzle part: state, dependencies, attempt, last verdict word | the status file |
-| Checks and gate | red and green per attempt, the gate's last verdicts, and each hasami job's last run as ran, skipped or failed | factory metrics and the status file |
-| Events | the last 50 factory events, such as "B-07 attempt 1: green", as allowlisted text | the status file |
-| Spend | each proxy key against its budget, the month against the $200 cap, cost per issue, and tokens over time | LiteLLM's metrics or the factory's, and the record |
-| Hosts | dev.local's free memory and CPU while rigs run, hasami's, Studio's oMLX up or down | node-exporter, already collected |
-| Freshness | the age of each data source; a panel shows "stale" when its data is older than two minutes | the metrics' timestamps |
+node-exporter on dev.local and hasami runs as the stock `prom/node-exporter` container with no text-file directory (checked 2026-12-04). Scraping the status servers leaves it untouched, and mini's configuration changes anyway for the plugin.
 
-## How the data gets there
-
-Grafana draws; it stores nothing. Three sources feed the dashboard:
-
-1. **Prometheus on mini**, which already pulls host metrics from node-exporter on all five hosts and keeps 30 days. The factory adds its own numbers in Prometheus's text format:
-   - The controller on dev and the gate on hasami write them to a `.prom` file in node-exporter's text-file directory after every change of state, written atomically. node-exporter serves the file with its host metrics, so no new service runs and Prometheus needs no new target.
-   - The metrics include one gauge per issue state, the run in progress with its rig and model as labels, counters for turns, tool calls and tokens, spend per proxy key and its budget, `STOP` per host, and the time of the last state change.
-   - LiteLLM's own Prometheus metrics, if the pinned v1.112.1 has them, add per-model spend and latency as a second scrape target.
-2. **A status file on each host**, `status.json`, for what is not a number: the queue table and the recent events. The controller and the gate write it next to the `.prom` file. A static server on each host publishes only that directory, read-only, on a LAN port. Grafana reads it with the Infinity data source plugin.
-3. **The run record** on dev, for cost per issue. It is summed into the factory metrics rather than read raw.
-
-The rigs emit nothing themselves; they are one-shot containers. For live progress, the controller runs Claude Code with `--output-format stream-json --verbose` and pi with `--mode json`, writes each stream to the run directory, and keeps typed counters from it: turns, tool calls, test runs, failed builds and the last event. Today's `--output-format json` prints nothing until a run ends. The same change fills the record's tool-call and test-run fields.
+The rigs emit nothing themselves; they are one-shot containers. The controller runs them with streaming output and counts turns, tool calls and tokens from the stream, which the plan's Controller section now requires.
 
 ## What may reach the dashboard
 
@@ -55,23 +35,23 @@ The writers emit allowlisted fields only, validated with `factory-core`'s types 
 
 No panel reads a log stream, because one log panel would let puzzle text or model output onto the screen. Tests, written first as for any build issue, check that a `.prom` file or status file never holds a field outside the list, an `answer` value, or any line of a `puzzle.md` in the test fixtures.
 
-mini's Grafana lets anyone on the LAN view without signing in, and it is embedded in the Home Assistant network dashboard. The `Factory` dashboard goes in its own folder that the anonymous Viewer role cannot open, so the household does not see it, and Scott signs in to view it.
+mini's Grafana lets anyone on the LAN view without signing in, and it is embedded in the Home Assistant network dashboard. The `AoC Factory` dashboard goes in its own folder that the anonymous Viewer role cannot open, so the household does not see it, and Scott signs in to view it.
 
 ## Alerts
 
 `#factory-talk` stays the one place alerts arrive, through hasami's Beaufort bot. Grafana alerting is not used for the factory, so the dashboard and Slack never disagree about what was announced.
 
-## Build
+## Steps on mini, for Scott to approve
 
-The factory side is one build issue after B-05 (controller), B-06 (gate) and B-08 (record): the metric and status writers, the static servers, and the dashboard as provisioned JSON in this repo (`grafana/factory.json`). The mini side is configuration Scott approves first, since it changes a household service: the Infinity plugin, a provisioned data source for each status server, the dashboard file, and the folder permission. node-exporter on dev.local and hasami needs its text-file directory switched on if it is not already.
-
-When Scott approves this draft, its content moves into `docs/plan.md` as a Control Tower section, which the build issue names in its `spec:` line. The streaming change to how the controller runs rigs goes into the Controller section before B-05 builds, so the controller is built with it.
+1. Install the Infinity plugin, at a pinned version.
+2. Add two scrape targets to `prometheus.yml`: dev.local and hasami on port 9466, path `/metrics`.
+3. Provision the Infinity data source and `grafana/aoc-factory.json` from this repo.
+4. Put the dashboard in its own folder and remove the anonymous Viewer role's access to it.
 
 ## Open questions
 
 To check before the build:
 
-- whether node-exporter on dev.local and hasami runs with a text-file directory;
 - whether LiteLLM v1.112.1 has a Prometheus metrics endpoint, and whether it needs a licence;
 - which version of the Infinity plugin to pin, and whether it installs offline;
 - whether `--bare` changes Claude Code's event stream.

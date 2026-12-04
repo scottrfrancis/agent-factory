@@ -186,6 +186,7 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-11 | Delete `seed/` | none | B-05, B-06 | the rest of the seed |
 | B-12 | Harden core types: the puzzle issue format, a pattern for every value, and the near misses | [Core types](#core-types) | B-01 | |
 | B-13 | Harden the acceptance suite: integers of any size, bounds checked by the runner, the runner's container command | [Acceptance suite](#acceptance-suite) | B-02, B-12 | |
+| B-14 | The Control Tower: the metrics and status writers in the controller and the gate, the status servers, and the `AoC Factory` dashboard | [Control Tower](#control-tower) | B-05, B-06, B-08 | |
 
 B-10 is configuration, so its tests are smoke checks on hasami.
 
@@ -286,6 +287,37 @@ Each run writes a directory holding the prompt, the transcript, the diff, the ga
 
 Run directories and JSONL records go to the private data repo, because transcripts quote the puzzle text and records hold answers. If transcripts make that repo too large, they stay on hasami with a nightly copy to vault, and the data repo keeps pointers. The public repo gets published solutions and scoreboards only. The scoreboard is rendered twice: with answers for the private repo, and without them for the public one.
 
+### Control Tower
+
+The factory's single pane of glass: one Grafana dashboard on mini, `AoC Factory`, fed by metrics and status files that dev and hasami write ([design notes](control-tower.md), blogs note 07). It shows only; it runs nothing.
+
+The controller on dev and the gate on hasami each keep two files in `~/af/status/`, rewritten after every change of state by writing a temporary file and renaming it:
+
+- `metrics`, in Prometheus's text format. The metrics are:
+  - `af_line_stopped{host}`, and `af_last_change_seconds{host}` (the Unix time of the last state change);
+  - `af_item_state{kind, item, state}`, where `kind` is `build` or `part`, an item is `B-07` or `day-05-part-1`, and a state is one of `waiting`, `fetched`, `suite`, `solving`, `checking`, `gate`, `submitted`, `accepted` or `rejected`;
+  - `af_stage_seconds{item, stage}`, for `intake`, `suite`, `solve`, `check`, `gate` and `submit`;
+  - `af_run_active{item, rig, harness, model}`, with `af_run_turns`, `af_run_tool_calls` and `af_run_tokens{type}` for the run in progress, counted from its event stream;
+  - `af_rig_parts{rig, result}` (`accepted`, `rejected` or `unsolved`), `af_rig_cost_usd{rig, item}` and `af_rig_wrong_submissions{rig}`;
+  - `af_key_spend_usd{key}`, `af_key_budget_usd{key}`, `af_month_spend_usd` and `af_month_cap_usd`;
+  - `af_stars` and, from hasami, `af_job_last_run{job, outcome}`.
+- `status.json`, for what is not a number: the queue (each item with its state, dependencies, attempt and last verdict word), and the last 50 events, each built from a fixed template such as `B-07 attempt 1: green` or `day 5 part 1: rig-a passed the suite`.
+
+Every label value and status field comes from `factory-core`'s types and patterns: build ids, day and part, rig names, harness and model ids, verdict and state words, counts, times and money. No file holds an answer, a bound, puzzle text, a title, a comment body, a prompt, model output or a log line.
+
+A static server on each host publishes `~/af/status/` read-only on port 9466, from a pinned `nginx-unprivileged` image that mounts nothing else and holds no credentials (`config/status-compose.yaml`). mini's Prometheus scrapes `/metrics` on both hosts, so node-exporter stays as it is, and Grafana reads `status.json` through the Infinity plugin. The dashboard is provisioned JSON in this repo (`grafana/aoc-factory.json`), with these rows: the line and the run in progress; the advent calendar, a grid of days by part coloured by state; the pipeline, with the time in each stage per part; the rig scoreboard; spend; the bootstrap's build issues; and capacity, meaning dev.local's memory and CPU, and whether oMLX and vLLM answer. A panel shows "stale" when its host's last change is older than two minutes while a run is active. No panel reads a log stream.
+
+The changes on mini are Scott's to approve before they are made: the Infinity plugin, two scrape targets, the provisioned data source and dashboard, and a folder that the anonymous Viewer role cannot open, since mini's Grafana is viewable without signing in.
+
+Tests cover:
+
+- a metrics file and a status file that hold only allowlisted labels and fields, never an `answer` or any line of a `puzzle.md` from the fixtures;
+- a label value that fails its pattern, which is dropped rather than written;
+- the metrics file parsing as Prometheus text format;
+- an atomic rewrite, so a reader never sees half a file;
+- an event built only from its template;
+- the dashboard JSON querying only metrics the writer defines.
+
 ## AoC protocol, to confirm on the first live night
 
 The client follows what earlier years' tooling used. Nothing here has been checked against the 2026 site, so the client fails closed on anything unexpected.
@@ -323,7 +355,8 @@ crates/
   aoc-publish/    hasami
 seed/             stage 0: factory.sh and gate.sh, deleted by B-11
 images/           Dockerfiles: the build image, the puzzle rig images, the gate image
-config/           rigs.toml, litellm.yaml
+config/           rigs.toml, litellm.yaml, the proxy's and the status servers' compose files
+grafana/          the AoC Factory dashboard and its provisioning files for mini
 contract/         the puzzle task contract given to every rig
 openclaw/         job declarations for openclaw-cron-apply
 systemd/          units for the pollers and the watchdog
@@ -445,10 +478,6 @@ Deterministic code handles everything that has a fixed answer: AoC responses, ex
 - **A router rig.** A classifier reads each part and picks the model for it, and the result is set against the fixed-model rigs. That tests model routing for the guide.
 
 The LEV notes in the blogs repo (`lev/` on branch `research/local-vlm-vla`) cover typed-decision classifiers run locally, and the `jevmock` tool there could be the first one tried.
-
-## Future work
-
-- **Control Tower.** One Grafana dashboard on mini, a single pane of glass showing the line, the queue, the run in progress, the checks and verdicts, spend against the caps and the hosts, fed by factory metrics and status files written with allowlisted fields only. The draft spec is [`docs/control-tower.md`](control-tower.md), and the research is blogs note 07. Once Scott approves it, it becomes a section of this plan and one build issue after B-05, B-06 and B-08.
 
 ## Build schedule
 
