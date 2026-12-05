@@ -476,6 +476,10 @@ Rust's compile-and-fix loop should spread success rates more than Python would, 
 
 Each rig runs once live. After the event, each rig runs each part twice more as backfill if the budget allows, which gives three runs per rig and part.
 
+Together the record and the data repo make a small evaluation suite that can be rerun at any time. The data repo keeps each day's text, input and accepted answers, so a rig that joins late runs the earlier days as a backfill, and a dry run tries a new harness or model on a past year without contacting AoC.
+
+Once the first nights have produced data, one more build issue adds a comparison report to the `record` crate. It prints one table for each comparison in the rig line-up: the harness (A against B), the model (B against C), team against solo seat, and each rig that joins later against its pair. A table's rows are its rigs, and its columns are the parts solved, the parts solved on the first attempt, wrong submissions, and the median and spread across runs of cost, tokens, wall time and turns. A local model's cost is its GPU time, since the proxy prices it at nothing. Each table prints its number of parts and runs beside it: about 24 parts with up to three runs each show large differences, such as a local model failing whole days, and cannot rank two close rigs with confidence. Rows from past years' dry runs are kept apart and marked, since those puzzles sit in the models' training data. The report reads only the record and prints no puzzle text, input or answer, so its tables can go into the posts.
+
 ## Rules
 
 - The [AoC FAQ](https://adventofcode.com/2025/about) asks that puzzle text and inputs stay out of repositories. Puzzle text, inputs, answers, rig tests built from the examples, the validator's suites, recorded pages and transcripts live only in the private data repo and its issues (ADR-0008). The solution code goes to the public repo: each passing solution's `src/`, once the day is over. This repo's `.gitignore` excludes `puzzle.md`, `input.txt`, the cache and run directories.
