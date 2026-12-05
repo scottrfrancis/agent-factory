@@ -208,6 +208,7 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-29 | The suite holds only the puzzle's examples, rigs that agree go to the gate by consensus, the solvers' contract asks for red-green tests, and the record marks red-first runs and suite or consensus | [Controller](#controller), [Validator](#validator), [Task contract](#task-contract), [Record](#record) | B-28 | |
 | B-30 | The gate builds and scores a puzzle crate in the puzzle toolchain image, as the controller does | [Gate](#gate) | B-29 | |
 | B-31 | Every rig's crate reaches `main` once a part is accepted, a dry run's crates go under `dryrun/`, and part 2 starts from the rig's own part 1 branch | [Controller](#controller), [Dry run](#dry-run) | B-24 | |
+| B-32 | The task contract asks for a design and plan in `PLAN.md` first, then red-green construction, then a self-test, and the record marks plan-first runs | [Task contract](#task-contract), [Record](#record) | B-31 | |
 
 B-10 is configuration, so its tests are smoke checks on hasami.
 
@@ -276,11 +277,15 @@ On dev. A rig role, separate from the solvers ([ADR-0010](decisions/ADR-0010-fac
 For a puzzle, the same text goes into the workspace's `CLAUDE.md` and `AGENTS.md`, so the static context matches across harnesses:
 
 - read `puzzle.md`;
-- work test-first, red then green: for each of the puzzle's examples, write a test, run `cargo test` and see it fail, then write the code that makes it pass, and do the same for each case worked out from the text;
+- design and plan first, before any code: write `PLAN.md` at the workspace root with how the input is parsed, the data structures, the algorithm and its cost at the input's size, the edge cases the text implies, and the tests to write, the examples first; for part 2, revise `PLAN.md` for the change before touching the code;
+- then build test-first, red then green: for each test in the plan, write it, run `cargo test` and see it fail, then write the code that makes it pass;
 - when an example uses a different parameter from the real puzzle, such as a smaller grid or fewer steps, test it through a function that takes the parameter, and have the binary use the real puzzle's value;
 - write the solution in Rust, as a binary that reads `input.txt` and prints the answer;
+- finally, self-test: run the whole `cargo test`, run `cargo run --release` on the input and check that it prints the answer alone, and add a `Self-test` section to `PLAN.md` with what ran, how long the run took and where the work departed from the plan;
 - stay inside the workspace, using the pinned toolchain offline and only the crates already vendored in the image;
-- stop when the tests pass and `cargo run --release` prints an answer.
+- stop when the self-test passes.
+
+The three phases are Scott's (2026-12-05): design and plan, then construction, then a self-test, with red-green tests inside construction. `PLAN.md` is pushed with the crate, so it reaches `main` beside the code. The controller marks a run plan-first when the run's stream shows `PLAN.md` written before any `.rs` file, and records whether the crate holds a `PLAN.md` with a `Self-test` section. Tests cover the contract asking for `PLAN.md` before any code, red-green construction and a final self-test, in that order; recorded Claude Code and pi streams that write `PLAN.md` first, marked plan-first, and ones that write a `.rs` file first, not marked; a crate without `PLAN.md`, or without its `Self-test` section, recorded as such; and `PLAN.md` pushed with the crate.
 
 The internal network blocks crates.io, so the puzzle image vendors a short crate allowlist and cargo runs offline ([ADR-0002](decisions/ADR-0002-rust-first.md)). A dependency outside the list fails the build. The allowlist, approved on 2026-12-04 (AI-006), is `itertools`, `regex` and `rustc-hash`, eight crates with their dependencies. Algorithm crates such as `pathfinding` stay out, so every rig writes its own searches. Each rig's work lives in a cargo workspace, and the shared library is its `common` crate.
 
@@ -315,7 +320,7 @@ Each run writes a directory holding the prompt, the transcript, the diff, the ga
 - the issue's kind and id, and the run's role (solver or validator);
 - start and end times, wall time, model time, and queue wait for local rigs;
 - tokens by type (input, cached, output, reasoning) and cost at list price;
-- tool calls, test runs, failed builds, failed attempts, whether the run saw a test fail before one passed (red-first), the answer, whether the result went to the gate by the suite or by consensus, the gate's verdict, build time, solution runtime and lines of code;
+- tool calls, test runs, failed builds, failed attempts, whether the run wrote `PLAN.md` before any code (plan-first) and whether the crate's `PLAN.md` has a `Self-test` section, whether the run saw a test fail before one passed (red-first), the answer, whether the result went to the gate by the suite or by consensus, the gate's verdict, build time, solution runtime and lines of code;
 - live, backfill or dry run.
 
 The controller fills each row from the run's own event stream, in the format of the run's harness. Claude Code's `stream-json` gives `assistant` events with `usage`, `tool_use` blocks and a final `result`. pi's `json` mode gives `turn_start` and `turn_end` for each turn, `tool_execution_start` and `tool_execution_end` for each tool call, and a `message_end` for each message, whose assistant messages carry `usage` with `input`, `output`, `cacheRead`, `cacheWrite` and `totalTokens`. The controller sums the usage into tokens by type and prices it with the per-token prices in `config/litellm.yaml` for the run's model, and ignores each harness's own cost figure, since pi prices Opus 5.5 at Opus 5's rates. A local model's cost is zero. A run's cost therefore never depends on which other runs shared its proxy key. Each row records the run's start and end and its wall time. A dry-run part's rows say `dry run`, and a part whose issue has the `backfill` label says `backfill`, so the comparison report keeps them apart.
@@ -505,6 +510,8 @@ Rigs join in this order:
 Every rig that joins late also runs the earlier days, so each rig ends with the full set. With the web blocked and training cutoffs before December, a backfill is as clean as a live run.
 
 Three additions bring in the coordination work single puzzles lack: the shared `common` crate that rigs reuse and extend across the days, part 2 handled as a change request against the rig's part 1 code, and the team-versus-solo comparison in week 2.
+
+A rig may also become a chain of seats, such as B1 designing and writing `PLAN.md` and B2 building from it, which would compare one agent doing both phases against two (Scott, 2026-12-05). The chain is proposed, not specified.
 
 ## Containment
 
