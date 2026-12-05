@@ -200,8 +200,9 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-21 | The Control Tower's floor, swimlanes, item journeys and where-the-time-went panels in `grafana/aoc-factory.json`, and the `vllm` job in `grafana/prometheus-scrape.yaml`, after the mock-up | [Control Tower](#control-tower) | B-20 | |
 | B-22 | The controller's retries: a retry replaces its own earlier push under a lease, `gh`'s errors reach the log, and a failed comment is retried once | [Controller](#controller) | B-21 | |
 | B-23 | The gate runs the one binary in a rig's workspace, as the controller does | [Gate](#gate) | B-22 | |
-| B-24 | The puzzle pass reports to the Control Tower, every station has a label on idle passes, the gate's verdicts are events, and intake creates its labels | [Control Tower](#control-tower) | B-23 | |
+| B-24 | The puzzle pass reports to the Control Tower, every station has a label on idle passes, the gate's verdicts are events, and intake creates its labels | [Control Tower](#control-tower) | B-26 | |
 | B-25 | First past the post: the controller comments each rig's result as soon as it passes, and the gate submits a part's oldest pending result | [Controller](#controller), [Gate](#gate) | B-24 | |
+| B-26 | The run record counts pi's runs like Claude Code's, prices each run from the proxy config, and records wall time and dry runs | [Record](#record) | B-23 | |
 
 B-10 is configuration, so its tests are smoke checks on hasami.
 
@@ -309,7 +310,11 @@ Each run writes a directory holding the prompt, the transcript, the diff, the ga
 - start and end times, wall time, model time, and queue wait for local rigs;
 - tokens by type (input, cached, output, reasoning) and cost at list price;
 - tool calls, test runs, failed builds, failed attempts, the answer, the gate's verdict, build time, solution runtime and lines of code;
-- live or backfill.
+- live, backfill or dry run.
+
+The controller fills each row from the run's own event stream, in the format of the run's harness. Claude Code's `stream-json` gives `assistant` events with `usage`, `tool_use` blocks and a final `result`. pi's `json` mode gives `turn_start` and `turn_end` for each turn, `tool_execution_start` and `tool_execution_end` for each tool call, and a `message_end` for each message, whose assistant messages carry `usage` with `input`, `output`, `cacheRead`, `cacheWrite` and `totalTokens`. The controller sums the usage into tokens by type and prices it with the per-token prices in `config/litellm.yaml` for the run's model, and ignores each harness's own cost figure, since pi prices Opus 5.5 at Opus 5's rates. A local model's cost is zero. A run's cost therefore never depends on which other runs shared its proxy key. Each row records the run's start and end and its wall time. A dry-run part's rows say `dry run`, so the comparison report keeps them apart.
+
+Tests cover a recorded pi stream and a recorded Claude Code stream, each counted for turns, tool calls and tokens by type; a run priced from the config's prices for its model, and a local model's run at zero; pi's own cost figure ignored; a dry-run part's rows marked; and wall time from the run's start and end.
 
 Run directories and JSONL records go to the private data repo, because transcripts quote the puzzle text and records hold answers. If transcripts make that repo too large, they stay on hasami with a nightly copy to vault, and the data repo keeps pointers. The public repo gets published solutions and scoreboards only. The scoreboard is rendered twice: with answers for the private repo, and without them for the public one.
 
