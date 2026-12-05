@@ -413,6 +413,2456 @@
       "id": 8
     },
     {
+      "type": "canvas",
+      "title": "Factory floor, live",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "af-status"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "af-status"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "http://192.168.4.5:9466/status.json",
+          "root_selector": "floor",
+          "columns": [
+            {
+              "selector": "thread_state",
+              "text": "thread_state",
+              "type": "number"
+            },
+            {
+              "selector": "thread_label",
+              "text": "thread_label",
+              "type": "string"
+            },
+            {
+              "selector": "controller_state",
+              "text": "controller_state",
+              "type": "number"
+            },
+            {
+              "selector": "controller_label",
+              "text": "controller_label",
+              "type": "string"
+            },
+            {
+              "selector": "validator_state",
+              "text": "validator_state",
+              "type": "number"
+            },
+            {
+              "selector": "validator_label",
+              "text": "validator_label",
+              "type": "string"
+            },
+            {
+              "selector": "rig-a_state",
+              "text": "rig-a_state",
+              "type": "number"
+            },
+            {
+              "selector": "rig-a_label",
+              "text": "rig-a_label",
+              "type": "string"
+            },
+            {
+              "selector": "rig-b_state",
+              "text": "rig-b_state",
+              "type": "number"
+            },
+            {
+              "selector": "rig-b_label",
+              "text": "rig-b_label",
+              "type": "string"
+            },
+            {
+              "selector": "rig-c_state",
+              "text": "rig-c_state",
+              "type": "number"
+            },
+            {
+              "selector": "rig-c_label",
+              "text": "rig-c_label",
+              "type": "string"
+            },
+            {
+              "selector": "check_state",
+              "text": "check_state",
+              "type": "number"
+            },
+            {
+              "selector": "check_label",
+              "text": "check_label",
+              "type": "string"
+            },
+            {
+              "selector": "result_state",
+              "text": "result_state",
+              "type": "number"
+            },
+            {
+              "selector": "result_label",
+              "text": "result_label",
+              "type": "string"
+            },
+            {
+              "selector": "proxy_state",
+              "text": "proxy_state",
+              "type": "number"
+            },
+            {
+              "selector": "proxy_label",
+              "text": "proxy_label",
+              "type": "string"
+            },
+            {
+              "selector": "anthropic_state",
+              "text": "anthropic_state",
+              "type": "number"
+            },
+            {
+              "selector": "anthropic_label",
+              "text": "anthropic_label",
+              "type": "string"
+            },
+            {
+              "selector": "studio-omlx_state",
+              "text": "studio-omlx_state",
+              "type": "number"
+            },
+            {
+              "selector": "studio-omlx_label",
+              "text": "studio-omlx_label",
+              "type": "string"
+            },
+            {
+              "selector": "devai-vllm_state",
+              "text": "devai-vllm_state",
+              "type": "number"
+            },
+            {
+              "selector": "devai-vllm_label",
+              "text": "devai-vllm_label",
+              "type": "string"
+            },
+            {
+              "selector": "rig-a_tpm",
+              "text": "rig-a_tpm",
+              "type": "number"
+            },
+            {
+              "selector": "rig-b_tpm",
+              "text": "rig-b_tpm",
+              "type": "number"
+            },
+            {
+              "selector": "rig-c_tpm",
+              "text": "rig-c_tpm",
+              "type": "number"
+            },
+            {
+              "selector": "anthropic_tpm",
+              "text": "anthropic_tpm",
+              "type": "number"
+            },
+            {
+              "selector": "studio-omlx_tpm",
+              "text": "studio-omlx_tpm",
+              "type": "number"
+            },
+            {
+              "selector": "devai-vllm_tpm",
+              "text": "devai-vllm_tpm",
+              "type": "number"
+            }
+          ]
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "af-status"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "http://192.168.7.237:9466/status.json",
+          "root_selector": "floor",
+          "columns": [
+            {
+              "selector": "aoc_in_state",
+              "text": "aoc_in_state",
+              "type": "number"
+            },
+            {
+              "selector": "aoc_in_label",
+              "text": "aoc_in_label",
+              "type": "string"
+            },
+            {
+              "selector": "intake_state",
+              "text": "intake_state",
+              "type": "number"
+            },
+            {
+              "selector": "intake_label",
+              "text": "intake_label",
+              "type": "string"
+            },
+            {
+              "selector": "gate_state",
+              "text": "gate_state",
+              "type": "number"
+            },
+            {
+              "selector": "gate_label",
+              "text": "gate_label",
+              "type": "string"
+            },
+            {
+              "selector": "submit_state",
+              "text": "submit_state",
+              "type": "number"
+            },
+            {
+              "selector": "submit_label",
+              "text": "submit_label",
+              "type": "string"
+            },
+            {
+              "selector": "aoc_out_state",
+              "text": "aoc_out_state",
+              "type": "number"
+            },
+            {
+              "selector": "aoc_out_label",
+              "text": "aoc_out_label",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "idle",
+                  "color": "#4b5563",
+                  "index": 0
+                },
+                "1": {
+                  "text": "working",
+                  "color": "#15803d",
+                  "index": 1
+                },
+                "2": {
+                  "text": "waiting",
+                  "color": "#b45309",
+                  "index": 2
+                },
+                "3": {
+                  "text": "failed",
+                  "color": "#b91c1c",
+                  "index": 3
+                },
+                "4": {
+                  "text": "stopped",
+                  "color": "#7f1d1d",
+                  "index": 4
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#4b5563"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "inlineEditing": false,
+        "showAdvancedTypes": true,
+        "panZoom": false,
+        "zoomToContent": false,
+        "tooltip": {
+          "mode": "none"
+        },
+        "root": {
+          "name": "Element root",
+          "type": "frame",
+          "background": {
+            "color": {
+              "fixed": "transparent"
+            }
+          },
+          "border": {
+            "color": {
+              "fixed": "transparent"
+            }
+          },
+          "constraint": {
+            "horizontal": "left",
+            "vertical": "top"
+          },
+          "elements": [
+            {
+              "type": "rectangle",
+              "name": "AoC",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "aoc_in_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "aoc_in_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Intake",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 0.654,
+                "right": 88.235,
+                "top": 7.339,
+                "bottom": 82.018
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Intake",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "intake_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "intake_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Thread",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 14.379,
+                "right": 71.895,
+                "top": 7.339,
+                "bottom": 82.018
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Thread",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "thread_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "thread_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Controller",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 30.719,
+                "right": 54.248,
+                "top": 7.339,
+                "bottom": 82.018
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Controller",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "controller_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "controller_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Validator",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": 0.7,
+                    "y": -1
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Rig A",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": 0.7,
+                    "y": -1
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Rig B",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": 0.7,
+                    "y": -1
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Rig C",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 49.02,
+                "right": 37.255,
+                "top": 7.339,
+                "bottom": 82.018
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Validator",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "validator_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "validator_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 66.013,
+                "right": 16.993,
+                "top": 7.339,
+                "bottom": 82.018
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Rig A",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "rig-a_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "rig-a_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Check",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": -1,
+                    "y": -0.5
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "Proxy",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#38bdf8"
+                  },
+                  "size": {
+                    "field": "rig-a_tpm",
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 66.013,
+                "right": 16.993,
+                "top": 29.358,
+                "bottom": 60.0
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Rig B",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "rig-b_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "rig-b_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Check",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": -1,
+                    "y": -0.5
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "Proxy",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#38bdf8"
+                  },
+                  "size": {
+                    "field": "rig-b_tpm",
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 66.013,
+                "right": 16.993,
+                "top": 45.872,
+                "bottom": 43.486
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Rig C",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "rig-c_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "rig-c_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Check",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 1,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": -1,
+                    "y": -0.5
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "Proxy",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#38bdf8"
+                  },
+                  "size": {
+                    "field": "rig-c_tpm",
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 66.013,
+                "right": 16.993,
+                "top": 62.385,
+                "bottom": 26.972
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Check",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "check_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "check_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": 0,
+                    "y": -1
+                  },
+                  "target": {
+                    "x": 0,
+                    "y": 1
+                  },
+                  "targetName": "Result",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 85.621,
+                "right": 0.654,
+                "top": 45.872,
+                "bottom": 43.486
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Result",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "result_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "result_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "Gate",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 85.621,
+                "right": 0.654,
+                "top": 80.734,
+                "bottom": 8.624
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Gate",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "gate_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "gate_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "Submit",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": -0.7,
+                    "y": 1
+                  },
+                  "target": {
+                    "x": 0.3,
+                    "y": -1
+                  },
+                  "targetName": "Controller",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#ef4444"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 66.013,
+                "right": 16.993,
+                "top": 80.734,
+                "bottom": 8.624
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Submit",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "submit_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "submit_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "AoC out",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 49.02,
+                "right": 37.255,
+                "top": 80.734,
+                "bottom": 8.624
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "AoC out",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "aoc_out_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "aoc_out_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 30.719,
+                "right": 54.248,
+                "top": 80.734,
+                "bottom": 8.624
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Proxy",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "proxy_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "proxy_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": -1,
+                    "y": 0.4
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "Anthropic",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#38bdf8"
+                  },
+                  "size": {
+                    "field": "anthropic_tpm",
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "oMLX",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#38bdf8"
+                  },
+                  "size": {
+                    "field": "studio-omlx_tpm",
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": -1,
+                    "y": -0.4
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "vLLM",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#38bdf8"
+                  },
+                  "size": {
+                    "field": "devai-vllm_tpm",
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 40.523,
+                "right": 44.444,
+                "top": 45.872,
+                "bottom": 43.486
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Anthropic",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "anthropic_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "anthropic_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 14.379,
+                "right": 70.588,
+                "top": 29.358,
+                "bottom": 60.0
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "oMLX",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "studio-omlx_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "studio-omlx_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 14.379,
+                "right": 70.588,
+                "top": 45.872,
+                "bottom": 43.486
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "vLLM",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "devai-vllm_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "devai-vllm_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 14.379,
+                "right": 70.588,
+                "top": 62.385,
+                "bottom": 26.972
+              }
+            },
+            {
+              "type": "text",
+              "name": "n-hasami",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "hasami"
+                },
+                "color": {
+                  "fixed": "#9ca3af"
+                },
+                "size": 12,
+                "align": "left",
+                "valign": "middle"
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 14.379,
+                "right": 71.895,
+                "top": 2.569,
+                "bottom": 93.761
+              }
+            },
+            {
+              "type": "text",
+              "name": "n-github",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "GitHub: the only link between the hosts"
+                },
+                "color": {
+                  "fixed": "#9ca3af"
+                },
+                "size": 12,
+                "align": "left",
+                "valign": "middle"
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 30.719,
+                "right": 48.366,
+                "top": 2.569,
+                "bottom": 93.761
+              }
+            },
+            {
+              "type": "text",
+              "name": "n-dev",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "dev.local"
+                },
+                "color": {
+                  "fixed": "#9ca3af"
+                },
+                "size": 12,
+                "align": "left",
+                "valign": "middle"
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 49.02,
+                "right": 37.255,
+                "top": 2.569,
+                "bottom": 93.761
+              }
+            },
+            {
+              "type": "text",
+              "name": "n-models",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "model back ends"
+                },
+                "color": {
+                  "fixed": "#9ca3af"
+                },
+                "size": 12,
+                "align": "left",
+                "valign": "middle"
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 14.379,
+                "right": 71.895,
+                "top": 24.587,
+                "bottom": 71.743
+              }
+            },
+            {
+              "type": "text",
+              "name": "n-red",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "red line: a wrong answer goes back to the controller with new bounds"
+                },
+                "color": {
+                  "fixed": "#9ca3af"
+                },
+                "size": 12,
+                "align": "left",
+                "valign": "middle"
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 49.02,
+                "right": 14.379,
+                "top": 94.495,
+                "bottom": 1.835
+              }
+            },
+            {
+              "type": "text",
+              "name": "n-width",
+              "config": {
+                "text": {
+                  "mode": "fixed",
+                  "fixed": "line width: traffic on that path"
+                },
+                "color": {
+                  "fixed": "#9ca3af"
+                },
+                "size": 12,
+                "align": "left",
+                "valign": "middle"
+              },
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 14.379,
+                "right": 59.477,
+                "top": 94.495,
+                "bottom": 1.835
+              }
+            }
+          ]
+        }
+      },
+      "id": 26,
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 17
+      },
+      "description": "Both hosts' floor objects from status.json: a box per station coloured by its state (0 idle, 1 working, 2 waiting, 3 failed, 4 stopped), and a line per path. Each model line is as wide as its tokens per minute; the red line is a rejection from the gate back to the controller.",
+      "transformations": [
+        {
+          "id": "concatenate",
+          "options": {
+            "frameNameMode": "drop"
+          }
+        }
+      ]
+    },
+    {
+      "type": "state-timeline",
+      "title": "Swimlanes: what each component did",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "af_activity",
+          "legendFormat": "{{component}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "idle",
+                  "color": "#374151",
+                  "index": 0
+                },
+                "1": {
+                  "text": "working",
+                  "color": "#14b8a6",
+                  "index": 1
+                },
+                "2": {
+                  "text": "writing suite",
+                  "color": "#7c3aed",
+                  "index": 2
+                },
+                "3": {
+                  "text": "revising suite",
+                  "color": "#a855f7",
+                  "index": 3
+                },
+                "4": {
+                  "text": "model",
+                  "color": "#d97706",
+                  "index": 4
+                },
+                "5": {
+                  "text": "tools",
+                  "color": "#16a34a",
+                  "index": 5
+                },
+                "6": {
+                  "text": "checking",
+                  "color": "#0891b2",
+                  "index": 6
+                },
+                "7": {
+                  "text": "rebuilding",
+                  "color": "#0e7490",
+                  "index": 7
+                },
+                "8": {
+                  "text": "mutating",
+                  "color": "#6366f1",
+                  "index": 8
+                },
+                "9": {
+                  "text": "submitting",
+                  "color": "#db2777",
+                  "index": 9
+                },
+                "10": {
+                  "text": "cooling down",
+                  "color": "#64748b",
+                  "index": 10
+                },
+                "11": {
+                  "text": "failed",
+                  "color": "#dc2626",
+                  "index": 11
+                },
+                "12": {
+                  "text": "stopped",
+                  "color": "#7f1d1d",
+                  "index": 12
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#374151"
+          },
+          "custom": {
+            "fillOpacity": 85,
+            "lineWidth": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "mergeValues": true,
+        "rowHeight": 0.8,
+        "alignValue": "left",
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "id": 27,
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 18,
+        "h": 10
+      },
+      "description": "af_activity per component across the time range, one lane per component, coloured by the activity table in factory-core."
+    },
+    {
+      "type": "bargauge",
+      "title": "Busy, last hour",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "100 * avg_over_time(((af_activity >= bool 1) * (af_activity <= bool 9))[1h:15s])",
+          "legendFormat": "{{component}}",
+          "range": false,
+          "instant": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "100 * avg_over_time((af_backend_waiting{backend!=\"devai-vllm\"} > bool 0)[1h:15s])",
+          "legendFormat": "{{backend}}",
+          "range": false,
+          "instant": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "100 * avg_over_time((sum(vllm:num_requests_running) > bool 0)[1h:15s])",
+          "legendFormat": "devai-vllm",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#16a34a",
+                "value": null
+              },
+              {
+                "color": "#d97706",
+                "value": 80
+              },
+              {
+                "color": "#dc2626",
+                "value": 95
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "sizing": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "id": 28,
+      "gridPos": {
+        "x": 18,
+        "y": 29,
+        "w": 6,
+        "h": 10
+      },
+      "description": "The share of the last hour each component was busy (activity codes 1 to 9), each backend had a run waiting on it, and devai-vllm was running a request."
+    },
+    {
+      "type": "state-timeline",
+      "title": "Item journeys: where each item spent its time",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "af_item_code",
+          "legendFormat": "{{item}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "waiting",
+                  "color": "#9ca3af",
+                  "index": 0
+                },
+                "1": {
+                  "text": "fetched",
+                  "color": "#2563eb",
+                  "index": 1
+                },
+                "2": {
+                  "text": "suite",
+                  "color": "#7c3aed",
+                  "index": 2
+                },
+                "3": {
+                  "text": "solving",
+                  "color": "#16a34a",
+                  "index": 3
+                },
+                "4": {
+                  "text": "checking",
+                  "color": "#0891b2",
+                  "index": 4
+                },
+                "5": {
+                  "text": "gate",
+                  "color": "#0e7490",
+                  "index": 5
+                },
+                "6": {
+                  "text": "submitted",
+                  "color": "#db2777",
+                  "index": 6
+                },
+                "7": {
+                  "text": "accepted",
+                  "color": "#facc15",
+                  "index": 7
+                },
+                "8": {
+                  "text": "rejected",
+                  "color": "#dc2626",
+                  "index": 8
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#374151"
+          },
+          "custom": {
+            "fillOpacity": 85,
+            "lineWidth": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "auto",
+        "mergeValues": true,
+        "rowHeight": 0.8,
+        "alignValue": "left",
+        "legend": {
+          "showLegend": false
+        }
+      },
+      "id": 29,
+      "gridPos": {
+        "x": 0,
+        "y": 39,
+        "w": 24,
+        "h": 5
+      },
+      "description": "af_item_code per item: its state over time, as its position in the state list."
+    },
+    {
+      "type": "barchart",
+      "title": "Where each item's time went, minutes by stage",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "af-status"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "af-status"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "http://192.168.4.5:9466/status.json",
+          "root_selector": "items",
+          "columns": [
+            {
+              "selector": "item",
+              "text": "item",
+              "type": "string"
+            },
+            {
+              "selector": "intake",
+              "text": "intake_seconds",
+              "type": "number"
+            },
+            {
+              "selector": "suite",
+              "text": "suite_seconds",
+              "type": "number"
+            },
+            {
+              "selector": "solve",
+              "text": "solve_seconds",
+              "type": "number"
+            },
+            {
+              "selector": "check",
+              "text": "check_seconds",
+              "type": "number"
+            },
+            {
+              "selector": "gate",
+              "text": "gate_seconds",
+              "type": "number"
+            },
+            {
+              "selector": "submit",
+              "text": "submit_seconds",
+              "type": "number"
+            },
+            {
+              "selector": "waiting",
+              "text": "waiting_seconds",
+              "type": "number"
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "m",
+          "custom": {
+            "fillOpacity": 90,
+            "lineWidth": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "intake"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#2563eb"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "suite"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#7c3aed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "solve"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#16a34a"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "check"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#0891b2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "gate"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#9ca3af"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "submit"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#db2777"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "waiting"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#374151"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "xField": "item",
+        "stacking": "normal",
+        "showValue": "never",
+        "barWidth": 0.7,
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 30,
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 16,
+        "h": 9
+      },
+      "description": "The last 30 finished items in the controller's status.json: minutes in each stage, and waiting for the rest of the lead time.",
+      "transformations": [
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "binary": {
+              "left": "intake_seconds",
+              "operator": "/",
+              "right": "60"
+            },
+            "alias": "intake",
+            "replaceFields": false
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "binary": {
+              "left": "suite_seconds",
+              "operator": "/",
+              "right": "60"
+            },
+            "alias": "suite",
+            "replaceFields": false
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "binary": {
+              "left": "solve_seconds",
+              "operator": "/",
+              "right": "60"
+            },
+            "alias": "solve",
+            "replaceFields": false
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "binary": {
+              "left": "check_seconds",
+              "operator": "/",
+              "right": "60"
+            },
+            "alias": "check",
+            "replaceFields": false
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "binary": {
+              "left": "gate_seconds",
+              "operator": "/",
+              "right": "60"
+            },
+            "alias": "gate",
+            "replaceFields": false
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "binary": {
+              "left": "submit_seconds",
+              "operator": "/",
+              "right": "60"
+            },
+            "alias": "submit",
+            "replaceFields": false
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "binary": {
+              "left": "waiting_seconds",
+              "operator": "/",
+              "right": "60"
+            },
+            "alias": "waiting",
+            "replaceFields": false
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "intake_seconds": true,
+              "suite_seconds": true,
+              "solve_seconds": true,
+              "check_seconds": true,
+              "gate_seconds": true,
+              "submit_seconds": true,
+              "waiting_seconds": true
+            },
+            "indexByName": {
+              "item": 0,
+              "intake": 1,
+              "suite": 2,
+              "solve": 3,
+              "check": 4,
+              "gate": 5,
+              "submit": 6,
+              "waiting": 7
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "barchart",
+      "title": "Throughput by night",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "af-status"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "af-status"
+          },
+          "type": "json",
+          "source": "url",
+          "parser": "backend",
+          "format": "table",
+          "url": "http://192.168.7.237:9466/status.json",
+          "root_selector": "nights",
+          "columns": [
+            {
+              "selector": "night",
+              "text": "night",
+              "type": "string"
+            },
+            {
+              "selector": "accepted",
+              "text": "accepted",
+              "type": "number"
+            },
+            {
+              "selector": "wrong_answers",
+              "text": "wrong_answers",
+              "type": "number"
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 90,
+            "lineWidth": 0
+          },
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "accepted"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#16a34a"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "parts accepted"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "wrong_answers"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#dc2626"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "wrong answers"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "xField": "night",
+        "stacking": "none",
+        "showValue": "auto",
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "id": 31,
+      "gridPos": {
+        "x": 16,
+        "y": 44,
+        "w": 8,
+        "h": 9
+      },
+      "description": "Parts accepted and wrong answers each night, from the gate's status.json, counted from the verdicts in the issue thread."
+    },
+    {
       "type": "row",
       "title": "Advent calendar",
       "collapsed": false,
@@ -420,7 +2870,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 12
+        "y": 53
       },
       "panels": [],
       "id": 9
@@ -437,7 +2887,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 13
+        "y": 54
       },
       "targets": [
         {
@@ -538,7 +2988,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 22
+        "y": 63
       },
       "panels": [],
       "id": 11
@@ -554,7 +3004,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 23
+        "y": 64
       },
       "targets": [
         {
@@ -591,7 +3041,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 31
+        "y": 72
       },
       "panels": [],
       "id": 13
@@ -607,7 +3057,7 @@
         "h": 7,
         "w": 16,
         "x": 0,
-        "y": 32
+        "y": 73
       },
       "targets": [
         {
@@ -648,7 +3098,7 @@
         "h": 7,
         "w": 8,
         "x": 16,
-        "y": 32
+        "y": 73
       },
       "targets": [
         {
@@ -678,7 +3128,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 39
+        "y": 80
       },
       "panels": [],
       "id": 16
@@ -694,7 +3144,7 @@
         "h": 7,
         "w": 12,
         "x": 0,
-        "y": 40
+        "y": 81
       },
       "targets": [
         {
@@ -753,7 +3203,7 @@
         "h": 7,
         "w": 12,
         "x": 12,
-        "y": 40
+        "y": 81
       },
       "targets": [
         {
@@ -803,7 +3253,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 47
+        "y": 88
       },
       "panels": [],
       "id": 19
@@ -819,7 +3269,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 48
+        "y": 89
       },
       "targets": [
         {
@@ -868,7 +3318,7 @@
         "h": 8,
         "w": 10,
         "x": 8,
-        "y": 48
+        "y": 89
       },
       "targets": [
         {
@@ -925,7 +3375,7 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 48
+        "y": 89
       },
       "targets": [
         {
@@ -972,7 +3422,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 56
+        "y": 97
       },
       "panels": [],
       "id": 23
@@ -989,7 +3439,7 @@
         "h": 8,
         "w": 16,
         "x": 0,
-        "y": 57
+        "y": 98
       },
       "targets": [
         {
@@ -1025,7 +3475,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 57
+        "y": 98
       },
       "targets": [
         {
