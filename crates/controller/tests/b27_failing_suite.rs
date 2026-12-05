@@ -18,8 +18,12 @@
 //!   `FailureStep::Rerun(Vec<RigRerun>)`: rerun rigs with their own failing
 //!   cases; `FailureStep::Stuck(String)`: the one stuck comment's body;
 //!   `FailureStep::Idle`: start nothing.
+//!
+//! B-29 sends an answer that two or more rigs print to the gate by consensus,
+//! so these tests cover rigs whose answers differ. The tests of the
+//! validator's recheck were removed with B-29's spec (docs/plan.md#how-a-build-issue-runs).
 
-use controller::{FailedCase, FailureStep, MAX_RUNS, PartState, RecheckCase, RigRerun, plan_failure};
+use controller::{FailedCase, FailureStep, MAX_RUNS, PartState, RigRerun, plan_failure};
 
 fn rigs() -> Vec<String> {
     vec!["rig-a".into(), "rig-b".into(), "rig-c".into()]
@@ -50,63 +54,6 @@ fn reruns(step: FailureStep) -> Vec<RigRerun> {
         FailureStep::Rerun(r) => r,
         other => panic!("expected Rerun, got {other:?}"),
     }
-}
-
-fn recheck(step: FailureStep) -> Vec<RecheckCase> {
-    match step {
-        FailureStep::Recheck(r) => r,
-        other => panic!("expected Recheck, got {other:?}"),
-    }
-}
-
-#[test]
-fn rigs_that_agree_send_the_failing_cases_to_the_validator() {
-    let f = vec![case("03", "7", "8")];
-    let mut s = state(&[("rig-a", "99", f.clone()), ("rig-b", "99", f.clone()), ("rig-c", "99", f)]);
-    let cases = recheck(plan_failure(&mut s, false));
-    assert_eq!(cases.len(), 1, "{cases:?}");
-    let c = &cases[0];
-    assert_eq!(c.case, "03");
-    assert_eq!(c.input, "input of 03\n");
-    assert_eq!(c.expected, "7");
-    let mut printed = c.printed.clone();
-    printed.sort();
-    assert_eq!(
-        printed,
-        vec![
-            ("rig-a".to_string(), "8".to_string()),
-            ("rig-b".to_string(), "8".to_string()),
-            ("rig-c".to_string(), "8".to_string())
-        ]
-    );
-}
-
-#[test]
-fn the_recheck_starts_no_solver_and_counts_as_a_validator_run() {
-    let f = vec![case("03", "7", "8")];
-    let mut s = state(&[("rig-a", "99", f.clone()), ("rig-b", "99", f)]);
-    let before = s.clone();
-    recheck(plan_failure(&mut s, false));
-    assert_eq!(s.validator.runs, before.validator.runs + 1);
-    for r in rigs() {
-        assert_eq!(s.rigs[&r].runs, before.rigs[&r].runs, "{r} reran");
-    }
-}
-
-#[test]
-fn two_agreeing_rigs_are_enough_and_a_third_that_differs_is_not_in_the_recheck() {
-    let mut s = state(&[
-        ("rig-a", "99", vec![case("01", "5", "6"), case("04", "1", "2")]),
-        ("rig-b", "99", vec![case("01", "5", "6")]),
-        ("rig-c", "100", vec![case("02", "3", "4")]),
-    ]);
-    let cases = recheck(plan_failure(&mut s, false));
-    let names: Vec<&str> = cases.iter().map(|c| c.case.as_str()).collect();
-    assert!(names.contains(&"01"), "{names:?}");
-    assert!(!names.contains(&"02"), "rig-c's own case is not in dispute: {names:?}");
-    let one = cases.iter().find(|c| c.case == "01").unwrap();
-    assert!(one.printed.iter().all(|(rig, _)| rig != "rig-c"), "{one:?}");
-    assert_eq!(one.printed.len(), 2);
 }
 
 #[test]
@@ -149,18 +96,6 @@ fn a_rig_with_no_run_left_is_not_rerun_while_another_is() {
     let r = reruns(plan_failure(&mut s, false));
     assert_eq!(r.iter().map(|x| x.rig.as_str()).collect::<Vec<_>>(), ["rig-b"]);
     assert_eq!(s.rigs["rig-a"].runs, MAX_RUNS);
-}
-
-#[test]
-fn a_shared_answer_that_fails_the_revised_suite_too_reruns_every_failing_rig() {
-    let fa = vec![case("03", "7", "8")];
-    let mut s = state(&[("rig-a", "99", fa.clone()), ("rig-b", "99", fa.clone())]);
-    // The validator's revision kept case 03; the binaries still fail it.
-    let mut r = reruns(plan_failure(&mut s, true));
-    r.sort_by(|x, y| x.rig.cmp(&y.rig));
-    assert_eq!(r.len(), 2);
-    assert_eq!(r[0].cases, fa);
-    assert_eq!(r[1].cases, fa);
 }
 
 #[test]
