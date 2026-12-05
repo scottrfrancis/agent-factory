@@ -7,8 +7,10 @@
 //! - [`record`]: the run record's JSONL row, the run directory, the JSONL file
 //!   and the scoreboard.
 //! - [`status`]: the Control Tower's `metrics` and `status.json` writer.
+//! - [`mutants`]: the mutation report's rule and format, shared by the controller and the gate.
 
 pub mod error;
+pub mod mutants;
 pub mod record;
 pub mod rigs;
 pub mod status;

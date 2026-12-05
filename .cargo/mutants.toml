@@ -1,0 +1,3 @@
+# cargo-mutants configuration (docs/plan.md#controller).
+# Tests never run a binary's wiring code, so its survivors say nothing.
+exclude_globs = ["crates/*/src/main.rs"]
