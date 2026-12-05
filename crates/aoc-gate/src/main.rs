@@ -499,18 +499,9 @@ impl DockerSandbox {
         if !ok {
             return Err(Error::Build("cargo metadata failed".into()));
         }
-        let v: Value = serde_json::from_str(&out).map_err(|e| host(&format!("cargo metadata: {e}")))?;
-        let manifest = format!("/work/{}/Cargo.toml", self.crate_dir(rig));
-        let target = v["target_directory"].as_str().ok_or_else(|| host("cargo metadata: no target"))?;
-        let bin = v["packages"]
-            .as_array()
-            .and_then(|ps| ps.iter().find(|p| p["manifest_path"].as_str() == Some(manifest.as_str())))
-            .and_then(|p| p["targets"].as_array())
-            .and_then(|ts| ts.iter().find(|t| t["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == "bin"))))
-            .and_then(|t| t["name"].as_str())
-            .ok_or_else(|| Error::Build("the crate has no binary".into()))?;
-        let rel = Path::new(target).join("release").join(bin);
-        let rel = rel.strip_prefix("/work").map_err(|_| host("target outside the checkout"))?;
+        // The one binary target among the workspace's members (docs/plan.md#gate).
+        let path = aoc_gate::release_binary(&out)?;
+        let rel = path.strip_prefix("/work").map_err(|_| host("target outside the checkout"))?;
         Ok(self.repo.join(rel))
     }
 }

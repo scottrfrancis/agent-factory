@@ -26,6 +26,7 @@ mod puzzle;
 mod state;
 pub mod status;
 mod thread;
+mod workspace;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -34,6 +35,7 @@ pub use dryrun::{DryRunIntake, judge, known_answer};
 pub use build::{crates_changed, out_of_scope};
 pub use state::{LEDGER_FILE, RECORD_FILE, STOP_FILE};
 pub use thread::{ThreadComment, other_candidates, pending_result};
+pub use workspace::release_binary;
 
 /// The wrong submissions on one part that stop the line.
 pub const MAX_WRONG_SUBMISSIONS: u32 = 5;
