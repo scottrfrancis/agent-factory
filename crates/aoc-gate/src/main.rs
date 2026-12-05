@@ -14,7 +14,11 @@
 //! account), `AOC_SESSION` and `AOC_USER_AGENT` for the puzzle path, and
 //! optionally `AF_HOME` (default `~/af`, which holds `STOP`, the ledger, the
 //! record and the intake cache), `AF_TOOLCHAIN_IMAGE` (default
-//! `af-toolchain:stage0`) and `AOC_INTAKE_BIN` (default `aoc-intake`).
+//! `af-toolchain:stage0`, the factory's image, for build issues only),
+//! `AF_PUZZLE_TOOLCHAIN_IMAGE` (default `af-puzzle-toolchain:stage0`, the
+//! puzzle image whose vendored crates are the rigs' allowlist, for every
+//! puzzle and dry-run container, as the controller uses it) and
+//! `AOC_INTAKE_BIN` (default `aoc-intake`).
 
 use std::fs;
 use std::io::{Read, Write};
@@ -34,6 +38,8 @@ use serde_json::Value;
 const FACTORY_REPO: &str = "scottrfrancis/agent-factory";
 const DATA_REPO: &str = "scottrfrancis/agent-factory-data";
 const DEFAULT_IMAGE: &str = "af-toolchain:stage0";
+/// The puzzle toolchain image, whose vendored crates are the rigs' allowlist.
+const DEFAULT_PUZZLE_IMAGE: &str = "af-puzzle-toolchain:stage0";
 /// The runtime limit for a puzzle binary on the gate's input.
 const RUN_LIMIT: Duration = Duration::from_secs(60);
 /// Memory for a solution binary's container, in MiB.
@@ -67,14 +73,19 @@ fn main() -> ExitCode {
 
 struct Env {
     af: PathBuf,
+    /// The factory's toolchain image: build issues only.
     image: String,
+    /// The puzzle toolchain image: every puzzle and dry-run container.
+    puzzle_image: String,
 }
 
 fn env() -> Result<Env, Error> {
     let home = std::env::var("HOME").map_err(|_| host("HOME is not set"))?;
     let af = std::env::var("AF_HOME").map_or_else(|_| Path::new(&home).join("af"), PathBuf::from);
     let image = std::env::var("AF_TOOLCHAIN_IMAGE").unwrap_or_else(|_| DEFAULT_IMAGE.to_string());
-    Ok(Env { af, image })
+    let puzzle_image =
+        std::env::var("AF_PUZZLE_TOOLCHAIN_IMAGE").unwrap_or_else(|_| DEFAULT_PUZZLE_IMAGE.to_string());
+    Ok(Env { af, image, puzzle_image })
 }
 
 fn run_build() -> Result<String, Error> {
@@ -143,7 +154,7 @@ fn puzzle_pass(env: &Env, checked: &mut Option<(Checked, String)>) -> Result<Str
         let job = PuzzleJob { issue: issue.number, day: body.day, part: body.part, result, input, limit: RUN_LIMIT, others };
         let work = workdir(&env.af, &format!("day-{:02}", body.day))?;
         git(&work, &["clone", "-q", &format!("https://github.com/{DATA_REPO}.git"), "."])?;
-        let sandbox = DockerSandbox { repo: work.clone(), image: env.image.clone(), day: body.day };
+        let sandbox = DockerSandbox { repo: work.clone(), image: env.puzzle_image.clone(), day: body.day };
         let client = Client::new(Curl, &required("AOC_SESSION")?, &required("AOC_USER_AGENT")?);
         let gh = GhGithub { repo: DATA_REPO };
         let intake = IntakeBin;
@@ -182,7 +193,7 @@ fn dry_run_pass(
     let known = known_answer(&read(&answers_path)?, body.part)?;
     let others = other_candidates(&issue.comments, body.part, &result.rig);
     let job = PuzzleJob { issue: issue.number, day: body.day, part: body.part, result, input, limit: RUN_LIMIT, others };
-    let sandbox = DockerSandbox { repo: work.clone(), image: env.image.clone(), day: body.day };
+    let sandbox = DockerSandbox { repo: work.clone(), image: env.puzzle_image.clone(), day: body.day };
     let client = Client::new(NoFetch, "", "agent-factory-gate dry run");
     let gh = GhGithub { repo: DATA_REPO };
     let out = gate.check_dry_run(&client, &sandbox, &gh, &DryIntakeBin, &DryRunJob { job, year, known })?;
