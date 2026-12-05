@@ -5,7 +5,8 @@
 //! and [`DockerRunner`] is the implementation that starts one-shot rig
 //! containers. The puzzle path checks a solver's binary only through the
 //! acceptance runner's container, turns hasami's rejections into bounds, and
-//! comments only an answer whose binary passes the whole suite. The build path
+//! comments only an answer inside the bounds whose binary passes the suite of
+//! the puzzle's examples, or that two or more rigs print ([`consensus`]). The build path
 //! follows docs/plan.md#how-a-build-issue-runs, and after the result comment
 //! [`post_then_mutate`] runs the mutation report on the lines the build
 //! changed (the [`mutation`] module). The binary in `main.rs` wires
@@ -32,8 +33,8 @@ pub use error::Error;
 pub use github::{Github, Posted, post_result, post_stuck};
 pub use mutation::post_then_mutate;
 pub use part::{
-    FailedCase, FailureStep, MAX_RUNS, PartPlan, PartState, PartThread, REAL_CASE, RecheckCase, RigRerun, RunState,
-    STUCK_HEADLINE, SolverPlan, plan_failure, plan_part, recheck_prompt, rerun_feedback, solve_branch,
+    FailedCase, FailureStep, MAX_RUNS, PartPlan, PartState, PartThread, REAL_CASE, RigRerun, RunState,
+    STUCK_HEADLINE, SolverPlan, consensus, plan_failure, plan_part, rerun_feedback, solve_branch,
 };
 pub use retry::{
     COMMENT_RETRY_DELAY, GitRemote, Pushed, Remote, post_result_with_retry, push_branch, push_command, retry_allowed,
