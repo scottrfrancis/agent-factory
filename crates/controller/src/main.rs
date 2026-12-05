@@ -27,7 +27,7 @@ mod puzzle_pass;
 use controller::github::GhCli;
 use controller::mutation::{MutationHost, MutationRun, container_command, diff_args, run_with_limit};
 use controller::{
-    BuildAction, BuildTower, DockerRunner, Error, IssueView, Limits, Posted, RunResult, RunSpec, Runner,
+    BuildAction, BuildTower, DockerRunner, Error, IssueView, Limits, Posted, RunResult, RunSpec,
     TestExecutor, append_cargo_output, may_start_run, next_build_action, post_result, post_then_mutate, tests_unchanged,
     verify_red,
 };
@@ -269,6 +269,7 @@ fn run_rig(
     key: &str,
     tokens: u64,
     prompt: &str,
+    tower: &RefCell<BuildTower>,
 ) -> Result<RunResult, String> {
     let dir = run_dir.join(rig);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -290,7 +291,12 @@ fn run_rig(
         proxy_base_url: PROXY_IN_NETWORK.into(),
     };
     let limits = Limits { wall: RIG_WALL, token_budget: tokens };
-    DockerRunner::for_run(&dir).run(&spec, &limits).map_err(|e| e.to_string())
+    tower.borrow_mut().live_start(rig, now());
+    let result = DockerRunner::for_run(&dir)
+        .run_observed(&spec, &limits, &mut |line| tower.borrow_mut().live_event(rig, line, now()))
+        .map_err(|e| e.to_string());
+    tower.borrow_mut().live_end(rig);
+    result
 }
 
 fn list_build_issues() -> Result<Vec<IssueView>, String> {
@@ -351,12 +357,14 @@ impl Run<'_> {
         ));
         let (id, title, attempt) = (&self.id, &self.title, self.attempt);
 
+        let lead = Instant::now();
         let started = Instant::now();
         self.tower.borrow_mut().run_started("suite", "validator", VALIDATOR_MODEL);
         let prompt = format!("You are the validator for build issue {id} ({title}) in this repository. Read CLAUDE.md first. The spec is {spec_text}. Write the acceptance tests for it and nothing else: Rust integration tests under crates/<crate>/tests/ for the crate this issue builds, even when that crate does not exist yet. Do not write implementation code, Cargo.toml files or any other file. The tests must fail now and pass once the spec is implemented, and they may use only the standard library and the crates CLAUDE.md allows. {feedback}");
-        let v = run_rig(cfg, run_dir, ws, &format!("af-{id}-{attempt}-validator"), "validator", VALIDATOR_MODEL, &cfg.key("LITELLM_KEY_VALIDATOR")?, cfg.validator_tokens, &prompt)?;
+        let v = run_rig(cfg, run_dir, ws, &format!("af-{id}-{attempt}-validator"), "validator", VALIDATOR_MODEL, &cfg.key("LITELLM_KEY_VALIDATOR")?, cfg.validator_tokens, &prompt, &self.tower)?;
         log(cfg, &format!("{id} attempt {attempt}: validator {:?}", v.status));
-        self.tower.borrow_mut().run_ended("suite", started.elapsed().as_secs_f64(), &v.counters);
+        let suite_s = started.elapsed().as_secs_f64();
+        self.tower.borrow_mut().run_ended("suite", suite_s, &v.counters);
 
         // Keep the acceptance tests and discard anything else the validator wrote.
         git(ws, &["add", "-A"])?;
@@ -381,9 +389,10 @@ impl Run<'_> {
         let started = Instant::now();
         self.tower.borrow_mut().run_started("solving", "rig-a", SOLVER_MODEL);
         let prompt = format!("You are rig A, the solver for build issue {id} ({title}) in this repository. Read CLAUDE.md first. Build {spec_text}. The acceptance tests are {} and you must not change them. If a test sits in a crate that does not exist yet, create that crate and add it to the workspace members. Write the code until cargo test --offline --workspace passes for the whole workspace, then stop. Leave your changes uncommitted in the working tree. {feedback}", tests.join(" "));
-        let s = run_rig(cfg, run_dir, ws, &format!("af-{id}-{attempt}-solver"), "rig-a", SOLVER_MODEL, &cfg.key("LITELLM_KEY_RIG_A")?, cfg.solver_tokens, &prompt)?;
+        let s = run_rig(cfg, run_dir, ws, &format!("af-{id}-{attempt}-solver"), "rig-a", SOLVER_MODEL, &cfg.key("LITELLM_KEY_RIG_A")?, cfg.solver_tokens, &prompt, &self.tower)?;
         log(cfg, &format!("{id} attempt {attempt}: solver {:?}", s.status));
-        self.tower.borrow_mut().run_ended("solve", started.elapsed().as_secs_f64(), &s.counters);
+        let solve_s = started.elapsed().as_secs_f64();
+        self.tower.borrow_mut().run_ended("solve", solve_s, &s.counters);
         self.tower.borrow_mut().state("checking");
         let started = Instant::now();
 
@@ -405,9 +414,10 @@ impl Run<'_> {
             return Err(format!("not green: cargo test fails on {commit}"));
         }
         log(cfg, &format!("{id} attempt {attempt}: green on {commit}"));
+        let check_s = started.elapsed().as_secs_f64();
         {
             let mut t = self.tower.borrow_mut();
-            t.stage("check", started.elapsed().as_secs_f64());
+            t.stage("check", check_s);
             t.attempt("green");
         }
 
@@ -456,6 +466,8 @@ impl Run<'_> {
             "id": id, "attempt": attempt, "base": base, "commit": commit, "branch": branch,
             "controller": controller::VERSION, "validator": counters(&v), "solver": counters(&s),
             "mutation": mutation,
+            "stages": { "suite": suite_s, "solve": solve_s, "check": check_s },
+            "lead_seconds": lead.elapsed().as_secs_f64(),
         });
         append(&cfg.home.join("records/bootstrap.jsonl"), &row.to_string())
     }
@@ -514,6 +526,42 @@ fn build_pass(cfg: &Config) -> Result<(), String> {
     }
 }
 
+/// The proxy's address on dev's host, where `/key/info` answers.
+const PROXY_ON_HOST: &str = "http://127.0.0.1:4400";
+
+/// The Control Tower's part of every pass, an idle one included: every component idle (or
+/// stopped), the floor, the backend probes and each key's spend. Best effort: a failed probe
+/// shows as a backend that is down, or as a key left out.
+fn tower_pass(cfg: &Config) {
+    use controller::probe::{bearer, models_url, parse_key_info, parse_vllm_metrics, probe, vllm_metrics_url};
+    let mut rigs: Vec<String> = puzzle_pass::load_rigs(cfg).map(|c| c.rigs.into_iter().map(|r| r.name).collect()).unwrap_or_default();
+    if !rigs.iter().any(|r| r == "rig-a") {
+        rigs.push("rig-a".into());
+    }
+    let names: Vec<&str> = rigs.iter().map(String::as_str).collect();
+    controller::tower::idle_pass(&cfg.home, &names);
+
+    let mut p = controller::tower::Probed::default();
+    if let Some(base) = cfg.env.get("OMLX_BASE_URL").filter(|v| !v.is_empty()) {
+        let headers: Vec<String> = cfg.env.get("OMLX_API_KEY").filter(|v| !v.is_empty()).map(|k| bearer(k)).into_iter().collect();
+        p.omlx_up = Some(probe(&models_url(base), &headers).is_some_and(|r| r.up()));
+    }
+    if let Some(base) = cfg.env.get("VLLM_BASE_URL").filter(|v| !v.is_empty()) {
+        let r = probe(&vllm_metrics_url(base), &[]);
+        p.vllm_up = Some(r.as_ref().is_some_and(|r| r.up()));
+        p.vllm = r.filter(|r| r.up()).and_then(|r| parse_vllm_metrics(&r.body));
+    }
+    for name in std::iter::once("validator").chain(names.iter().copied()) {
+        let Ok(key) = cfg.key(&puzzle_pass::key_name(name)) else { continue };
+        let info = probe(&format!("{PROXY_ON_HOST}/key/info"), &[bearer(&key)]).filter(|r| r.up());
+        if let Some((spend, budget)) = info.and_then(|r| parse_key_info(&r.body)) {
+            p.keys.push((name.to_string(), spend, budget));
+        }
+    }
+    controller::tower::backends_pass(&cfg.home, &p);
+    controller::tower::items_pass(&cfg.home);
+}
+
 /// One tick: the build pass over the factory repo's `build` issues, then the
 /// puzzle pass over the data repo's open `puzzle` issues. A failed build
 /// attempt does not hold back the puzzles, and a `STOP` written by the build
@@ -521,6 +569,7 @@ fn build_pass(cfg: &Config) -> Result<(), String> {
 fn pass(cfg: &Config) -> Result<(), String> {
     let build = build_pass(cfg);
     let puzzles = if may_start_run(&cfg.home) { puzzle_pass::pass(cfg) } else { Ok(()) };
+    tower_pass(cfg);
     build.and(puzzles)
 }
 
@@ -537,7 +586,12 @@ fn main() -> ExitCode {
     }
     // One pass at a time.
     let Ok(lock) = fs::File::create(cfg.home.join("controller.lock")) else { return ExitCode::FAILURE };
-    if lock.try_lock().is_err() || !may_start_run(&cfg.home) {
+    if lock.try_lock().is_err() {
+        return ExitCode::SUCCESS;
+    }
+    if !may_start_run(&cfg.home) {
+        // The line is stopped: the Control Tower still shows it, every component `stopped`.
+        tower_pass(&cfg);
         return ExitCode::SUCCESS;
     }
     match pass(&cfg) {

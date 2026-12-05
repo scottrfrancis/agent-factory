@@ -1,15 +1,19 @@
 //! `factory-core`: the formats and types shared by the controller on dev.local
 //! and the helpers on hasami (docs/plan.md, "Core types").
 //!
+//! - [`activity`]: the Control Tower's activity table.
 //! - [`thread`]: the build and puzzle issue bodies and the result and verdict comments,
 //!   parsed as data-diode allow lists.
 //! - [`rigs`]: the rig config, `config/rigs.toml`.
 //! - [`record`]: the run record's JSONL row, the run directory, the JSONL file
 //!   and the scoreboard.
 //! - [`status`]: the Control Tower's `metrics` and `status.json` writer.
+//! - [`floor`]: the Control Tower's floor: stations, label templates and backends.
 //! - [`mutants`]: the mutation report's rule and format, shared by the controller and the gate.
 
+pub mod activity;
 pub mod error;
+pub mod floor;
 pub mod mutants;
 pub mod record;
 pub mod rigs;

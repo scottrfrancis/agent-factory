@@ -18,7 +18,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+use crate::activity;
+use crate::floor::{is_line, is_station, is_station_label};
 use crate::thread::{VERDICT_RESULTS, is_build_id, is_rig_name};
+
+pub use crate::floor::{
+    BACKENDS, STATION_STATES, backend_for_model, backend_waiting, floor_label_backend, floor_label_controller,
+    floor_label_gate, floor_label_rig, floor_label_validator,
+};
 
 /// The metrics file's name in the status directory.
 pub const METRICS_FILE: &str = "metrics";
@@ -26,6 +33,8 @@ pub const METRICS_FILE: &str = "metrics";
 pub const STATUS_FILE: &str = "status.json";
 /// How many events `status.json` keeps.
 pub const MAX_EVENTS: usize = 50;
+/// How many finished items `status.json` keeps.
+pub const MAX_ITEMS: usize = 30;
 
 /// The hosts that write status files.
 pub const HOSTS: &[&str] = &["dev", "hasami"];
@@ -63,6 +72,12 @@ pub enum StatusError {
     InvalidQueueItems(usize),
     #[error("event field {0:?} fails its pattern")]
     InvalidEvent(&'static str),
+    #[error("floor entry {0:?} fails its pattern")]
+    InvalidFloor(String),
+    #[error("{0} finished item(s) failed their patterns and were dropped")]
+    InvalidItems(usize),
+    #[error("{0} night(s) failed their patterns and were dropped")]
+    InvalidNights(usize),
     #[error("status directory: {0}")]
     Io(String),
 }
@@ -80,6 +95,8 @@ enum Pattern {
     TokenType,
     RigResult,
     Outcome,
+    Component,
+    Backend,
 }
 
 impl Pattern {
@@ -95,6 +112,8 @@ impl Pattern {
             Pattern::TokenType => TOKEN_TYPES.contains(&v),
             Pattern::RigResult => RIG_RESULTS.contains(&v),
             Pattern::Outcome => JOB_OUTCOMES.contains(&v),
+            Pattern::Component => is_rig_name(v),
+            Pattern::Backend => BACKENDS.contains(&v),
         }
     }
 }
@@ -106,11 +125,19 @@ const METRICS: &[(&str, &[(&str, Pattern)])] = &[
     ("af_line_stopped", &[("host", P::Host)]),
     ("af_last_change_seconds", &[("host", P::Host)]),
     ("af_item_state", &[("kind", P::Kind), ("item", P::Item), ("state", P::State)]),
+    ("af_item_code", &[("kind", P::Kind), ("item", P::Item)]),
     ("af_stage_seconds", &[("item", P::Item), ("stage", P::Stage)]),
+    ("af_activity", &[("component", P::Component)]),
     ("af_run_active", &[("item", P::Item), ("rig", P::Rig), ("harness", P::Id), ("model", P::Id)]),
     ("af_run_turns", &[]),
     ("af_run_tool_calls", &[]),
     ("af_run_tokens", &[("type", P::TokenType)]),
+    ("af_live_turns", &[("rig", P::Rig)]),
+    ("af_live_tool_calls", &[("rig", P::Rig)]),
+    ("af_live_tokens", &[("rig", P::Rig)]),
+    ("af_live_seconds", &[("rig", P::Rig)]),
+    ("af_backend_up", &[("backend", P::Backend)]),
+    ("af_backend_waiting", &[("backend", P::Backend)]),
     ("af_rig_parts", &[("rig", P::Rig), ("result", P::RigResult)]),
     ("af_rig_cost_usd", &[("rig", P::Rig), ("item", P::Item)]),
     ("af_rig_wrong_submissions", &[("rig", P::Rig)]),
@@ -268,6 +295,130 @@ impl Event {
     }
 }
 
+/// A date: `YYYY-MM-DD`, with a month from 1 to 12 and a day from 1 to 31.
+pub fn is_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+        && s[5..7].parse::<u8>().is_ok_and(|m| (1..=12).contains(&m))
+        && s[8..].parse::<u8>().is_ok_and(|d| (1..=31).contains(&d))
+}
+
+/// A finished item for `items` in `status.json`: its seconds in each stage of [`STAGES`],
+/// `waiting` for the rest of its lead time, and its number of wrong answers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FinishedItem {
+    pub item: String,
+    pub stages: Vec<(String, f64)>,
+    pub waiting: f64,
+    pub wrong_answers: u32,
+}
+
+fn is_seconds(v: f64) -> bool {
+    v.is_finite() && v >= 0.0
+}
+
+impl FinishedItem {
+    fn valid(&self) -> bool {
+        is_item(&self.item)
+            && is_seconds(self.waiting)
+            && self.stages.iter().all(|(s, v)| STAGES.contains(&s.as_str()) && is_seconds(*v))
+    }
+
+    fn to_json(&self) -> Value {
+        let mut m = serde_json::Map::new();
+        m.insert("item".into(), Value::from(self.item.as_str()));
+        for stage in STAGES {
+            let v = self.stages.iter().rev().find(|(s, _)| s == stage).map_or(0.0, |(_, v)| *v);
+            m.insert((*stage).into(), json!(v));
+        }
+        m.insert("waiting".into(), json!(self.waiting));
+        m.insert("wrong_answers".into(), Value::from(self.wrong_answers));
+        Value::Object(m)
+    }
+
+    fn from_json(v: &Value) -> Option<Self> {
+        let o = v.as_object()?;
+        if o.len() != STAGES.len() + 3 {
+            return None;
+        }
+        let item = FinishedItem {
+            item: o.get("item")?.as_str()?.to_string(),
+            stages: STAGES
+                .iter()
+                .map(|s| Some((s.to_string(), o.get(*s)?.as_f64()?)))
+                .collect::<Option<_>>()?,
+            waiting: o.get("waiting")?.as_f64()?,
+            wrong_answers: u32::try_from(o.get("wrong_answers")?.as_u64()?).ok()?,
+        };
+        item.valid().then_some(item)
+    }
+}
+
+/// A night for `nights` in `status.json`: parts accepted and wrong answers, counted from the
+/// verdicts in the issue thread. `night` is the date, `2026-12-04`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Night {
+    pub night: String,
+    pub accepted: u32,
+    pub wrong_answers: u32,
+}
+
+impl Night {
+    fn valid(&self) -> bool {
+        is_date(&self.night)
+    }
+
+    fn to_json(&self) -> Value {
+        json!({"night": self.night, "accepted": self.accepted, "wrong_answers": self.wrong_answers})
+    }
+
+    fn from_json(v: &Value) -> Option<Self> {
+        let o = v.as_object()?;
+        if o.len() != 3 {
+            return None;
+        }
+        let n = Night {
+            night: o.get("night")?.as_str()?.to_string(),
+            accepted: u32::try_from(o.get("accepted")?.as_u64()?).ok()?,
+            wrong_answers: u32::try_from(o.get("wrong_answers")?.as_u64()?).ok()?,
+        };
+        n.valid().then_some(n)
+    }
+}
+
+/// Does a sample's value fit its metric: an activity code, a state's position, a 0 or 1, or a
+/// count that is not negative?
+fn value_holds(name: &str, v: f64) -> bool {
+    if !v.is_finite() {
+        return false;
+    }
+    let whole = v.fract() == 0.0 && v >= 0.0;
+    match name {
+        "af_activity" => whole && v <= 255.0 && activity::word(v as u8).is_some(),
+        "af_item_code" => whole && (v as usize) < STATES.len(),
+        "af_backend_up" => v == 0.0 || v == 1.0,
+        "af_live_turns" | "af_live_tool_calls" | "af_live_tokens" | "af_backend_waiting" => whole,
+        "af_live_seconds" => v >= 0.0,
+        _ => true,
+    }
+}
+
+/// Does a key and value of the flat `floor` object pass its pattern?
+fn floor_entry_holds(key: &str, v: &Value) -> bool {
+    if let Some(station) = key.strip_suffix("_state") {
+        is_station(station) && v.as_u64().is_some_and(|c| (c as usize) < STATION_STATES.len())
+    } else if let Some(station) = key.strip_suffix("_label") {
+        is_station(station) && v.as_str().is_some_and(|l| is_station_label(station, l))
+    } else if let Some(line) = key.strip_suffix("_tpm") {
+        is_line(line) && v.as_f64().is_some_and(is_seconds)
+    } else {
+        false
+    }
+}
+
 type SampleKey = (&'static str, Vec<(&'static str, String)>);
 
 /// The writer of `~/af/status/` for one host.
@@ -283,6 +434,12 @@ pub struct StatusWriter {
     samples: BTreeMap<SampleKey, f64>,
     queue: Vec<QueueItem>,
     events: VecDeque<(u64, String)>,
+    floor: BTreeMap<String, Value>,
+    items: Vec<FinishedItem>,
+    nights: Vec<Night>,
+    /// While held, changes are kept and written by [`StatusWriter::release`].
+    held: bool,
+    dirty: bool,
 }
 
 impl StatusWriter {
@@ -299,6 +456,11 @@ impl StatusWriter {
             samples: BTreeMap::new(),
             queue: Vec::new(),
             events: VecDeque::new(),
+            floor: BTreeMap::new(),
+            items: Vec::new(),
+            nights: Vec::new(),
+            held: false,
+            dirty: false,
         };
         w.load();
         w
@@ -320,7 +482,7 @@ impl StatusWriter {
             return Err(StatusError::Reserved(r));
         }
         let key = sample_key(name, labels)?;
-        if !value.is_finite() {
+        if !value_holds(key.0, value) {
             return Err(StatusError::InvalidValue(key.0));
         }
         self.samples.insert(key, value);
@@ -410,14 +572,97 @@ impl StatusWriter {
             "host": if HOSTS.contains(&self.host.as_str()) { Value::from(self.host.as_str()) } else { Value::Null },
             "queue": self.queue.iter().map(QueueItem::to_json).collect::<Vec<_>>(),
             "events": self.events.iter().map(|(t, text)| json!({"time": t, "text": text})).collect::<Vec<_>>(),
+            "floor": Value::Object(self.floor.clone().into_iter().collect()),
+            "items": self.items.iter().map(FinishedItem::to_json).collect::<Vec<_>>(),
+            "nights": self.nights.iter().map(Night::to_json).collect::<Vec<_>>(),
         });
         let mut s = serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".into());
         s.push('\n');
         s
     }
 
+    /// Sets a station of the floor: its state code (0 idle, 1 working, 2 waiting, 3 failed,
+    /// 4 stopped) and its label, which must be one of the station's templates or its name alone.
+    /// Anything else is dropped and the call is `Err`; the station's earlier entry stays.
+    pub fn set_station(&mut self, station: &str, code: u8, label: &str) -> Result<(), StatusError> {
+        let state_key = format!("{station}_state");
+        let label_key = format!("{station}_label");
+        let state = Value::from(code);
+        let label_v = Value::from(label);
+        if !floor_entry_holds(&state_key, &state) || !floor_entry_holds(&label_key, &label_v) {
+            return Err(StatusError::InvalidFloor(if is_station(station) { state_key } else { "station".into() }));
+        }
+        if self.floor.get(&state_key) == Some(&state) && self.floor.get(&label_key) == Some(&label_v) {
+            return Ok(());
+        }
+        self.floor.insert(state_key, state);
+        self.floor.insert(label_key, label_v);
+        self.changed()
+    }
+
+    /// Sets the tokens per minute on a rig's or a backend's line of the floor.
+    pub fn set_line_tokens_per_minute(&mut self, line: &str, tpm: f64) -> Result<(), StatusError> {
+        let key = format!("{line}_tpm");
+        let Some(v) = serde_json::Number::from_f64(tpm).map(Value::Number) else {
+            return Err(StatusError::InvalidFloor("tpm".into()));
+        };
+        if !floor_entry_holds(&key, &v) {
+            return Err(StatusError::InvalidFloor(if is_line(line) { key } else { "line".into() }));
+        }
+        if self.floor.get(&key) == Some(&v) {
+            return Ok(());
+        }
+        self.floor.insert(key, v);
+        self.changed()
+    }
+
+    /// Replaces `items` with the last [`MAX_ITEMS`] finished items. Items that fail a pattern
+    /// are dropped and the call is `Err`; the valid items are written.
+    pub fn set_items(&mut self, items: Vec<FinishedItem>) -> Result<(), StatusError> {
+        let total = items.len();
+        let mut valid: Vec<FinishedItem> = items.into_iter().filter(FinishedItem::valid).collect();
+        let dropped = total - valid.len();
+        if valid.len() > MAX_ITEMS {
+            valid.drain(..valid.len() - MAX_ITEMS);
+        }
+        if valid != self.items {
+            self.items = valid;
+            self.changed()?;
+        }
+        if dropped > 0 { Err(StatusError::InvalidItems(dropped)) } else { Ok(()) }
+    }
+
+    /// Replaces `nights`. Nights that fail a pattern are dropped and the call is `Err`; the
+    /// valid nights are written.
+    pub fn set_nights(&mut self, nights: Vec<Night>) -> Result<(), StatusError> {
+        let total = nights.len();
+        let valid: Vec<Night> = nights.into_iter().filter(Night::valid).collect();
+        let dropped = total - valid.len();
+        if valid != self.nights {
+            self.nights = valid;
+            self.changed()?;
+        }
+        if dropped > 0 { Err(StatusError::InvalidNights(dropped)) } else { Ok(()) }
+    }
+
+    /// Holds the files: changes are kept but not written until [`StatusWriter::release`], so a
+    /// burst of changes is one rewrite.
+    pub fn hold(&mut self) {
+        self.held = true;
+    }
+
+    /// Ends a hold, writing both files if anything changed while held.
+    pub fn release(&mut self) -> Result<(), StatusError> {
+        self.held = false;
+        if std::mem::take(&mut self.dirty) { self.write() } else { Ok(()) }
+    }
+
     fn changed(&mut self) -> Result<(), StatusError> {
         self.last_change = self.now();
+        if self.held {
+            self.dirty = true;
+            return Ok(());
+        }
         self.write()
     }
 
@@ -439,7 +684,7 @@ impl StatusWriter {
                         self.last_change = value as u64
                     }
                     _ => {
-                        if let (Ok(key), true) = (sample_key(&name, &pairs), value.is_finite()) {
+                        if let Ok(key) = sample_key(&name, &pairs).and_then(|k| if value_holds(k.0, value) { Ok(k) } else { Err(StatusError::InvalidValue(k.0)) }) {
                             if !RESERVED.contains(&key.0) {
                                 self.samples.insert(key, value);
                             }
@@ -456,6 +701,18 @@ impl StatusWriter {
         };
         if let Some(q) = v.get("queue").and_then(Value::as_array) {
             self.queue = q.iter().filter_map(QueueItem::from_json).collect();
+        }
+        if let Some(f) = v.get("floor").and_then(Value::as_object) {
+            self.floor = f.iter().filter(|(k, v)| floor_entry_holds(k, v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        }
+        if let Some(items) = v.get("items").and_then(Value::as_array) {
+            self.items = items.iter().filter_map(FinishedItem::from_json).collect();
+            if self.items.len() > MAX_ITEMS {
+                self.items.drain(..self.items.len() - MAX_ITEMS);
+            }
+        }
+        if let Some(nights) = v.get("nights").and_then(Value::as_array) {
+            self.nights = nights.iter().filter_map(Night::from_json).collect();
         }
         if let Some(es) = v.get("events").and_then(Value::as_array) {
             for e in es {
@@ -495,7 +752,7 @@ fn sample_key(name: &str, labels: &[(&str, &str)]) -> Result<SampleKey, StatusEr
         }
         out.push((*key, v.to_string()));
     }
-    if *name == "af_item_state" {
+    if *name == "af_item_state" || *name == "af_item_code" {
         let kind = &out[0].1;
         let item = &out[1].1;
         let agrees = if kind == "build" { is_build_id(item) } else { is_part_item(item) };

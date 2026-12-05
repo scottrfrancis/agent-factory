@@ -3,23 +3,227 @@
 //! build issue's validated id, the fixed stage and state words, the rig's name and model id,
 //! and the run's counters, so nothing else can reach the dashboard. Status writes are best
 //! effort: a value that fails its pattern is dropped by the writer and never fails a run.
+//!
+//! While a run is in progress its event stream feeds [`BuildTower::live_event`] line by line:
+//! the counters and the rig's activity (`model`, or `tools` from a tool call's start until its
+//! result) are kept on every event, and the files are rewritten at most once every
+//! [`LIVE_INTERVAL`] seconds.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use factory_core::status::{Event, STATES, StatusWriter};
+use factory_core::activity;
+use factory_core::status::{
+    BACKENDS, Event, FinishedItem, MAX_ITEMS, STAGES, STATES, StatusWriter, backend_for_model, backend_waiting, floor_label_backend, floor_label_controller,
+    floor_label_rig, floor_label_validator,
+};
+use factory_core::thread::is_build_id;
+use serde_json::Value;
 
-use crate::stream::Counters;
+use crate::probe::VllmStats;
+use crate::stream::{Counters, StreamReader};
 
 /// The status directory under the controller's home, `~/af/status/`.
 pub const STATUS_DIR: &str = "status";
 /// The harness every bootstrap run uses.
 pub const HARNESS: &str = "claude-code";
+/// The shortest time between two rewrites of the files while runs are in progress, in seconds.
+pub const LIVE_INTERVAL: u64 = 5;
+/// The live counters a run in progress writes for its rig.
+pub const LIVE_METRICS: &[&str] = &["af_live_turns", "af_live_tool_calls", "af_live_tokens", "af_live_seconds"];
+
+/// A floor station's state codes.
+const STATION_IDLE: u8 = 0;
+const STATION_WORKING: u8 = 1;
+const STATION_FAILED: u8 = 3;
+const STATION_STOPPED: u8 = 4;
+
+/// Writes an idle pass to `home/status`: `af_activity` for `controller`, `validator` and each rig
+/// in `rigs`, all `idle`, or all `stopped` when `home/STOP` exists, no live counters, and the
+/// controller's and validator's stations on the floor.
+pub fn idle_pass(home: &Path, rigs: &[&str]) {
+    let stopped = home.join("STOP").exists();
+    let mut w = StatusWriter::new(&home.join(STATUS_DIR), "dev");
+    w.hold();
+    let _ = w.set_line_stopped(stopped);
+    let code = if stopped { activity::STOPPED } else { activity::IDLE };
+    for c in ["controller", "validator"].iter().chain(rigs) {
+        let _ = w.set_metric("af_activity", &[("component", c)], f64::from(code));
+    }
+    for m in LIVE_METRICS {
+        let _ = w.clear_metric(m);
+    }
+    for b in BACKENDS {
+        let _ = w.set_metric("af_backend_waiting", &[("backend", b)], 0.0);
+    }
+    let station = if stopped { STATION_STOPPED } else { STATION_IDLE };
+    let _ = w.set_station("controller", station, &floor_label_controller(None, 0));
+    let word = activity::word(code).unwrap_or("idle");
+    let _ = w.set_station("validator", station, &floor_label_validator(word, None));
+    let _ = w.release();
+}
+
+/// The run record of the build path, under the controller's home.
+pub const BOOTSTRAP_RECORD: &str = "records/bootstrap.jsonl";
+
+/// The finished items for `items` in `status.json`, rebuilt from the build path's run record:
+/// each row with an `id`, an `attempt`, `stages` (seconds by stage) and `lead_seconds`, the
+/// last row of each build counting. `waiting` is the lead time outside the stages, and the
+/// wrong answers are the attempts before the last. Rows that fail a pattern are skipped, and
+/// no other field of a row is read.
+pub fn items_from_record(text: &str) -> Vec<FinishedItem> {
+    let mut items: Vec<FinishedItem> = Vec::new();
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let (Some(id), Some(attempt), Some(stages), Some(lead)) = (
+            v.get("id").and_then(Value::as_str),
+            v.get("attempt").and_then(Value::as_u64),
+            v.get("stages").and_then(Value::as_object),
+            v.get("lead_seconds").and_then(Value::as_f64),
+        ) else {
+            continue;
+        };
+        let stages: Vec<(String, f64)> = stages
+            .iter()
+            .filter(|(s, _)| STAGES.contains(&s.as_str()))
+            .filter_map(|(s, secs)| Some((s.clone(), secs.as_f64().filter(|x| x.is_finite() && *x >= 0.0)?)))
+            .collect();
+        if !is_build_id(id) || !lead.is_finite() || lead < 0.0 || attempt == 0 {
+            continue;
+        }
+        let busy: f64 = stages.iter().map(|(_, s)| s).sum();
+        let item = FinishedItem {
+            item: id.to_string(),
+            stages,
+            waiting: (lead - busy).max(0.0),
+            wrong_answers: u32::try_from(attempt - 1).unwrap_or(u32::MAX),
+        };
+        items.retain(|i| i.item != item.item);
+        items.push(item);
+    }
+    let n = items.len();
+    items.split_off(n.saturating_sub(MAX_ITEMS))
+}
+
+/// Rewrites `items` in `home/status` from `home/records/bootstrap.jsonl`.
+pub fn items_pass(home: &Path) {
+    let text = std::fs::read_to_string(home.join(BOOTSTRAP_RECORD)).unwrap_or_default();
+    let mut w = StatusWriter::new(&home.join(STATUS_DIR), "dev");
+    let _ = w.set_items(items_from_record(&text));
+}
+
+/// What one pass learnt from the probes: each local backend's answer, vLLM's gauges, and each
+/// key's `(name, spend, budget)` from the proxy.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Probed {
+    /// `studio-omlx` answered 200; `None` when it was not probed.
+    pub omlx_up: Option<bool>,
+    /// `devai-vllm` answered 200; `None` when it was not probed.
+    pub vllm_up: Option<bool>,
+    pub vllm: Option<VllmStats>,
+    pub keys: Vec<(String, f64, f64)>,
+}
+
+/// Writes a pass's probes to `home/status`: `af_backend_up` for the probed backends, each
+/// backend's station on the floor with its waiting count from `af_backend_waiting`, and
+/// `af_key_spend_usd` and `af_key_budget_usd` for each key.
+pub fn backends_pass(home: &Path, p: &Probed) {
+    let mut w = StatusWriter::new(&home.join(STATUS_DIR), "dev");
+    w.hold();
+    let waiting_of = |w: &StatusWriter, b: &str| -> u64 {
+        let prefix = format!("af_backend_waiting{{backend=\"{b}\"}} ");
+        w.metrics_text().lines().find_map(|l| l.strip_prefix(prefix.as_str())?.parse::<f64>().ok()).unwrap_or(0.0) as u64
+    };
+    for (backend, up) in [("anthropic", None), ("studio-omlx", p.omlx_up), ("devai-vllm", p.vllm_up)] {
+        if let Some(up) = up {
+            let _ = w.set_metric("af_backend_up", &[("backend", backend)], if up { 1.0 } else { 0.0 });
+        }
+        let waiting = waiting_of(&w, backend);
+        let vllm = if backend == "devai-vllm" { p.vllm.map(|s| (s.running, s.waiting, s.kv_cache_usage)) } else { None };
+        let label = floor_label_backend(backend, up, waiting, vllm);
+        let state = match up {
+            Some(false) => STATION_FAILED,
+            _ if waiting > 0 => STATION_WORKING,
+            _ => STATION_IDLE,
+        };
+        let _ = w.set_station(backend, state, &label);
+    }
+    for (key, spend, budget) in &p.keys {
+        let _ = w.set_metric("af_key_spend_usd", &[("key", key)], *spend);
+        let _ = w.set_metric("af_key_budget_usd", &[("key", key)], *budget);
+    }
+    let _ = w.release();
+}
+
+/// A run in progress, as its event stream has shown it so far.
+#[derive(Debug, Default)]
+struct Live {
+    reader: StreamReader,
+    /// Tool calls started and not yet answered.
+    open_tools: BTreeSet<String>,
+    start: u64,
+    now: u64,
+}
+
+impl Live {
+    fn activity(&self) -> u8 {
+        if self.open_tools.is_empty() { activity::MODEL } else { activity::TOOLS }
+    }
+
+    /// Folds one line into the counters and the open tool calls. Claude Code's stream-json
+    /// opens a call with a `tool_use` block of an `assistant` event and closes it with a
+    /// `tool_result` block of a `user` event; pi's json mode with `tool_execution_start` and
+    /// `tool_execution_end`.
+    fn observe(&mut self, line: &str) {
+        self.reader.observe(line);
+        let Ok(Value::Object(e)) = serde_json::from_str::<Value>(line.trim()) else { return };
+        let id = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(String::from);
+        let blocks = || {
+            e.get("message")
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        match e.get("type").and_then(Value::as_str) {
+            Some("assistant") => {
+                for b in blocks().iter().filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use")) {
+                    self.open_tools.insert(id(b, "id").unwrap_or_default());
+                }
+            }
+            Some("user") => {
+                for b in blocks().iter().filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result")) {
+                    let key = id(b, "tool_use_id").unwrap_or_default();
+                    if !self.open_tools.remove(&key) {
+                        self.open_tools.clear();
+                    }
+                }
+            }
+            Some("tool_execution_start") => {
+                self.open_tools.insert(id(&Value::Object(e.clone()), "toolCallId").unwrap_or_default());
+            }
+            Some("tool_execution_end") => {
+                let key = id(&Value::Object(e.clone()), "toolCallId").unwrap_or_default();
+                if !self.open_tools.remove(&key) {
+                    self.open_tools.clear();
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 /// The Control Tower for one build attempt.
 pub struct BuildTower {
     writer: StatusWriter,
     id: String,
     attempt: u32,
+    /// Runs in progress, by rig.
+    live: BTreeMap<String, Live>,
+    /// Each rig's model, from [`BuildTower::run_started`], for its backend.
+    models: BTreeMap<String, String>,
+    /// When the files were last rewritten for the live runs.
+    last_write: Option<u64>,
 }
 
 impl BuildTower {
@@ -27,7 +231,7 @@ impl BuildTower {
     pub fn open(home: &Path, id: &str, attempt: u32) -> Self {
         let mut writer = StatusWriter::new(&home.join(STATUS_DIR), "dev");
         let _ = writer.set_line_stopped(home.join("STOP").exists());
-        BuildTower { writer, id: id.to_string(), attempt }
+        BuildTower { writer, id: id.to_string(), attempt, live: BTreeMap::new(), models: BTreeMap::new(), last_write: None }
     }
 
     /// The writer, for a clock fixed in tests.
@@ -37,10 +241,16 @@ impl BuildTower {
 
     /// Moves the build to `state`, the only state it shows.
     pub fn state(&mut self, state: &str) {
+        self.writer.hold();
         for s in STATES {
             let _ = self.writer.remove_metric("af_item_state", &[("kind", "build"), ("item", &self.id), ("state", s)]);
         }
+        let _ = self.writer.set_station("controller", STATION_WORKING, &floor_label_controller(Some(&self.id), 0));
         let _ = self.writer.set_metric("af_item_state", &[("kind", "build"), ("item", &self.id), ("state", state)], 1.0);
+        if let Some(code) = STATES.iter().position(|s| *s == state) {
+            let _ = self.writer.set_metric("af_item_code", &[("kind", "build"), ("item", &self.id)], code as f64);
+        }
+        let _ = self.writer.release();
     }
 
     /// Marks a rig's run as the one in progress, in `state`.
@@ -49,6 +259,7 @@ impl BuildTower {
         for m in ["af_run_active", "af_run_turns", "af_run_tool_calls", "af_run_tokens"] {
             let _ = self.writer.clear_metric(m);
         }
+        self.models.insert(rig.to_string(), model.to_string());
         let labels = [("item", self.id.as_str()), ("rig", rig), ("harness", HARNESS), ("model", model)];
         let _ = self.writer.set_metric("af_run_active", &labels, 1.0);
     }
@@ -76,6 +287,104 @@ impl BuildTower {
     /// Sets the line from `home/STOP`.
     pub fn line(&mut self, stopped: bool) {
         let _ = self.writer.set_line_stopped(stopped);
+    }
+
+    /// Starts the live counters of `rig`'s run at `now`, in `model`, and writes at once.
+    pub fn live_start(&mut self, rig: &str, now: u64) {
+        self.live.insert(rig.to_string(), Live { start: now, now, ..Live::default() });
+        self.write_live(now);
+    }
+
+    /// Folds one line of `rig`'s event stream in at `now`. The counters always count; the
+    /// files are rewritten only when [`LIVE_INTERVAL`] seconds have passed since the last write.
+    pub fn live_event(&mut self, rig: &str, line: &str, now: u64) {
+        let Some(live) = self.live.get_mut(rig) else { return };
+        live.observe(line);
+        live.now = live.now.max(now);
+        if self.last_write.is_none_or(|t| now >= t + LIVE_INTERVAL) {
+            self.write_live(now);
+        }
+    }
+
+    /// Ends `rig`'s run: drops its live samples, sets its activity to idle and writes at once.
+    pub fn live_end(&mut self, rig: &str) {
+        self.live.remove(rig);
+        self.writer.hold();
+        for m in LIVE_METRICS {
+            let _ = self.writer.remove_metric(m, &[("rig", rig)]);
+        }
+        let _ = self.writer.set_metric("af_activity", &[("component", rig)], f64::from(activity::IDLE));
+        let _ = self.writer.set_line_tokens_per_minute(rig, 0.0);
+        if let Some(model) = self.models.get(rig) {
+            let label = if rig == "validator" {
+                floor_label_validator("idle", None)
+            } else {
+                floor_label_rig(rig, HARNESS, model, "idle", None)
+            };
+            let _ = self.writer.set_station(rig, STATION_IDLE, &label);
+        }
+        self.set_backends_waiting();
+        let _ = self.writer.release();
+    }
+
+    /// Rewrites every live run's counters and activity, and the backends' waiting counts.
+    fn write_live(&mut self, now: u64) {
+        self.writer.hold();
+        let mut backend_tpm: BTreeMap<&str, f64> = BTreeMap::new();
+        for (rig, live) in &self.live {
+            let c = &live.reader.counters;
+            let rig = rig.as_str();
+            let values = [
+                ("af_live_turns", c.turns as f64),
+                ("af_live_tool_calls", c.tool_calls as f64),
+                ("af_live_tokens", c.tokens as f64),
+                ("af_live_seconds", now.max(live.now).saturating_sub(live.start) as f64),
+            ];
+            for (m, v) in values {
+                let _ = self.writer.set_metric(m, &[("rig", rig)], v);
+            }
+            let shown = if rig == "validator" { activity::WRITING_SUITE } else { live.activity() };
+            let _ = self.writer.set_metric("af_activity", &[("component", rig)], f64::from(shown));
+            let seconds = now.max(live.now).saturating_sub(live.start);
+            let tpm = if seconds > 0 { c.tokens as f64 * 60.0 / seconds as f64 } else { 0.0 };
+            let _ = self.writer.set_line_tokens_per_minute(rig, tpm);
+            if let Some(model) = self.models.get(rig) {
+                let word = activity::word(shown).unwrap_or("model");
+                let label = if rig == "validator" {
+                    floor_label_validator(word, None)
+                } else {
+                    floor_label_rig(rig, HARNESS, model, word, Some((c.turns, c.tokens, seconds / 60)))
+                };
+                let _ = self.writer.set_station(rig, STATION_WORKING, &label);
+                if let Some(b) = backend_for_model(model) {
+                    *backend_tpm.entry(b).or_insert(0.0) += tpm;
+                }
+            }
+        }
+        for (b, tpm) in backend_tpm {
+            let _ = self.writer.set_line_tokens_per_minute(b, tpm);
+        }
+        self.set_backends_waiting();
+        let _ = self.writer.release();
+        self.last_write = Some(now);
+    }
+
+    /// `af_backend_waiting` for each backend: the live runs in `model` on it.
+    fn set_backends_waiting(&mut self) {
+        let runs: Vec<(&str, &str)> = self
+            .live
+            .iter()
+            .filter_map(|(rig, l)| {
+                let model = self.models.get(rig)?;
+                Some((model.as_str(), activity::word(l.activity()).unwrap_or("idle")))
+            })
+            .collect();
+        if runs.is_empty() && self.models.is_empty() {
+            return;
+        }
+        for b in BACKENDS {
+            let _ = self.writer.set_metric("af_backend_waiting", &[("backend", b)], backend_waiting(&runs, b) as f64);
+        }
     }
 }
 
@@ -109,5 +418,103 @@ mod tests {
         let s = fs::read_to_string(home.join("status/status.json")).unwrap();
         assert!(s.contains("B-14 attempt 2: green"), "{s}");
         let _ = fs::remove_dir_all(&home);
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn pi_tool_execution_events_switch_the_activity() {
+        let mut l = Live::default();
+        assert_eq!(l.activity(), activity::MODEL);
+        l.observe(r#"{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash"}"#);
+        assert_eq!(l.activity(), activity::TOOLS);
+        l.observe(r#"{"type":"tool_execution_end","toolCallId":"c1"}"#);
+        assert_eq!(l.activity(), activity::MODEL);
+    }
+
+    #[test]
+    fn a_live_run_shows_on_the_floor_and_its_backend() {
+        let home = std::env::temp_dir().join(format!("controller-live-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let mut t = BuildTower::open(&home, "B-20", 1);
+        t.run_started("solving", "rig-a", "claude-opus-5-5");
+        t.live_start("rig-a", 100);
+        t.live_event("rig-a", r#"{"type":"assistant","message":{"id":"m","content":[],"usage":{"output_tokens":600}}}"#, 160);
+        let m = fs::read_to_string(home.join("status/metrics")).unwrap();
+        assert!(m.contains("af_backend_waiting{backend=\"anthropic\"} 1"), "{m}");
+        let s = fs::read_to_string(home.join("status/status.json")).unwrap();
+        assert!(s.contains("rig-a · claude-code · claude-opus-5-5 · model · 1 turns · 0k tok · 1 min"), "{s}");
+        assert!(s.contains("\"rig-a_tpm\": 600.0") && s.contains("\"anthropic_tpm\": 600.0"), "{s}");
+        assert!(s.contains("Controller · dev · B-20"), "{s}");
+        t.live_end("rig-a");
+        let m = fs::read_to_string(home.join("status/metrics")).unwrap();
+        assert!(m.contains("af_backend_waiting{backend=\"anthropic\"} 0"), "{m}");
+        let _ = fs::remove_dir_all(&home);
+    }
+}
+
+#[cfg(test)]
+mod backend_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn probes_write_backends_and_keys() {
+        let home = std::env::temp_dir().join(format!("controller-backends-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let p = Probed {
+            omlx_up: Some(false),
+            vllm_up: Some(true),
+            vllm: Some(VllmStats { running: 2, waiting: 1, kv_cache_usage: 0.125 }),
+            keys: vec![("rig-a".into(), 1.5, 90.0)],
+        };
+        backends_pass(&home, &p);
+        let m = fs::read_to_string(home.join("status/metrics")).unwrap();
+        assert!(m.contains("af_backend_up{backend=\"studio-omlx\"} 0"), "{m}");
+        assert!(m.contains("af_backend_up{backend=\"devai-vllm\"} 1"), "{m}");
+        assert!(!m.contains("af_backend_up{backend=\"anthropic\"}"), "{m}");
+        assert!(m.contains("af_key_spend_usd{key=\"rig-a\"} 1.5") && m.contains("af_key_budget_usd{key=\"rig-a\"} 90"), "{m}");
+        let s = fs::read_to_string(home.join("status/status.json")).unwrap();
+        assert!(s.contains("studio-omlx · down · 0 waiting") && s.contains("\"studio-omlx_state\": 3"), "{s}");
+        assert!(s.contains("devai-vllm · up · 0 waiting · 2 running · 1 queued · cache 13%"), "{s}");
+        assert!(s.contains("anthropic · 0 waiting"), "{s}");
+        let _ = fs::remove_dir_all(&home);
+    }
+}
+
+#[cfg(test)]
+mod items_tests {
+    use super::*;
+
+    #[test]
+    fn items_come_from_the_last_row_of_each_build() {
+        let text = [
+            r#"{"id":"B-07","attempt":1,"stages":{"suite":10,"solve":100},"lead_seconds":200,"answer":"x"}"#,
+            r#"{"id":"B-08","attempt":1}"#,
+            "not json",
+            r#"{"id":"B-07","attempt":2,"stages":{"suite":10,"solve":50,"check":5,"lunch":9},"lead_seconds":100}"#,
+            r#"{"id":"the answer","attempt":1,"stages":{},"lead_seconds":1}"#,
+        ]
+        .join("\n");
+        let items = items_from_record(&text);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].item, "B-07");
+        assert_eq!(items[0].wrong_answers, 1);
+        assert_eq!(items[0].waiting, 35.0);
+        assert_eq!(items[0].stages.len(), 3);
+    }
+
+    #[test]
+    fn items_keep_the_last_30() {
+        let text: Vec<String> = (1..=40)
+            .map(|n| format!(r#"{{"id":"B-{n:02}","attempt":1,"stages":{{}},"lead_seconds":1}}"#))
+            .collect();
+        let items = items_from_record(&text.join("\n"));
+        assert_eq!(items.len(), 30);
+        assert_eq!(items[0].item, "B-11");
     }
 }

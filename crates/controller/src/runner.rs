@@ -191,6 +191,14 @@ fn harness_args(rig: &Rig) -> Result<Vec<String>, Error> {
 
 impl Runner for DockerRunner {
     fn run(&self, spec: &RunSpec, limits: &Limits) -> Result<RunResult, Error> {
+        self.run_observed(spec, limits, &mut |_| {})
+    }
+}
+
+impl DockerRunner {
+    /// [`Runner::run`], passing each line of the event stream to `on_line` as it arrives, so the
+    /// Control Tower can count a run in progress.
+    pub fn run_observed(&self, spec: &RunSpec, limits: &Limits, on_line: &mut dyn FnMut(&str)) -> Result<RunResult, Error> {
         harness_args(&spec.rig)?;
         let run_dir = self
             .run_dir
@@ -234,6 +242,7 @@ impl Runner for DockerRunner {
         let mut record = |reader: &mut StreamReader, line: String| -> Result<(), Error> {
             writeln!(stream, "{line}").map_err(|e| Error::io(stream_path.display(), e))?;
             reader.observe(&line);
+            on_line(&line);
             Ok(())
         };
         let mut status = RunStatus::Finished;
