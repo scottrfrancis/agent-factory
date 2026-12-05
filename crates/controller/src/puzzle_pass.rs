@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use acceptance::Suite;
 use controller::github::GhCli;
 use controller::{
-    Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, PartTower, PartState, PartThread, Posted, REAL_CASE, RigRerun,
+    Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, PLAN_FILE, PartTower, PartState, PartThread, PlanFacts, Posted, REAL_CASE, RigRerun,
     RunResult, RunSpec, RunStatus, SolverPlan, may_start_run, plan_failure, plan_part, post_result_with_retry,
     post_stuck, puzzle_result, rerun_feedback, run_suite_with_failures, solve_branch,
 };
@@ -59,16 +59,26 @@ const SUITE_FILE_CAP: u64 = 1024 * 1024;
 
 /// The task contract, written to each solver workspace's `CLAUDE.md` and
 /// `AGENTS.md` so the static context matches across harnesses
-/// (docs/plan.md#task-contract). It asks for red-green tests.
+/// (docs/plan.md#task-contract). It asks for `PLAN.md` first, then red-green
+/// construction, then a self-test.
 pub(crate) const CONTRACT: &str = "# Task contract
 
+Work in three phases, in this order: design and plan, then construction with red-green tests, then a self-test.
+
 - Read `/puzzle/puzzle.md`. Your puzzle input is `/puzzle/input.txt`.
-- Work test-first, red then green: for each of the puzzle's examples, write a test, run `cargo test` and see it fail, then write the code that makes it pass. Do the same for each case you work out from the text.
+- Design and plan first, before any code: write `PLAN.md` at the root of `/work`. It opens with YAML front matter holding three fields:
+  - `principle`: the core computer-science, algorithm or mathematical idea the puzzle turns on, named in a few words (for example `bottom-k selection`);
+  - `category`: exactly one of `parsing`, `simulation`, `grid`, `graph search`, `shortest path`, `dynamic programming`, `combinatorics`, `number theory`, `geometry`, `sorting and selection`, `data structures`, `string processing`, `bit manipulation`, `cycle detection`, `constraint solving` or `other`;
+  - `cues`: a list of the short phrases in the puzzle that pointed you to the principle, quoted.
+- After the front matter, `PLAN.md` has a `Reasoning` section: how you got from those cues to the principle and the design, and the alternatives you weighed. Then it gives how the input is parsed, the data structures, the algorithm and its cost at the input's size, the edge cases the text implies, and the tests to write, the puzzle's examples first.
+- For part 2, add `principle_part2` and `category_part2` to the front matter and a `Part 2` section on what changed, before touching the code.
+- Then build test-first, red then green: for each test in the plan, write it, run `cargo test` and see it fail, then write the code that makes it pass.
 - When an example uses a different parameter from the real puzzle, such as a smaller grid or fewer steps, test it through a function that takes the parameter, and have the binary use the real puzzle's value.
 - Write the solution in Rust, as a binary that reads `input.txt` from its working directory and prints the answer, and nothing else, on standard output.
 - Keep your work in a cargo workspace in `/work`; a shared library goes in its `common` crate. Build exactly one binary.
 - Stay inside the workspace, using the pinned toolchain offline and only the crates already vendored in the image (`itertools`, `regex`, `rustc-hash`).
-- Stop when the tests pass and `cargo run --release` prints an answer.
+- Then self-test: run the whole `cargo test`, run `cargo run --release` on the input and check that it prints the answer alone, and add a `Self-test` section to `PLAN.md` with what ran, how long the run took and where the work departed from the plan.
+- Stop when the self-test passes.
 ";
 
 /// The validator's contract: the suite holds only the puzzle's own examples,
@@ -910,12 +920,12 @@ impl Part<'_> {
             }
         }
         let mut prompt = format!(
-            "Solve Advent of Code 2026 day {day}, part {part}. Read CLAUDE.md first and follow it: the puzzle is /puzzle/puzzle.md and your input is /puzzle/input.txt."
+            "Solve Advent of Code 2026 day {day}, part {part}. Read CLAUDE.md first and follow it: the puzzle is /puzzle/puzzle.md and your input is /puzzle/input.txt. Write PLAN.md before any code."
         );
         if prior.is_some() {
             prompt.push_str(" This workspace holds your code from your last run on this part.");
         } else if earlier.is_some() {
-            prompt.push_str(" This workspace holds your own code for the earlier part; extend it for this part, and make the binary print this part's answer.");
+            prompt.push_str(" This workspace holds your own code for the earlier part; add the part 2 front matter and section to PLAN.md, then extend the code for this part, and make the binary print this part's answer.");
         }
         prompt.push_str(extra);
         let run = state.rigs.get(name).map_or(1, |s| s.runs);
@@ -1124,13 +1134,13 @@ impl Part<'_> {
                 "tokens": r.counters.tokens, "last_event": r.counters.last_event,
             })
         });
-        let red_first = run.map_or_else(
+        let (red_first, plan_first) = run.map_or_else(
             || {
                 fs::read_to_string(seat.run_dir.join(controller::runner::STREAM_FILE))
-                    .map(|t| Counters::from_stream(&t).red_first)
-                    .unwrap_or(false)
+                    .map(|t| Counters::from_stream(&t))
+                    .map_or((false, false), |c| (c.red_first, c.plan_first))
             },
-            |r| r.counters.red_first,
+            |r| (r.counters.red_first, r.counters.plan_first),
         );
         let mut row = json!({
             "kind": "puzzle", "issue": self.number, "day": self.issue.day, "part": self.issue.part,
@@ -1143,6 +1153,10 @@ impl Part<'_> {
             row["red_first"] = json!(red_first);
             row["gate_path"] = json!(gate_path);
             row["failed_examples"] = json!(failed_examples);
+            row["plan_first"] = json!(plan_first);
+            if let Value::Object(m) = &mut row {
+                m.extend(PlanFacts::read(&seat.ws).row_fields(self.issue.part));
+            }
         }
         row
     }
@@ -1351,9 +1365,11 @@ fn release_binary(dir: &Path) -> Option<PathBuf> {
 
 /// Copies a rig's crate: every `Cargo.toml` and `Cargo.lock`, and every file
 /// under a `src/` or `tests/` directory, as the data diode toward hasami
-/// allows. `target/`, hidden directories and symlinks are skipped.
+/// allows, and the rig's `PLAN.md` at the root (docs/plan.md#task-contract).
+/// `target/`, hidden directories and symlinks are skipped.
 fn copy_crate(from: &Path, to: &Path) -> Result<(), String> {
     fn walk(dir: &Path, rel: &Path, to: &Path, in_code: bool) -> Result<(), String> {
+        let top = rel.as_os_str().is_empty();
         for e in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.flatten() {
             let name = e.file_name();
             let name_s = name.to_string_lossy();
@@ -1364,7 +1380,9 @@ fn copy_crate(from: &Path, to: &Path) -> Result<(), String> {
                     continue;
                 }
                 walk(&e.path(), &rel, to, in_code || name_s == "src" || name_s == "tests")?;
-            } else if meta.file_type().is_file() && (in_code || name_s == "Cargo.toml" || name_s == "Cargo.lock") {
+            } else if meta.file_type().is_file()
+                && (in_code || name_s == "Cargo.toml" || name_s == "Cargo.lock" || (top && name_s == PLAN_FILE))
+            {
                 let dest = to.join(&rel);
                 if let Some(p) = dest.parent() {
                     fs::create_dir_all(p).map_err(|e| e.to_string())?;
@@ -1466,11 +1484,13 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, t).unwrap();
         }
+        fs::write(from.join("PLAN.md"), "plan").unwrap();
+        fs::write(from.join("day05/PLAN.md"), "not at the root").unwrap();
         copy_crate(&from, &to).unwrap();
-        for p in ["Cargo.toml", "Cargo.lock", "day05/Cargo.toml", "day05/src/main.rs", "day05/tests/ex.rs"] {
+        for p in ["Cargo.toml", "Cargo.lock", "PLAN.md", "day05/Cargo.toml", "day05/src/main.rs", "day05/tests/ex.rs"] {
             assert!(to.join(p).is_file(), "{p}");
         }
-        for p in ["CLAUDE.md", "target", ".git"] {
+        for p in ["CLAUDE.md", "target", ".git", "day05/PLAN.md"] {
             assert!(!to.join(p).exists(), "{p}");
         }
     }

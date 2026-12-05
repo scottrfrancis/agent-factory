@@ -29,6 +29,9 @@ pub struct Counters {
     /// the first `cargo test` that reported `test result: ok`: the run went
     /// red, then green (docs/plan.md#controller).
     pub red_first: bool,
+    /// Whether a file tool wrote `PLAN.md` before any `.rs` file: the run
+    /// planned first (docs/plan.md#task-contract).
+    pub plan_first: bool,
 }
 
 impl Counters {
@@ -59,7 +62,12 @@ pub struct StreamReader {
     saw_red: bool,
     /// A `cargo test` has reported a pass, so `red_first` is settled.
     saw_green: bool,
+    /// A file tool has written `PLAN.md` or a `.rs` file, so `plan_first` is settled.
+    write_settled: bool,
 }
+
+/// The file tools that write or edit a file: Claude Code's and pi's.
+const WRITE_TOOLS: [&str; 6] = ["Write", "Edit", "MultiEdit", "NotebookEdit", "write", "edit"];
 
 impl StreamReader {
     /// Folds one line into the counters.
@@ -105,8 +113,27 @@ impl StreamReader {
         self.counters.tokens = self.usage.values().sum::<u64>() + self.anonymous_tokens;
     }
 
+    /// Settles `plan_first` at the first write of `PLAN.md` or a `.rs` file.
+    fn file_write(&mut self, tool: Option<&str>, input: Option<&Value>) {
+        if self.write_settled || !tool.is_some_and(|t| WRITE_TOOLS.contains(&t)) {
+            return;
+        }
+        let Some(path) = input.and_then(|i| ["file_path", "path", "notebook_path"].iter().find_map(|k| i.get(k)?.as_str()))
+        else {
+            return;
+        };
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        if name == crate::plan::PLAN_FILE {
+            self.write_settled = true;
+            self.counters.plan_first = true;
+        } else if name.ends_with(".rs") {
+            self.write_settled = true;
+        }
+    }
+
     fn tool_use(&mut self, block: &Value) {
         self.counters.tool_calls += 1;
+        self.file_write(block.get("name").and_then(Value::as_str), block.get("input"));
         if block.get("name").and_then(Value::as_str) != Some("Bash") {
             return;
         }
@@ -125,6 +152,7 @@ impl StreamReader {
 
     fn pi_tool_start(&mut self, event: &Map<String, Value>) {
         self.counters.tool_calls += 1;
+        self.file_write(event.get("toolName").and_then(Value::as_str), event.get("args"));
         if event.get("toolName").and_then(Value::as_str) != Some("bash") {
             return;
         }
@@ -323,6 +351,32 @@ mod tests {
 {"type":"tool_execution_start","toolCallId":"c2","toolName":"bash","args":{"command":"cargo test"}}
 {"type":"tool_execution_end","toolCallId":"c2","toolName":"bash","isError":false,"result":{"content":[{"type":"text","text":"test result: ok. 1 passed"}]}}"#;
         assert!(Counters::from_stream(text).red_first);
+    }
+
+    fn write(id: &str, tool: &str, path: &str) -> String {
+        serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":id,"name":tool,"input":{"file_path":path,"content":"x"}}]}}).to_string() + "\n"
+    }
+
+    fn pi_write(id: &str, tool: &str, path: &str) -> String {
+        serde_json::json!({"type":"tool_execution_start","toolCallId":id,"toolName":tool,"args":{"path":path}}).to_string() + "\n"
+    }
+
+    #[test]
+    fn plan_md_written_before_any_rs_file_is_plan_first() {
+        assert!(Counters::from_stream(&(write("a", "Write", "/work/PLAN.md") + &write("b", "Write", "/work/d/src/main.rs"))).plan_first);
+        assert!(Counters::from_stream(&(write("a", "Write", "notes.txt") + &write("b", "Write", "PLAN.md"))).plan_first);
+        assert!(Counters::from_stream(&(pi_write("a", "write", "PLAN.md") + &pi_write("b", "edit", "d/src/main.rs"))).plan_first);
+    }
+
+    #[test]
+    fn an_rs_file_first_or_no_plan_is_not_plan_first() {
+        assert!(!Counters::from_stream(&(write("a", "Write", "/work/d/src/lib.rs") + &write("b", "Write", "/work/PLAN.md"))).plan_first);
+        assert!(!Counters::from_stream(&(write("a", "Edit", "/work/d/src/lib.rs") + &write("b", "Write", "/work/PLAN.md"))).plan_first);
+        assert!(!Counters::from_stream(&(pi_write("a", "write", "src/main.rs") + &pi_write("b", "write", "PLAN.md"))).plan_first);
+        assert!(!Counters::from_stream(&write("a", "Write", "/work/d/src/main.rs")).plan_first);
+        assert!(!Counters::from_stream(&write("a", "Read", "/work/PLAN.md")).plan_first, "reading is not writing");
+        assert!(!Counters::from_stream(&write("a", "Write", "/work/OLDPLAN.md")).plan_first);
+        assert!(!Counters::from_stream("").plan_first);
     }
 
     #[test]
