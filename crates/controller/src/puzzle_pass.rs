@@ -31,7 +31,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -566,9 +566,12 @@ impl Part<'_> {
         Ok(Ctx { work, records, data, base, input, puzzle, puzzle_text, ts })
     }
 
-    /// Starts `seats` in parallel, takes the validator's suite, checks each
-    /// solver's binary against it, and keeps each solver's last answer and
-    /// failed cases in the part's state file.
+    /// Starts `seats` in parallel and checks each solver as soon as its run
+    /// ends and the suite is in place: at once when the round has no
+    /// validator, else once the validator's suite is taken, in the order the
+    /// solvers finished. Each answer that passes is commented then, so the
+    /// result comments arrive in the order the rigs passed. Each solver's
+    /// last answer and failed cases go into the part's state file.
     fn round(&self, ctx: &Ctx, seats: &[Seat], gh: &GhCli, state: &mut PartState) -> Result<bool, String> {
         let cfg = self.cfg;
         let suite_dir = self.suite_dir();
@@ -584,98 +587,102 @@ impl Part<'_> {
         let tower = &self.tower;
         let lock = move || tower.lock().unwrap_or_else(|e| e.into_inner());
         let round_started = Instant::now();
-        let results: Vec<(usize, Result<RunResult, String>)> = thread::scope(|s| {
-            let handles: Vec<_> = seats
-                .iter()
-                .enumerate()
-                .map(|(i, seat)| {
-                    s.spawn(move || {
-                        let spec = RunSpec {
-                            name: seat.name.clone(),
-                            image: cfg.puzzle_image.clone(),
-                            rig: seat.rig.clone(),
-                            workspace: seat.ws.clone(),
-                            puzzle_dir: Some(seat.puzzle.clone()),
-                            network: NETWORK.into(),
-                            proxy_key: seat.key.clone(),
-                            proxy_base_url: PROXY_IN_NETWORK.into(),
-                        };
-                        let limits = Limits { wall: limits_wall, token_budget: seat.tokens };
-                        let rig = seat.rig.name.as_str();
+        // Each seat's result comes back as soon as its run ends, so a rig is
+        // checked and commented without waiting for the other seats, first
+        // past the post (docs/plan.md#controller). A solver that ends before
+        // the round's validator waits in `waiting`, in finishing order, until
+        // the suite is in place.
+        let mut outcomes: Vec<Option<Result<RunResult, String>>> = seats.iter().map(|_| None).collect();
+        let mut checks: Vec<(usize, Checked)> = Vec::new();
+        let mut check_seconds = 0.0;
+        thread::scope(|s| -> Result<(), String> {
+            let (tx, rx) = mpsc::channel::<(usize, Result<RunResult, String>)>();
+            for (i, seat) in seats.iter().enumerate() {
+                let tx = tx.clone();
+                s.spawn(move || {
+                    let spec = RunSpec {
+                        name: seat.name.clone(),
+                        image: cfg.puzzle_image.clone(),
+                        rig: seat.rig.clone(),
+                        workspace: seat.ws.clone(),
+                        puzzle_dir: Some(seat.puzzle.clone()),
+                        network: NETWORK.into(),
+                        proxy_key: seat.key.clone(),
+                        proxy_base_url: PROXY_IN_NETWORK.into(),
+                    };
+                    let limits = Limits { wall: limits_wall, token_budget: seat.tokens };
+                    let rig = seat.rig.name.as_str();
+                    let started = Instant::now();
+                    let started_at = epoch_seconds();
+                    lock().live_start(rig, now());
+                    let r = DockerRunner::for_run(&seat.run_dir)
+                        .run_observed(&spec, &limits, &mut |line| lock().live_event(rig, line, now()))
+                        .map_err(|e| e.to_string());
+                    // The run's start and end, for its record's wall time.
+                    let ended_at = epoch_seconds().max(started_at);
+                    if let Err(e) = set_time(&seat.run_dir, "started_at", started_at)
+                        .and_then(|()| set_time(&seat.run_dir, "ended_at", ended_at))
+                    {
+                        log(cfg, &format!("{}: {rig} times not kept: {e}", self.item()));
+                    }
+                    {
+                        let mut t = lock();
+                        t.live_end(rig);
+                        let counters = r.as_ref().map(|x| x.counters.clone()).unwrap_or_default();
+                        let stage = if seat.validator { "suite" } else { "solve" };
+                        t.run_ended(rig, stage, started.elapsed().as_secs_f64(), &counters);
+                        // The suite is in: the part is the solvers' now.
+                        if seat.validator && t.live_seats() > 0 {
+                            t.state("solving");
+                        }
+                    }
+                    let _ = tx.send((i, r));
+                });
+            }
+            drop(tx);
+
+            let mut suite_ready = !seats.iter().any(|s| s.validator);
+            let mut waiting: Vec<usize> = Vec::new();
+            // A seat whose thread panicked never reports, so the channel
+            // closes once every other seat has.
+            for (i, r) in rx {
+                let Some(seat) = seats.get(i) else { continue };
+                outcomes[i] = Some(r);
+                if seat.validator {
+                    self.take_suite(seat, outcomes[i].as_ref().expect("just set"), &suite_dir)?;
+                    suite_ready = true;
+                    for j in std::mem::take(&mut waiting) {
                         let started = Instant::now();
-                        let started_at = epoch_seconds();
-                        lock().live_start(rig, now());
-                        let r = DockerRunner::for_run(&seat.run_dir)
-                            .run_observed(&spec, &limits, &mut |line| lock().live_event(rig, line, now()))
-                            .map_err(|e| e.to_string());
-                        // The run's start and end, for its record's wall time.
-                        let ended_at = epoch_seconds().max(started_at);
-                        if let Err(e) = set_time(&seat.run_dir, "started_at", started_at)
-                            .and_then(|()| set_time(&seat.run_dir, "ended_at", ended_at))
-                        {
-                            log(cfg, &format!("{}: {rig} times not kept: {e}", self.item()));
-                        }
-                        {
-                            let mut t = lock();
-                            t.live_end(rig);
-                            let counters = r.as_ref().map(|x| x.counters.clone()).unwrap_or_default();
-                            let stage = if seat.validator { "suite" } else { "solve" };
-                            t.run_ended(rig, stage, started.elapsed().as_secs_f64(), &counters);
-                            // The suite is in: the part is the solvers' now.
-                            if seat.validator && t.live_seats() > 0 {
-                                t.state("solving");
-                            }
-                        }
-                        (i, r)
-                    })
-                })
-                .collect();
-            handles.into_iter().map(|h| h.join().unwrap_or((usize::MAX, Err("a run panicked".into())))).collect()
-        });
+                        checks.push((j, self.check_seat(&seats[j], outcomes[j].as_ref().expect("received"), ctx, gh, state)));
+                        check_seconds += started.elapsed().as_secs_f64();
+                    }
+                } else if suite_ready {
+                    let started = Instant::now();
+                    checks.push((i, self.check_seat(seat, outcomes[i].as_ref().expect("just set"), ctx, gh, state)));
+                    check_seconds += started.elapsed().as_secs_f64();
+                } else {
+                    waiting.push(i);
+                }
+            }
+            // A validator that never reported leaves its waiting solvers to
+            // be checked against the suite already in place.
+            for j in waiting {
+                let started = Instant::now();
+                checks.push((j, self.check_seat(&seats[j], outcomes[j].as_ref().expect("received"), ctx, gh, state)));
+                check_seconds += started.elapsed().as_secs_f64();
+            }
+            Ok(())
+        })?;
         if has_solvers {
             let mut t = self.tower();
             t.stage("solve", round_started.elapsed().as_secs_f64());
             t.state("checking");
         }
         let check_started = Instant::now();
-
-        // The validator's pairs first, so every solver is checked against
-        // the revised suite.
-        for (i, r) in &results {
-            if let Some(seat) = seats.get(*i).filter(|s| s.validator) {
-                log(cfg, &format!("{}: validator {}", self.item(), status_word(r)));
-                let verdict = if matches!(r, Ok(RunResult { status: RunStatus::Finished, .. })) {
-                    let n = harvest_suite(&seat.ws.join("suite"), &suite_dir)?;
-                    fs::write(suite_dir.join(VALIDATED_MARKER), "").map_err(|e| e.to_string())?;
-                    log(cfg, &format!("{}: suite of {n} cases", self.item()));
-                    format!("suite of {n} cases")
-                } else {
-                    status_word(r)
-                };
-                let checked = Checked { verdict, ..Checked::default() };
-                self.record(seat, r.as_ref().ok(), &checked)?;
-            }
-        }
-        let mut solved: Vec<(&Seat, Option<&RunResult>, Checked)> = Vec::new();
-        for (i, r) in &results {
-            let Some(seat) = seats.get(*i).filter(|s| !s.validator) else { continue };
-            log(cfg, &format!("{}: {} {}", self.item(), seat.rig.name, status_word(r)));
-            let outcome = match r {
-                Ok(run @ RunResult { status: RunStatus::Finished, .. }) => self.check(seat, Some(run), ctx, gh),
-                Ok(run) => Ok(Checked::stopped(run)),
-                Err(e) => Ok(Checked { verdict: format!("run failed: {e}"), ..Checked::default() }),
-            };
-            let checked = outcome.unwrap_or_else(|e| Checked { verdict: format!("check failed: {e}"), ..Checked::default() });
-            log(cfg, &format!("{}: {} {}", self.item(), seat.rig.name, checked.verdict));
-            self.remember(state, &seat.rig.name, &checked);
-            if let Some((n, m)) = checked.suite {
-                let passed = checked.gate_path == Some("suite");
-                let mut t = self.tower();
-                t.seat_outcome(&seat.rig.name, passed);
-                t.suite_check(&seat.rig.name, passed.then_some((n, m)));
-            }
-            solved.push((seat, r.as_ref().ok(), checked));
-        }
+        let mut solved: Vec<(&Seat, Option<&RunResult>, Checked)> = checks
+            .into_iter()
+            .map(|(i, checked)| (&seats[i], outcomes[i].as_ref().and_then(|r| r.as_ref().ok()), checked))
+            .collect();
         self.save(state)?;
 
         // Two or more rigs that print the same answer go to the gate by
@@ -688,10 +695,10 @@ impl Part<'_> {
                 self.push_unsent(seat, *run, ctx, checked);
             }
         }
-        let at_gate =solved.iter().any(|(_, _, c)| c.gate_path.is_some()) || earlier.iter().any(|(_, c)| c.gate_path.is_some());
+        let at_gate = solved.iter().any(|(_, _, c)| c.gate_path.is_some()) || earlier.iter().any(|(_, c)| c.gate_path.is_some());
         if has_solvers {
             let mut t = self.tower();
-            t.stage("check", check_started.elapsed().as_secs_f64());
+            t.stage("check", check_seconds + check_started.elapsed().as_secs_f64());
             if at_gate {
                 t.state("gate");
             }
@@ -704,6 +711,46 @@ impl Part<'_> {
         }
         self.save(state)?;
         Ok(at_gate)
+    }
+
+    /// Takes the validator's suite into the part's suite directory once its
+    /// run has finished, and records the run.
+    fn take_suite(&self, seat: &Seat, r: &Result<RunResult, String>, suite_dir: &Path) -> Result<(), String> {
+        let cfg = self.cfg;
+        log(cfg, &format!("{}: validator {}", self.item(), status_word(r)));
+        let verdict = if matches!(r, Ok(RunResult { status: RunStatus::Finished, .. })) {
+            let n = harvest_suite(&seat.ws.join("suite"), suite_dir)?;
+            fs::write(suite_dir.join(VALIDATED_MARKER), "").map_err(|e| e.to_string())?;
+            log(cfg, &format!("{}: suite of {n} cases", self.item()));
+            format!("suite of {n} cases")
+        } else {
+            status_word(r)
+        };
+        let checked = Checked { verdict, ..Checked::default() };
+        self.record(seat, r.as_ref().ok(), &checked)
+    }
+
+    /// Checks one solver's finished run against the suite in place, which
+    /// pushes and comments an answer that passes, and keeps its answer and
+    /// failed cases in the state.
+    fn check_seat(&self, seat: &Seat, r: &Result<RunResult, String>, ctx: &Ctx, gh: &GhCli, state: &mut PartState) -> Checked {
+        let cfg = self.cfg;
+        log(cfg, &format!("{}: {} {}", self.item(), seat.rig.name, status_word(r)));
+        let outcome = match r {
+            Ok(run @ RunResult { status: RunStatus::Finished, .. }) => self.check(seat, Some(run), ctx, gh),
+            Ok(run) => Ok(Checked::stopped(run)),
+            Err(e) => Ok(Checked { verdict: format!("run failed: {e}"), ..Checked::default() }),
+        };
+        let checked = outcome.unwrap_or_else(|e| Checked { verdict: format!("check failed: {e}"), ..Checked::default() });
+        log(cfg, &format!("{}: {} {}", self.item(), seat.rig.name, checked.verdict));
+        self.remember(state, &seat.rig.name, &checked);
+        if let Some((n, m)) = checked.suite {
+            let passed = checked.gate_path == Some("suite");
+            let mut t = self.tower();
+            t.seat_outcome(&seat.rig.name, passed);
+            t.suite_check(&seat.rig.name, passed.then_some((n, m)));
+        }
+        checked
     }
 
     /// Pushes and comments each rig whose answer another rig shares, inside
