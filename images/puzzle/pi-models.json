@@ -8,7 +8,9 @@
       "models": [
         { "id": "coder" },
         { "id": "workhorse" },
-        { "id": "smoke-local" }
+        { "id": "smoke-local" },
+        { "id": "kimi-k3" },
+        { "id": "glm-5.4" }
       ]
     }
   }

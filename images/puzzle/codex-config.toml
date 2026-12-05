@@ -1,0 +1,18 @@
+# Codex in the puzzle rigs. The LiteLLM proxy is the only provider, and the rig's container is the
+# sandbox, so Codex runs with no approval prompts and no sandbox of its own. Web search stays off;
+# the rig network blocks it anyway.
+model_provider = "litellm"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+check_for_update_on_startup = false
+model_reasoning_summary = "detailed"
+hide_agent_reasoning = false
+
+[model_providers.litellm]
+name = "LiteLLM proxy"
+base_url = "http://litellm:4000/v1"
+env_key = "LITELLM_API_KEY"
+wire_api = "responses"
+
+[tools]
+web_search = false

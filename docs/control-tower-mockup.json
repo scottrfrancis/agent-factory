@@ -459,7 +459,7 @@
           "source": "inline",
           "format": "table",
           "parser": "backend",
-          "data": "[{\"aoc_in_state\": 0, \"aoc_in_label\": \"AoC 2026 \\u00b7 day 5 unlocked 21:00\", \"intake_state\": 0, \"intake_label\": \"Intake \\u00b7 hasami \\u00b7 idle\", \"thread_state\": 1, \"thread_label\": \"Issue thread \\u00b7 data repo \\u00b7 2 open\", \"controller_state\": 1, \"controller_label\": \"Controller \\u00b7 dev \\u00b7 day 5 part 1, rerun 2\", \"validator_state\": 0, \"validator_label\": \"Validator \\u00b7 suite: 14 tests, bounds from 1 wrong answer\", \"rig_a_state\": 1, \"rig_a_label\": \"Rig A \\u00b7 Claude Code \\u00b7 Opus \\u00b7 12 turns \\u00b7 31k tok \\u00b7 6 min\", \"rig_b_state\": 1, \"rig_b_label\": \"Rig B \\u00b7 pi \\u00b7 Opus \\u00b7 9 turns \\u00b7 22k tok \\u00b7 6 min\", \"rig_c_state\": 2, \"rig_c_label\": \"Rig C \\u00b7 pi \\u00b7 coder \\u00b7 waiting on Studio\", \"check_state\": 0, \"check_label\": \"Suite check \\u00b7 last: rig B passed 14 of 14\", \"result_state\": 0, \"result_label\": \"Result comment \\u00b7 none pending\", \"gate_state\": 2, \"gate_label\": \"Gate \\u00b7 hasami \\u00b7 waiting for a result\", \"submit_state\": 0, \"submit_label\": \"Submit \\u00b7 last: too high, 21:28\", \"aoc_out_state\": 0, \"aoc_out_label\": \"AoC verdicts \\u00b7 8 stars\", \"proxy_state\": 1, \"proxy_label\": \"LiteLLM proxy \\u00b7 3 rigs \\u00b7 $61 of $200\", \"anthropic_state\": 1, \"anthropic_label\": \"Anthropic API \\u00b7 2 in flight \\u00b7 4.1 s\", \"omlx_state\": 2, \"omlx_label\": \"Studio oMLX \\u00b7 coder \\u00b7 busy 94%\", \"vllm_state\": 0, \"vllm_label\": \"dev-ai vLLM \\u00b7 workhorse \\u00b7 idle\", \"rig_d_state\": 1, \"rig_d_label\": \"Rig D \\u00b7 Claude Code \\u00b7 Qwen \\u00b7 7 turns \\u00b7 48k tok \\u00b7 5 min\"}]",
+          "data": "[{\"aoc_in_state\": 0, \"aoc_in_label\": \"AoC 2026 \\u00b7 day 5 unlocked 21:00\", \"intake_state\": 0, \"intake_label\": \"Intake \\u00b7 hasami \\u00b7 idle\", \"thread_state\": 1, \"thread_label\": \"Issue thread \\u00b7 data repo \\u00b7 2 open\", \"controller_state\": 1, \"controller_label\": \"Controller \\u00b7 dev \\u00b7 day 5 part 1, rerun 2\", \"validator_state\": 0, \"validator_label\": \"Validator \\u00b7 suite: 14 tests, bounds from 1 wrong answer\", \"rig_a_state\": 1, \"rig_a_label\": \"Rig A \\u00b7 Claude Code \\u00b7 Opus \\u00b7 12 turns \\u00b7 31k tok \\u00b7 6 min\", \"rig_b_state\": 1, \"rig_b_label\": \"Rig B \\u00b7 pi \\u00b7 Opus \\u00b7 9 turns \\u00b7 22k tok \\u00b7 6 min\", \"rig_c_state\": 2, \"rig_c_label\": \"Rig C \\u00b7 pi \\u00b7 coder \\u00b7 waiting on Studio\", \"check_state\": 0, \"check_label\": \"Suite check \\u00b7 last: rig B passed 14 of 14\", \"result_state\": 0, \"result_label\": \"Result comment \\u00b7 none pending\", \"gate_state\": 2, \"gate_label\": \"Gate \\u00b7 hasami \\u00b7 waiting for a result\", \"submit_state\": 0, \"submit_label\": \"Submit \\u00b7 last: too high, 21:28\", \"aoc_out_state\": 0, \"aoc_out_label\": \"AoC verdicts \\u00b7 8 stars\", \"proxy_state\": 1, \"proxy_label\": \"LiteLLM proxy \\u00b7 3 rigs \\u00b7 $61 of $200\", \"anthropic_state\": 1, \"anthropic_label\": \"Anthropic API \\u00b7 2 in flight \\u00b7 4.1 s\", \"omlx_state\": 2, \"omlx_label\": \"Studio oMLX \\u00b7 coder \\u00b7 busy 94%\", \"vllm_state\": 0, \"vllm_label\": \"dev-ai vLLM \\u00b7 workhorse \\u00b7 idle\", \"rig_d_state\": 1, \"rig_d_label\": \"Rig D \\u00b7 Claude Code \\u00b7 Qwen \\u00b7 7 turns \\u00b7 48k tok \\u00b7 5 min\", \"rig_e_state\": 1, \"rig_e_label\": \"Rig E \\u00b7 pi \\u00b7 Kimi K3 \\u00b7 8 turns \\u00b7 41k tok \\u00b7 4 min\"}]",
           "root_selector": "",
           "columns": [
             {
@@ -543,6 +543,11 @@
               "type": "number"
             },
             {
+              "selector": "rig_e_state",
+              "text": "rig_e_state",
+              "type": "number"
+            },
+            {
               "selector": "rig_c_label",
               "text": "rig_c_label",
               "type": "string"
@@ -550,6 +555,11 @@
             {
               "selector": "rig_d_label",
               "text": "rig_d_label",
+              "type": "string"
+            },
+            {
+              "selector": "rig_e_label",
+              "text": "rig_e_label",
               "type": "string"
             },
             {
@@ -1059,6 +1069,30 @@
                     "mode": "fixed",
                     "fixed": "forward"
                   }
+                },
+                {
+                  "source": {
+                    "x": 0.7,
+                    "y": -1
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Rig E",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
                 }
               ],
               "constraint": {
@@ -1200,7 +1234,7 @@
                 "left": 66.013,
                 "right": 16.993,
                 "top": 24.5,
-                "bottom": 66.0
+                "bottom": 67.1
               }
             },
             {
@@ -1289,8 +1323,8 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 38.0,
-                "bottom": 52.5
+                "top": 34.9,
+                "bottom": 56.7
               }
             },
             {
@@ -1379,8 +1413,8 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 51.5,
-                "bottom": 39.0
+                "top": 45.3,
+                "bottom": 46.3
               }
             },
             {
@@ -1469,7 +1503,97 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 65.0,
+                "top": 55.7,
+                "bottom": 35.9
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Rig E",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "rig_e_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "rig_e_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Check",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 1,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": -1,
+                    "y": -0.5
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "Proxy",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#38bdf8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 66.013,
+                "right": 16.993,
+                "top": 66.1,
                 "bottom": 25.5
               }
             },
