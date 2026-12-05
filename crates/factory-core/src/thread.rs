@@ -120,7 +120,11 @@ fn parse_block<'a>(
         if value.is_empty() {
             return Err(invalid(key, "empty"));
         }
-        if value.starts_with('-') {
+        // The one exception: a verdict may judge a negative whole-number
+        // answer (a dry run compares one against its known answer). That
+        // value is a sign and digits only, and nothing passes it to a command.
+        let signed = header == VERDICT_HEADER && key == "answer" && is_negative_integer(value);
+        if value.starts_with('-') && !signed {
             return Err(invalid(key, "starts with '-'"));
         }
         fields.0.push((key, value.to_string()));
@@ -170,7 +174,19 @@ pub fn is_answer(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b',')
 }
 
-/// A rig name: `^[a-z][a-z0-9-]{0,31}$`.
+/// A negative whole number: `-` and 1 to 63 digits, 64 characters at most.
+pub fn is_negative_integer(s: &str) -> bool {
+    s.len() <= MAX_ANSWER_LEN
+        && s.strip_prefix('-').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// An answer a verdict may judge: an [`is_answer`] answer, or a negative
+/// whole number, which only a dry run's known answer can be compared with.
+pub fn is_verdict_answer(s: &str) -> bool {
+    is_answer(s) || is_negative_integer(s)
+}
+
+/// A rig name:`^[a-z][a-z0-9-]{0,31}$`.
 pub fn is_rig_name(s: &str) -> bool {
     let b = s.as_bytes();
     (1..=32).contains(&b.len()) && b[0].is_ascii_lowercase() && b.iter().all(|&c| is_lower_or_digit(c) || c == b'-')
@@ -241,6 +257,35 @@ pub fn is_input_path(s: &str) -> bool {
         }
         None => false,
     }
+}
+
+/// A dry-run input path: `dryrun/YYYY/day-NN/input.txt`, with a 4-digit year
+/// and NN from `01` to `25` (docs/plan.md, "Dry run").
+pub fn is_dryrun_input_path(s: &str) -> bool {
+    dryrun_year(s).is_some()
+}
+
+/// The year of a dry-run input path, or `None` when `s` is not one.
+fn dryrun_year(s: &str) -> Option<&str> {
+    let rest = s.strip_prefix("dryrun/")?;
+    let (year, rest) = rest.split_once('/')?;
+    if year.len() != 4 || !year.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let nn = rest.strip_prefix("day-")?.strip_suffix("/input.txt")?;
+    let ok = nn.len() == 2
+        && nn.bytes().all(|b| b.is_ascii_digit())
+        && (1..=25).contains(&nn.parse::<u8>().unwrap_or(0));
+    ok.then_some(year)
+}
+
+/// A puzzle URL for a given year: `https://adventofcode.com/YYYY/day/D`.
+fn is_puzzle_url_for_year(s: &str, year: &str) -> bool {
+    s.strip_prefix("https://adventofcode.com/")
+        .and_then(|r| r.strip_prefix(year))
+        .and_then(|r| r.strip_prefix("/day/"))
+        .and_then(parse_day)
+        .is_some()
 }
 
 /// A puzzle URL: `https://adventofcode.com/2026/day/D`, with D from 1 to 25.
@@ -316,21 +361,61 @@ pub struct PuzzleIssue {
 
 impl PuzzleIssue {
     /// Parses an issue body written by `author`, which must be hasami's account.
+    /// A dry-run issue (`dry-run: yes`) parses too, and the flag is dropped;
+    /// use [`PuzzleIssue::parse_marked`] to keep it.
     pub fn parse(author: &str, body: &str) -> Result<Self, Error> {
+        Self::parse_marked(author, body).map(|(issue, _)| issue)
+    }
+
+    /// Parses like [`PuzzleIssue::parse`] and also returns whether the block
+    /// carries `dry-run: yes`. A dry-run issue's input is
+    /// `dryrun/YYYY/day-NN/input.txt` and its URL names the same year; that
+    /// input is valid only with the field, and the field only with that input.
+    pub fn parse_marked(author: &str, body: &str) -> Result<(Self, bool), Error> {
         check_author(author, HASAMI_ACCOUNT)?;
-        let keys = ["day", "part", "input", "url"];
+        let keys = ["day", "part", "input", "url", "dry-run"];
         let (mut f, text) = parse_block(body, PUZZLE_HEADER, &keys, After::Prose)?;
         let day = parse_day(&f.require("day")?).ok_or_else(|| invalid("day", "not 1 to 25"))?;
         let part = parse_part(&f.require("part")?).ok_or_else(|| invalid("part", "not 1 or 2"))?;
-        let input = check("input", f.require("input")?, is_input_path, "not 2026/day-NN/input.txt")?;
-        let url = check("url", f.require("url")?, is_puzzle_url, "not an AoC 2026 day URL")?;
-        Ok(Self { day, part, input, url, text: text.to_string() })
+        let dry = match f.take("dry-run").as_deref() {
+            None => false,
+            Some("yes") => true,
+            Some(_) => return Err(invalid("dry-run", "not yes")),
+        };
+        let input = f.require("input")?;
+        let url = f.require("url")?;
+        let (input, url) = if dry {
+            let year = dryrun_year(&input)
+                .ok_or_else(|| invalid("input", "not dryrun/YYYY/day-NN/input.txt"))?
+                .to_string();
+            if !is_puzzle_url_for_year(&url, &year) {
+                return Err(invalid("url", "not an AoC day URL for the dry run's year"));
+            }
+            (input, url)
+        } else {
+            (
+                check("input", input, is_input_path, "not 2026/day-NN/input.txt")?,
+                check("url", url, is_puzzle_url, "not an AoC 2026 day URL")?,
+            )
+        };
+        Ok((Self { day, part, input, url, text: text.to_string() }, dry))
     }
 
     /// Renders the block, one blank line and the text.
     pub fn render(&self) -> String {
+        self.render_with(false)
+    }
+
+    /// Renders the block with `dry-run: yes` as its last field, one blank
+    /// line and the text.
+    pub fn render_dry_run(&self) -> String {
+        self.render_with(true)
+    }
+
+    fn render_with(&self, dry: bool) -> String {
+        let flag = if dry { "dry-run: yes\n" } else { "" };
         format!(
-            "{PUZZLE_HEADER}\nday: {}\npart: {}\ninput: {}\nurl: {}\n\n{}",
+            "{PUZZLE_HEADER}\nday: {}\npart: {}\ninput: {}\nurl: {}\n{flag}\n{}",
             self.day, self.part, self.input, self.url, self.text
         )
     }
@@ -431,7 +516,10 @@ impl Verdict {
         let keys = ["commit", "answer", "result", "wait-seconds"];
         let (mut f, _) = parse_block(body, VERDICT_HEADER, &keys, After::Nothing)?;
         let commit = hash("commit", f.require("commit")?)?;
-        let answer = f.take("answer").map(|a| answer("answer", a)).transpose()?;
+        let answer = f
+            .take("answer")
+            .map(|a| check("answer", a, is_verdict_answer, "not an answer or a negative whole number"))
+            .transpose()?;
         let result = f.require("result")?;
         if !VERDICT_RESULTS.contains(&result.as_str()) {
             return Err(invalid("result", "not a verdict word"));
@@ -511,6 +599,24 @@ mod tests {
         assert!(is_answer("1-2"));
         assert!(!is_answer("-12"));
     }
+    #[test]
+    fn only_a_verdict_carries_a_negative_whole_number() {
+        assert!(is_verdict_answer("-12") && is_verdict_answer("12"));
+        assert!(!is_verdict_answer("-") && !is_verdict_answer("-1a") && !is_verdict_answer("--1"));
+        let v = format!("factory-verdict v1\ncommit: {H}\nanswer: -12\nresult: too-low");
+        assert_eq!(Verdict::parse(HASAMI_ACCOUNT, &v).unwrap().answer.as_deref(), Some("-12"));
+        let r = format!("factory-result v1\nkind: puzzle\npart: 1\nrig: rig-a\nbranch: solve/b\nbase: {H}\ncommit: {H}\nanswer: -12");
+        assert!(ResultComment::parse(SCOTT_ACCOUNT, &r).is_err());
+        assert!(Verdict::parse(HASAMI_ACCOUNT, &v.replace("answer: -12", "answer: -1x")).is_err());
+    }
+
+    #[test]
+    fn a_dry_run_url_must_name_the_input_year() {
+        let body = "factory-puzzle v1\nday: 5\npart: 1\ninput: dryrun/2023/day-05/input.txt\nurl: https://adventofcode.com/2024/day/5\ndry-run: yes\n\nT\n";
+        assert!(PuzzleIssue::parse_marked(HASAMI_ACCOUNT, body).is_err());
+        assert!(PuzzleIssue::parse_marked(HASAMI_ACCOUNT, &body.replace("2024/day", "2023/day")).is_ok());
+    }
+
     #[test]
     fn build_issue_rejects_a_bad_id() {
         let body = "factory-build v1\nid: five\nspec: docs/plan.md#x\ndepends-on: none";

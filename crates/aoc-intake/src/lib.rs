@@ -11,9 +11,13 @@
 //! hit sends no request. The data repo is behind the [`Repo`] trait, a
 //! Strategy, so the binary wires `git` and `gh` while the tests use a fake.
 //! A `STOP` file makes every path do nothing (jidoka).
+//!
+//! [`run_dryrun`] and [`run_dryrun_part2`] open a dry run's issues from
+//! committed material and send nothing to AoC (docs/plan.md#dry-run).
 
 mod cache;
 mod clock;
+mod dryrun;
 pub mod page;
 
 use std::path::PathBuf;
@@ -23,6 +27,10 @@ use factory_core::PuzzleIssue;
 
 use cache::Cache;
 pub use clock::unlock_day;
+pub use dryrun::{
+    DRYRUN_YEARS, DryRunRepo, dryrun_dir, dryrun_input_link, dryrun_input_path, dryrun_puzzle_url, run_dryrun,
+    run_dryrun_part2,
+};
 
 /// GitHub caps an issue body at this many characters.
 pub const MAX_BODY_LEN: usize = 65_536;
@@ -46,6 +54,8 @@ pub enum Error {
     EmptyInput,
     #[error("day {0} is not 1 to 25")]
     InvalidDay(u8),
+    #[error("year {0} is not a past Advent of Code")]
+    InvalidYear(u16),
     #[error("the issue body is {0} characters, over the cap")]
     BodyTooLong(usize),
     #[error("the issue body does not parse: {0}")]
@@ -204,6 +214,6 @@ fn run<F: Fetch, R: Repo>(
     Ok(Outcome::Opened)
 }
 
-fn is_commit(s: &str) -> bool {
+pub(crate) fn is_commit(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
