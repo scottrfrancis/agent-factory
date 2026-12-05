@@ -641,6 +641,36 @@
           "root_selector": "floor",
           "columns": [
             {
+              "selector": "devai-ollama_tpm",
+              "text": "devai-ollama_tpm",
+              "type": "number"
+            },
+            {
+              "selector": "devai-ollama_state",
+              "text": "devai-ollama_state",
+              "type": "number"
+            },
+            {
+              "selector": "devai-ollama_label",
+              "text": "devai-ollama_label",
+              "type": "string"
+            },
+            {
+              "selector": "rig-f_tpm",
+              "text": "rig-f_tpm",
+              "type": "number"
+            },
+            {
+              "selector": "rig-f_label",
+              "text": "rig-f_label",
+              "type": "string"
+            },
+            {
+              "selector": "rig-f_state",
+              "text": "rig-f_state",
+              "type": "number"
+            },
+            {
               "selector": "aoc_in_state",
               "text": "aoc_in_state",
               "type": "number"
@@ -1135,6 +1165,30 @@
                     "mode": "fixed",
                     "fixed": "forward"
                   }
+                },
+                {
+                  "source": {
+                    "x": 0.7,
+                    "y": -1
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Rig F",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
                 }
               ],
               "constraint": {
@@ -1277,7 +1331,7 @@
                 "left": 66.013,
                 "right": 16.993,
                 "top": 24.5,
-                "bottom": 67.1
+                "bottom": 68.3
               }
             },
             {
@@ -1367,8 +1421,8 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 34.9,
-                "bottom": 56.7
+                "top": 33.3,
+                "bottom": 59.5
               }
             },
             {
@@ -1458,8 +1512,8 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 45.3,
-                "bottom": 46.3
+                "top": 42.1,
+                "bottom": 50.7
               }
             },
             {
@@ -1549,8 +1603,8 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 55.7,
-                "bottom": 35.9
+                "top": 50.9,
+                "bottom": 41.9
               }
             },
             {
@@ -1640,8 +1694,99 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 66.1,
-                "bottom": 25.5
+                "top": 59.7,
+                "bottom": 33.1
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Rig F",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "rig-f_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "rig-f_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Check",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 1,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": -1,
+                    "y": -0.5
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "Proxy",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#38bdf8"
+                  },
+                  "size": {
+                    "field": "rig-f_tpm",
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 66.013,
+                "right": 16.993,
+                "top": 68.5,
+                "bottom": 24.3
               }
             },
             {
@@ -2006,7 +2151,7 @@
                 {
                   "source": {
                     "x": -1,
-                    "y": 0.4
+                    "y": 0.6
                   },
                   "target": {
                     "x": 1,
@@ -2031,7 +2176,7 @@
                 {
                   "source": {
                     "x": -1,
-                    "y": 0
+                    "y": 0.2
                   },
                   "target": {
                     "x": 1,
@@ -2056,7 +2201,7 @@
                 {
                   "source": {
                     "x": -1,
-                    "y": -0.4
+                    "y": -0.2
                   },
                   "target": {
                     "x": 1,
@@ -2069,6 +2214,31 @@
                   },
                   "size": {
                     "field": "devai-vllm_tpm",
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": -1,
+                    "y": -0.6
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "Ollama",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#38bdf8"
+                  },
+                  "size": {
+                    "field": "devai-ollama_tpm",
                     "fixed": 2,
                     "min": 1,
                     "max": 6
@@ -2127,8 +2297,8 @@
               "placement": {
                 "left": 14.379,
                 "right": 70.588,
-                "top": 29.358,
-                "bottom": 60.0
+                "top": 29.0,
+                "bottom": 62.0
               }
             },
             {
@@ -2168,8 +2338,8 @@
               "placement": {
                 "left": 14.379,
                 "right": 70.588,
-                "top": 45.872,
-                "bottom": 43.486
+                "top": 40.0,
+                "bottom": 51.0
               }
             },
             {
@@ -2209,8 +2379,49 @@
               "placement": {
                 "left": 14.379,
                 "right": 70.588,
-                "top": 62.385,
-                "bottom": 26.972
+                "top": 51.0,
+                "bottom": 40.0
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Ollama",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "devai-ollama_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "devai-ollama_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 14.379,
+                "right": 70.588,
+                "top": 62.0,
+                "bottom": 29.0
               }
             },
             {

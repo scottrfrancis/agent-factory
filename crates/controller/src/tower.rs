@@ -22,7 +22,7 @@ use factory_core::thread::is_build_id;
 use serde_json::Value;
 
 use crate::probe::VllmStats;
-use crate::stream::{Counters, StreamReader};
+use crate::stream::{Counters, StreamReader, is_codex_tool};
 
 /// The status directory under the controller's home, `~/af/status/`.
 pub const STATUS_DIR: &str = "status";
@@ -166,6 +166,8 @@ pub struct Probed {
     pub omlx_up: Option<bool>,
     /// `devai-vllm` answered 200; `None` when it was not probed.
     pub vllm_up: Option<bool>,
+    /// `devai-ollama` answered `GET /api/version` with 200; `None` when it was not probed.
+    pub ollama_up: Option<bool>,
     pub vllm: Option<VllmStats>,
     pub keys: Vec<(String, f64, f64)>,
 }
@@ -181,7 +183,12 @@ pub fn backends_pass(home: &Path, p: &Probed) {
         let prefix = format!("af_backend_waiting{{backend=\"{b}\"}} ");
         w.metrics_text().lines().find_map(|l| l.strip_prefix(prefix.as_str())?.parse::<f64>().ok()).unwrap_or(0.0) as u64
     };
-    for (backend, up) in [("anthropic", None), ("studio-omlx", p.omlx_up), ("devai-vllm", p.vllm_up)] {
+    for (backend, up) in [
+        ("anthropic", None),
+        ("studio-omlx", p.omlx_up),
+        ("devai-vllm", p.vllm_up),
+        ("devai-ollama", p.ollama_up),
+    ] {
         if let Some(up) = up {
             let _ = w.set_metric("af_backend_up", &[("backend", backend)], if up { 1.0 } else { 0.0 });
         }
@@ -232,7 +239,7 @@ impl Live {
     /// Folds one line into the counters and the open tool calls. Claude Code's stream-json
     /// opens a call with a `tool_use` block of an `assistant` event and closes it with a
     /// `tool_result` block of a `user` event; pi's json mode with `tool_execution_start` and
-    /// `tool_execution_end`.
+    /// `tool_execution_end`; Codex's with the `item.started` and `item.completed` of a tool item.
     fn observe(&mut self, line: &str) {
         self.reader.observe(line);
         let Ok(Value::Object(e)) = serde_json::from_str::<Value>(line.trim()) else { return };
@@ -265,6 +272,19 @@ impl Live {
                 let key = id(&Value::Object(e.clone()), "toolCallId").unwrap_or_default();
                 if !self.open_tools.remove(&key) {
                     self.open_tools.clear();
+                }
+            }
+            Some("item.started") => {
+                if let Some(item) = e.get("item").filter(|i| is_codex_tool(i)) {
+                    self.open_tools.insert(id(item, "id").unwrap_or_default());
+                }
+            }
+            Some("item.completed") => {
+                if let Some(item) = e.get("item").filter(|i| is_codex_tool(i)) {
+                    let key = id(item, "id").unwrap_or_default();
+                    if !self.open_tools.remove(&key) {
+                        self.open_tools.clear();
+                    }
                 }
             }
             _ => {}
@@ -670,6 +690,7 @@ mod backend_tests {
         let p = Probed {
             omlx_up: Some(false),
             vllm_up: Some(true),
+            ollama_up: None,
             vllm: Some(VllmStats { running: 2, waiting: 1, kv_cache_usage: 0.125 }),
             keys: vec![("rig-a".into(), 1.5, 90.0)],
         };

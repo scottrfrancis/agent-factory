@@ -9,8 +9,9 @@ use crate::activity;
 use crate::status::{JOB_OUTCOMES, is_id, is_item, is_verdict_word};
 use crate::thread::is_rig_name;
 
-/// The model backends: the Anthropic API through the proxy, oMLX on Studio and vLLM on dev-ai.
-pub const BACKENDS: &[&str] = &["anthropic", "studio-omlx", "devai-vllm"];
+/// The model backends: the Anthropic API through the proxy, oMLX on Studio, vLLM on dev-ai and
+/// dev-ai's Ollama, which serves Ollama's cloud models.
+pub const BACKENDS: &[&str] = &["anthropic", "studio-omlx", "devai-vllm", "devai-ollama"];
 
 /// The floor's fixed stations. Each rig and each backend is a station too, by its name.
 pub const STATIONS: &[&str] =
@@ -23,11 +24,12 @@ pub const STATION_STATES: &[&str] = &["idle", "working", "waiting", "failed", "s
 const MAX_LABEL: usize = 200;
 
 /// The backend a model runs on: `claude-*` models on `anthropic`, `coder` on `studio-omlx` and
-/// `workhorse` on `devai-vllm`.
+/// `workhorse` on `devai-vllm`, and Ollama's cloud models `kimi-k3` and `glm-5.4` on `devai-ollama`.
 pub fn backend_for_model(model: &str) -> Option<&'static str> {
     match model {
         "coder" => Some("studio-omlx"),
         "workhorse" => Some("devai-vllm"),
+        "kimi-k3" | "glm-5.4" => Some("devai-ollama"),
         m if m.strip_prefix("claude-").is_some_and(|rest| !rest.is_empty()) && is_id(m) => Some("anthropic"),
         _ => None,
     }
@@ -73,6 +75,7 @@ fn templates(station: &str) -> Vec<String> {
             "devai-vllm · {updown} · {count} waiting",
             "devai-vllm · {updown} · {count} waiting · {count} running · {count} queued · cache {percent}%",
         ],
+        "devai-ollama" => &["devai-ollama · up · {count} waiting", "devai-ollama · down"],
         _ => &[],
     };
     if !fixed.is_empty() {
@@ -136,7 +139,7 @@ pub fn floor_label_rig(rig: &str, harness: &str, model: &str, activity: &str, ru
 }
 
 /// A backend's label: `{backend} · {up or down} · {count} waiting`, without `up or down` for
-/// `anthropic`, and for `devai-vllm` with ` · {running} running · {queued} queued · cache
+/// `anthropic`, with no count for `devai-ollama` when it is down, and for `devai-vllm` with ` · {running} running · {queued} queued · cache
 /// {percent}%` when vLLM's page gave them, `vllm` being `(running, queued, cache fraction)`.
 pub fn floor_label_backend(backend: &str, up: Option<bool>, waiting: u64, vllm: Option<(u64, u64, f64)>) -> String {
     if !BACKENDS.contains(&backend) {
@@ -146,6 +149,7 @@ pub fn floor_label_backend(backend: &str, up: Option<bool>, waiting: u64, vllm: 
     if backend != "anthropic" {
         match up {
             Some(true) => label.push_str(" · up"),
+            Some(false) if backend == "devai-ollama" => return checked(backend, format!("{backend} · down")),
             Some(false) => label.push_str(" · down"),
             None => return backend.to_string(),
         }

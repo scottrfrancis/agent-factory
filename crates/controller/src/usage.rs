@@ -25,7 +25,8 @@ pub struct Usage {
     pub cache_read: u64,
     pub cache_write: u64,
     pub output: u64,
-    /// Neither harness's stream reports reasoning tokens apart, so this is 0.
+    /// Claude Code's and pi's streams do not report reasoning tokens apart, so for them this is
+    /// 0; Codex's `reasoning_output_tokens`, part of its output tokens.
     pub reasoning: u64,
 }
 
@@ -105,6 +106,41 @@ pub fn summarize_stream(harness: &str, text: &str) -> Result<Usage, Error> {
         other => return Err(Error::UnknownHarness(other.to_string())),
     }
     Ok(total)
+}
+
+/// Sums a recorded Codex stream's usage by type: each `turn.completed`'s `input_tokens`,
+/// `cached_input_tokens` (as `cache_read`), `output_tokens` and `reasoning_output_tokens`.
+/// As in OpenAI's Responses API, the input holds the cached input and the output holds the
+/// reasoning; Codex reports no cache writes.
+pub fn summarize_codex_stream(text: &str) -> Result<Usage, Error> {
+    let mut total = Usage::default();
+    for e in text.lines().filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok()) {
+        if e.get("type").and_then(Value::as_str) != Some("turn.completed") {
+            continue;
+        }
+        let Some(u) = e.get("usage") else { continue };
+        total.add(&Usage {
+            input: field(u, "input_tokens"),
+            cache_read: field(u, "cached_input_tokens"),
+            cache_write: 0,
+            output: field(u, "output_tokens"),
+            reasoning: field(u, "reasoning_output_tokens"),
+        });
+    }
+    Ok(total)
+}
+
+/// A run's usage by type and the usage it is priced on: for Codex, whose input holds its
+/// cached input, the cached tokens are priced once, at the cache-read price.
+fn usage_of(harness: &str, stream: &str) -> Result<(Usage, Usage), Error> {
+    if harness == "codex" {
+        let u = summarize_codex_stream(stream)?;
+        let priced = Usage { input: u.input.saturating_sub(u.cache_read), reasoning: 0, ..u.clone() };
+        Ok((u, priced))
+    } else {
+        let u = summarize_stream(harness, stream)?;
+        Ok((u.clone(), u))
+    }
 }
 
 /// One model's per-token prices in US dollars. A price the config leaves out is 0.
@@ -327,8 +363,8 @@ pub fn parse_utc(s: &str) -> Result<f64, Error> {
 /// (model time, the answer, the verdict, build time and the rest) start at
 /// zero or absent, for the controller and the gate to fill in.
 pub fn run_row(rig: &Rig, prices: &Prices, ctx: &RunContext, stream: &str) -> Result<RunRecord, Error> {
-    let usage = summarize_stream(&rig.harness, stream)?;
-    let cost_usd = prices.cost(&rig.model, &usage)?;
+    let (usage, priced) = usage_of(&rig.harness, stream)?;
+    let cost_usd = prices.cost(&rig.model, &priced)?;
     let counters = Counters::from_stream(stream);
     let start = parse_utc(&ctx.started_at)?;
     let end = parse_utc(&ctx.ended_at)?;
@@ -376,6 +412,18 @@ pub fn run_row(rig: &Rig, prices: &Prices, ctx: &RunContext, stream: &str) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_cached_input_is_priced_once_at_the_cache_read_price() {
+        let p = Prices::from_litellm_yaml(
+            "model_list:\n  - model_name: glm-5.4\n    model_info:\n      input_cost_per_token: 2\n      output_cost_per_token: 10\n      cache_read_input_token_cost: 1\n",
+        )
+        .unwrap();
+        let s = r#"{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10,"reasoning_output_tokens":4}}"#;
+        let (u, priced) = usage_of("codex", s).unwrap();
+        assert_eq!((u.input, u.cache_read, u.output, u.reasoning), (100, 40, 10, 4));
+        assert_eq!(p.cost("glm-5.4", &priced).unwrap(), 60.0 * 2.0 + 40.0 + 10.0 * 10.0);
+    }
 
     #[test]
     fn times_parse_across_a_leap_day_and_with_fractions() {
