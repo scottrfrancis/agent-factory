@@ -11,11 +11,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use acceptance::{Bounds, CaseResult, OUTPUT_CAP, Outcome, Rejection, Report, Suite};
+use acceptance::{Bounds, Case, CaseResult, OUTPUT_CAP, Outcome, Rejection, Report, Suite};
 use factory_core::{ResultComment, SCOTT_ACCOUNT, Verdict};
 use factory_core::thread::is_answer;
 
 use crate::Error;
+use crate::part::{FailedCase, REAL_CASE};
 use crate::runner::solver_container_command;
 
 /// Records a `too-high`, `too-low` or `wrong` verdict that names its answer as
@@ -76,21 +77,39 @@ pub fn run_suite_in_container(
     memory_mb: u64,
     real_input: Option<&str>,
 ) -> Result<(Report, Option<String>), Error> {
+    run_suite_with_failures(image, binary, suite, limit, memory_mb, real_input).map(|(r, a, _)| (r, a))
+}
+
+/// As [`run_suite_in_container`], and also returns each case the binary
+/// failed with what it printed, for the part's state file
+/// (docs/plan.md#controller).
+pub fn run_suite_with_failures(
+    image: &str,
+    binary: &Path,
+    suite: &Suite,
+    limit: Duration,
+    memory_mb: u64,
+    real_input: Option<&str>,
+) -> Result<(Report, Option<String>, Vec<FailedCase>), Error> {
     let binary = std::path::absolute(binary).map_err(|e| Error::io(binary.display(), e))?;
     let mut results = Vec::with_capacity(suite.cases.len());
+    let mut failed = Vec::new();
     for case in &suite.cases {
-        let outcome = match execute(image, &binary, &case.input, limit, memory_mb)? {
+        let ran = execute(image, &binary, &case.input, limit, memory_mb)?;
+        let outcome = match &ran {
             Ok(out) if out.trim() == case.expected.trim() => Outcome::Pass,
             Ok(_) => Outcome::Wrong,
-            Err(outcome) => outcome,
+            Err(outcome) => *outcome,
         };
+        failed.extend(failed_case(case, outcome, &ran));
         results.push(CaseResult { name: case.name.clone(), outcome });
     }
     let mut answer = None;
     let real = match real_input {
         None => None,
         Some(input) => {
-            let outcome = match execute(image, &binary, input, limit, memory_mb)? {
+            let ran = execute(image, &binary, input, limit, memory_mb)?;
+            let outcome = match &ran {
                 Ok(out) if out.trim().is_empty() => Outcome::Wrong,
                 Ok(out) => {
                     let out = out.trim().to_string();
@@ -98,12 +117,57 @@ pub fn run_suite_in_container(
                     answer = Some(out);
                     if ok { Outcome::Pass } else { Outcome::OutOfBounds }
                 }
-                Err(outcome) => outcome,
+                Err(outcome) => *outcome,
             };
-            Some(CaseResult { name: "real".into(), outcome })
+            failed.extend(failed_real(outcome, &ran));
+            Some(CaseResult { name: REAL_CASE.into(), outcome })
         }
     };
-    Ok((Report { results, real }, answer))
+    Ok((Report { results, real }, answer, failed))
+}
+
+/// The most of a binary's output the state file keeps for a failed case.
+pub const PRINTED_CAP: usize = 4096;
+
+/// What a binary printed, or how it ended when it printed nothing usable.
+fn printed(outcome: Outcome, ran: &Result<String, Outcome>) -> String {
+    match (outcome, ran) {
+        (Outcome::TimedOut, _) => "(nothing: stopped at the time limit)".into(),
+        (Outcome::Crashed, _) => "(nothing: exited with an error)".into(),
+        (Outcome::OutputTooLarge, _) => "(more than 1 MiB of output)".into(),
+        (_, Ok(out)) if out.trim().is_empty() => "(nothing)".into(),
+        (_, Ok(out)) => {
+            let out = out.trim();
+            match out.char_indices().nth(PRINTED_CAP) {
+                Some((i, _)) => format!("{}... (cut at {PRINTED_CAP} characters)", &out[..i]),
+                None => out.to_string(),
+            }
+        }
+        (_, Err(_)) => "(nothing)".into(),
+    }
+}
+
+/// The failed case for a suite case that did not pass, with what the binary
+/// printed, or `None` when it passed.
+pub fn failed_case(case: &Case, outcome: Outcome, ran: &Result<String, Outcome>) -> Option<FailedCase> {
+    (outcome != Outcome::Pass).then(|| FailedCase {
+        case: case.name.clone(),
+        input: case.input.clone(),
+        expected: case.expected.trim().to_string(),
+        printed: printed(outcome, ran),
+    })
+}
+
+/// The failed case standing for the real input, when the binary printed no
+/// answer there or one the bounds rule out. Its input is left out: the rig
+/// has it at `/puzzle/input.txt`.
+fn failed_real(outcome: Outcome, ran: &Result<String, Outcome>) -> Option<FailedCase> {
+    (outcome != Outcome::Pass).then(|| FailedCase {
+        case: REAL_CASE.into(),
+        input: String::new(),
+        expected: "an answer inside the bounds, that AoC has not already rejected".into(),
+        printed: printed(outcome, ran),
+    })
 }
 
 /// Docker's own exit codes: the daemon failed, or the command could not start.
@@ -229,5 +293,51 @@ mod tests {
         assert!(docker_failed(Some(125)));
         assert!(!docker_failed(Some(1)));
         assert!(!docker_failed(None));
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    fn case() -> Case {
+        Case { name: "03".into(), input: "1 2\n".into(), expected: "7\n".into() }
+    }
+
+    #[test]
+    fn a_passing_case_is_not_a_failure() {
+        assert_eq!(failed_case(&case(), Outcome::Pass, &Ok("7\n".into())), None);
+    }
+
+    #[test]
+    fn a_wrong_case_keeps_its_input_the_expected_and_the_printed_output() {
+        let f = failed_case(&case(), Outcome::Wrong, &Ok("8\n".into())).unwrap();
+        assert_eq!(f, FailedCase { case: "03".into(), input: "1 2\n".into(), expected: "7".into(), printed: "8".into() });
+    }
+
+    #[test]
+    fn a_binary_that_printed_nothing_usable_says_how_it_ended() {
+        let t = failed_case(&case(), Outcome::TimedOut, &Err(Outcome::TimedOut)).unwrap();
+        assert!(t.printed.contains("time limit"), "{}", t.printed);
+        let c = failed_case(&case(), Outcome::Crashed, &Err(Outcome::Crashed)).unwrap();
+        assert!(c.printed.contains("error"), "{}", c.printed);
+        let e = failed_case(&case(), Outcome::Wrong, &Ok("  \n".into())).unwrap();
+        assert_eq!(e.printed, "(nothing)");
+    }
+
+    #[test]
+    fn long_output_is_cut_for_the_state_file() {
+        let f = failed_case(&case(), Outcome::Wrong, &Ok("9".repeat(PRINTED_CAP * 2))).unwrap();
+        assert!(f.printed.len() < PRINTED_CAP + 100, "{}", f.printed.len());
+        assert!(f.printed.starts_with("999"));
+    }
+
+    #[test]
+    fn an_answer_out_of_bounds_is_the_real_case() {
+        assert_eq!(failed_real(Outcome::Pass, &Ok("42".into())), None);
+        let f = failed_real(Outcome::OutOfBounds, &Ok("42\n".into())).unwrap();
+        assert_eq!(f.case, REAL_CASE);
+        assert_eq!(f.printed, "42");
+        assert!(f.input.is_empty());
     }
 }

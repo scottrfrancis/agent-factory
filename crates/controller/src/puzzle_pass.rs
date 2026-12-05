@@ -11,6 +11,15 @@
 //! container. An answer that passes the whole suite and the bounds is pushed
 //! with its record to a `solve/` branch of the data repo and commented. A
 //! result already on the issue is never commented again.
+//!
+//! Each solver's last answer and the cases its binary failed, with what it
+//! printed, go into the part's state file. On a later pass with nothing to
+//! start and no answer at the gate, [`plan_failure`] decides from them: rigs
+//! that agree on a failing answer send their failing cases to the validator,
+//! whose revised suite is applied to their last binaries without a solver
+//! run; rigs that differ, or whose shared answer fails the revised suite
+//! too, rerun on their own code with their own failing cases; and a part
+//! with no run left is commented stuck once.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -21,8 +30,9 @@ use std::time::{Duration, Instant};
 use acceptance::Suite;
 use controller::github::GhCli;
 use controller::{
-    DockerRunner, Github, Limits, PartPlan, PartState, PartThread, Posted, RunResult, RunSpec, RunStatus, Runner,
-    SolverPlan, may_start_run, plan_part, post_result_with_retry, puzzle_result, run_suite_in_container, solve_branch,
+    DockerRunner, FailedCase, FailureStep, Github, Limits, PartState, PartThread, Posted, REAL_CASE, RecheckCase,
+    RigRerun, RunResult, RunSpec, RunStatus, Runner, SolverPlan, may_start_run, plan_failure, plan_part, post_result_with_retry,
+    post_stuck, puzzle_result, recheck_prompt, rerun_feedback, run_suite_with_failures, solve_branch,
 };
 use factory_core::{PuzzleIssue, Rig, RigConfig};
 use serde_json::{Value, json};
@@ -135,6 +145,29 @@ struct Seat {
     tokens: u64,
 }
 
+/// One round's directories, the data repo cloned at main with its base
+/// commit and the committed input, and the puzzle as the rigs see it.
+struct Ctx {
+    work: PathBuf,
+    records: PathBuf,
+    data: PathBuf,
+    base: String,
+    input: String,
+    puzzle: PathBuf,
+    puzzle_text: PathBuf,
+    ts: u64,
+}
+
+/// The answers hasami has rejected on the part, with the verdict word.
+fn rejected(thread: &PartThread) -> Vec<String> {
+    thread
+        .verdicts
+        .iter()
+        .filter(|(_, v)| controller::part::BOUND_VERDICTS.contains(&v.result.as_str()))
+        .filter_map(|(_, v)| v.answer.as_ref().map(|a| format!("{a} ({})", v.result)))
+        .collect()
+}
+
 struct Part<'a> {
     cfg: &'a Config,
     number: u64,
@@ -163,6 +196,14 @@ impl Part<'_> {
         format!("2026/rigs/{rig}/day-{:02}", self.issue.day)
     }
 
+    fn save(&self, state: &PartState) -> Result<(), String> {
+        let path = self.state_path();
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        write_atomic(&path, &state.to_json())
+    }
+
     fn go(&self) -> Result<(), String> {
         let cfg = self.cfg;
         let gh = GhCli::new(DATA_REPO).with_log(cfg.home.join("logs/controller.log"));
@@ -177,20 +218,59 @@ impl Part<'_> {
         let mut state = PartState::from_json(&fs::read_to_string(self.state_path()).unwrap_or_default());
         let plan = plan_part(&thread, &names, &state, suite_has_cases(&suite_dir));
         if plan.is_empty() {
-            return Ok(());
+            // Every seat of the last pass has finished, since a pass waits
+            // for its runs. With no answer at the gate, nothing passed the
+            // suite, so the controller acts on the suite's own results.
+            if thread.at_the_gate() {
+                return Ok(());
+            }
+            return self.nothing_passed(&gh, &thread, state);
         }
         // Record the runs before they start, so a crash never repeats them.
         state.started(&plan, &thread);
-        write_atomic(&self.state_path(), &state.to_json())?;
+        self.save(&state)?;
 
+        let ctx = self.prepare()?;
+        log(cfg, &format!("{}: start, validator {}, solvers {:?}", self.item(), plan.validator,
+            plan.solvers.iter().map(|s| s.rig.as_str()).collect::<Vec<_>>()));
+        let rejected = rejected(&thread);
+        let mut seats = Vec::new();
+        if plan.validator {
+            let mut prompt = format!(
+                "You are the validator for Advent of Code 2026 day {}, part {}. Read CLAUDE.md first. Read /puzzle/puzzle.md and write the acceptance suite for part {} to suite/ in this workspace, as CLAUDE.md describes: the puzzle's examples first, then the cases you can infer from the text. Write no solution code.",
+                self.issue.day, self.issue.part, self.issue.part
+            );
+            if !rejected.is_empty() {
+                prompt.push_str(&format!(
+                    " AoC has rejected these answers on the real input: {}. Re-read the puzzle and revise your tests where they may be wrong.",
+                    rejected.join(", ")
+                ));
+            }
+            seats.extend(self.validator_seat(&ctx, &state, &prompt, false)?);
+        }
+        for SolverPlan { rig: name, feedback, .. } in &plan.solvers {
+            let mut extra = String::new();
+            for (answer, word) in feedback {
+                extra.push_str(&format!(" Your earlier answer {answer} was judged {word}."));
+            }
+            if !rejected.is_empty() {
+                extra.push_str(&format!(" Answers rejected for this part so far: {}.", rejected.join(", ")));
+            }
+            seats.extend(self.solver_seat(&ctx, &state, name, &extra, &[], None)?);
+        }
+        self.round(&ctx, &seats, &gh, &mut state)
+    }
+
+    /// The work and record directories of a round, the data repo cloned at
+    /// main, and the puzzle as the rigs see it.
+    fn prepare(&self) -> Result<Ctx, String> {
+        let cfg = self.cfg;
         let ts = now();
         let slug = self.slug();
         let work = cfg.home.join(format!("work/{slug}-{ts}"));
         let records = cfg.home.join(format!("records/{slug}-{ts}"));
         fs::create_dir_all(&work).map_err(|e| e.to_string())?;
         fs::create_dir_all(&records).map_err(|e| e.to_string())?;
-        log(cfg, &format!("{}: start, validator {}, solvers {:?}", self.item(), plan.validator,
-            plan.solvers.iter().map(|s| s.rig.as_str()).collect::<Vec<_>>()));
 
         // The data repo at main: the committed input, and the base of every branch.
         let data = work.join("data");
@@ -207,8 +287,15 @@ impl Part<'_> {
             fs::write(d.join("puzzle.md"), &self.issue.text).map_err(|e| e.to_string())?;
         }
         fs::write(puzzle.join("input.txt"), &input).map_err(|e| e.to_string())?;
+        Ok(Ctx { work, records, data, base, input, puzzle, puzzle_text, ts })
+    }
 
-        let seats = self.seats(&plan, &state, &thread, &work, &records, &data, &puzzle, &puzzle_text)?;
+    /// Starts `seats` in parallel, takes the validator's suite, checks each
+    /// solver's binary against it, and keeps each solver's last answer and
+    /// failed cases in the part's state file.
+    fn round(&self, ctx: &Ctx, seats: &[Seat], gh: &GhCli, state: &mut PartState) -> Result<(), String> {
+        let cfg = self.cfg;
+        let suite_dir = self.suite_dir();
         let limits_wall = Duration::from_secs(num_env("AF_PART_SECONDS", 2700));
         let results: Vec<(usize, Result<RunResult, String>)> = thread::scope(|s| {
             let handles: Vec<_> = seats
@@ -246,7 +333,7 @@ impl Part<'_> {
                 } else {
                     status_word(r)
                 };
-                let checked = Checked { verdict, answer: None, run: None };
+                let checked = Checked { verdict, ..Checked::default() };
                 self.record(seat, r.as_ref().ok(), &checked)?;
             }
         }
@@ -254,106 +341,251 @@ impl Part<'_> {
             let Some(seat) = seats.get(*i).filter(|s| !s.validator) else { continue };
             log(cfg, &format!("{}: {} {}", self.item(), seat.rig.name, status_word(r)));
             let outcome = match r {
-                Ok(run @ RunResult { status: RunStatus::Finished, .. }) => self.check(seat, run, &data, &base, &input, &gh),
+                Ok(run @ RunResult { status: RunStatus::Finished, .. }) => self.check(seat, Some(run), ctx, gh),
                 Ok(run) => Ok(Checked::stopped(run)),
-                Err(e) => Ok(Checked { verdict: format!("run failed: {e}"), answer: None, run: None }),
+                Err(e) => Ok(Checked { verdict: format!("run failed: {e}"), ..Checked::default() }),
             };
-            let checked = outcome.unwrap_or_else(|e| Checked { verdict: format!("check failed: {e}"), answer: None, run: None });
+            let checked = outcome.unwrap_or_else(|e| Checked { verdict: format!("check failed: {e}"), ..Checked::default() });
             log(cfg, &format!("{}: {} {}", self.item(), seat.rig.name, checked.verdict));
             self.record(seat, r.as_ref().ok(), &checked)?;
+            self.remember(state, &seat.rig.name, &checked);
         }
-        Ok(())
+        self.save(state)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn seats(
+    /// Keeps a solver's last answer and failed cases in the state.
+    fn remember(&self, state: &mut PartState, rig: &str, checked: &Checked) {
+        let s = state.rigs.entry(rig.to_string()).or_default();
+        s.answer = checked.answer.clone();
+        s.failed = checked.failed.clone();
+    }
+
+    /// No rig's answer passed the suite and every seat has finished: send
+    /// the failing cases of rigs that agree to the validator, rerun rigs
+    /// that differ with their own, or say once that the part is stuck.
+    fn nothing_passed(&self, gh: &GhCli, thread: &PartThread, state: PartState) -> Result<(), String> {
+        let mut next = state;
+        match plan_failure(&mut next, false) {
+            FailureStep::Idle => Ok(()),
+            FailureStep::Stuck(body) => self.stuck(gh, &next, &body),
+            FailureStep::Recheck(cases) => {
+                // Recorded before the run starts, so a crash never repeats it.
+                self.save(&next)?;
+                let ctx = self.prepare()?;
+                self.recheck(&ctx, gh, thread, &mut next, &cases)
+            }
+            FailureStep::Rerun(reruns) => {
+                self.save(&next)?;
+                let ctx = self.prepare()?;
+                self.rerun(&ctx, gh, thread, &mut next, &reruns)
+            }
+        }
+    }
+
+    /// Comments that the part is stuck, then records it, so a failed
+    /// comment is tried again on the next pass and never written twice.
+    fn stuck(&self, gh: &GhCli, state: &PartState, body: &str) -> Result<(), String> {
+        let posted = post_stuck(gh, self.number, body).map_err(|e| e.to_string())?;
+        log(self.cfg, &format!("{}: stuck ({posted:?})", self.item()));
+        self.save(state)
+    }
+
+    /// The validator rechecks the cases agreeing rigs failed against the
+    /// puzzle text. Its revised suite replaces the first, each failing rig's
+    /// binary from its last run is checked again without rerunning the
+    /// solver, and an answer that passes is commented. When none passes,
+    /// the failing rigs rerun with their own cases.
+    fn recheck(
         &self,
-        plan: &PartPlan,
-        state: &PartState,
+        ctx: &Ctx,
+        gh: &GhCli,
         thread: &PartThread,
-        work: &Path,
-        records: &Path,
-        data: &Path,
-        puzzle: &Path,
-        puzzle_text: &Path,
-    ) -> Result<Vec<Seat>, String> {
+        state: &mut PartState,
+        cases: &[RecheckCase],
+    ) -> Result<(), String> {
+        let cfg = self.cfg;
+        log(cfg, &format!("{}: rigs agree on a failing answer; the validator rechecks {} cases", self.item(), cases.len()));
+        let prompt = recheck_prompt(self.issue.day, self.issue.part, cases);
+        let seats: Vec<Seat> = self.validator_seat(ctx, state, &prompt, true)?.into_iter().collect();
+        self.round(ctx, &seats, gh, state)?;
+
+        let rigs: Vec<String> = state.rigs.iter().filter(|(_, s)| !s.failed.is_empty()).map(|(r, _)| r.clone()).collect();
+        for name in rigs {
+            let Some(rig) = self.rigs.rigs.iter().find(|r| r.name == name) else { continue };
+            let Some((ws, run_dir)) = self.last_workspace(&name) else {
+                log(cfg, &format!("{}: {name} has no workspace to check again", self.item()));
+                continue;
+            };
+            let run = state.rigs.get(&name).map_or(1, |s| s.runs);
+            let seat = Seat {
+                rig: rig.clone(),
+                validator: false,
+                run,
+                name: String::new(),
+                ws,
+                puzzle: ctx.puzzle.clone(),
+                run_dir,
+                key: String::new(),
+                tokens: 0,
+            };
+            let checked = self
+                .check(&seat, None, ctx, gh)
+                .unwrap_or_else(|e| Checked { verdict: format!("check failed: {e}"), ..Checked::default() });
+            let checked = Checked { verdict: format!("against the revised suite, {}", checked.verdict), ..checked };
+            log(cfg, &format!("{}: {name} {}", self.item(), checked.verdict));
+            self.record(&seat, None, &checked)?;
+            self.remember(state, &name, &checked);
+        }
+        self.save(state)?;
+
+        match plan_failure(state, true) {
+            FailureStep::Rerun(reruns) => {
+                self.save(state)?;
+                self.rerun(ctx, gh, thread, state, &reruns)
+            }
+            FailureStep::Stuck(body) => self.stuck(gh, state, &body),
+            FailureStep::Idle | FailureStep::Recheck(_) => Ok(()),
+        }
+    }
+
+    /// Each rig reruns on its own code with its own failing cases in its
+    /// prompt and in `feedback/` in its workspace.
+    fn rerun(
+        &self,
+        ctx: &Ctx,
+        gh: &GhCli,
+        thread: &PartThread,
+        state: &mut PartState,
+        reruns: &[RigRerun],
+    ) -> Result<(), String> {
+        log(self.cfg, &format!("{}: rerun with failing cases: {:?}", self.item(),
+            reruns.iter().map(|r| r.rig.as_str()).collect::<Vec<_>>()));
+        let rejected = rejected(thread);
+        let mut seats = Vec::new();
+        for r in reruns {
+            let mut extra = String::new();
+            if !rejected.is_empty() {
+                extra.push_str(&format!(" Answers rejected for this part so far: {}.", rejected.join(", ")));
+            }
+            extra.push_str(&rerun_feedback(&r.cases));
+            let prior = self.last_workspace(&r.rig).map(|(ws, _)| ws);
+            seats.extend(self.solver_seat(ctx, state, &r.rig, &extra, &r.cases, prior.as_deref())?);
+        }
+        self.round(ctx, &seats, gh, state)
+    }
+
+    /// The workspace and run directory of `rig`'s latest run on this part
+    /// that left a `target/release`.
+    fn last_workspace(&self, rig: &str) -> Option<(PathBuf, PathBuf)> {
+        let prefix = format!("{}-", self.slug());
+        let mut rounds: Vec<(u64, String)> = fs::read_dir(self.cfg.home.join("work"))
+            .ok()?
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let ts = name.strip_prefix(&prefix)?.parse::<u64>().ok()?;
+                Some((ts, name))
+            })
+            .collect();
+        rounds.sort();
+        rounds.into_iter().rev().find_map(|(_, name)| {
+            let ws = self.cfg.home.join("work").join(&name).join(rig);
+            ws.join("target/release").is_dir().then(|| (ws, self.cfg.home.join("records").join(&name).join(rig)))
+        })
+    }
+
+    /// The validator's seat, or `None` without its key. A recheck starts
+    /// from the current suite, so the validator revises it in place.
+    fn validator_seat(&self, ctx: &Ctx, state: &PartState, prompt: &str, with_suite: bool) -> Result<Option<Seat>, String> {
+        let cfg = self.cfg;
+        let key = match cfg.key("LITELLM_KEY_VALIDATOR") {
+            Ok(k) => k,
+            Err(e) => {
+                log(cfg, &format!("{}: validator not started: {e}", self.item()));
+                return Ok(None);
+            }
+        };
+        let ws = ctx.work.join("validator");
+        fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
+        for f in ["CLAUDE.md", "AGENTS.md"] {
+            fs::write(ws.join(f), VALIDATOR_CONTRACT).map_err(|e| e.to_string())?;
+        }
+        if with_suite {
+            let to = ws.join("suite");
+            fs::create_dir_all(&to).map_err(|e| e.to_string())?;
+            for e in fs::read_dir(self.suite_dir()).map_err(|e| e.to_string())?.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if suite_file(&name) && fs::symlink_metadata(e.path()).is_ok_and(|m| m.file_type().is_file()) {
+                    fs::copy(e.path(), to.join(&name)).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        let rig = Rig {
+            name: "validator".into(),
+            harness: "claude-code".into(),
+            model: VALIDATOR_MODEL.into(),
+            provider: "anthropic".into(),
+            effort: None,
+        };
+        let run = state.validator.runs;
+        Ok(Some(self.seat(rig, true, run, ws, &ctx.puzzle_text, &ctx.records, key, cfg.validator_tokens, prompt, ctx.ts)?))
+    }
+
+    /// A solver's seat, or `None` for a rig not in `rigs.toml` or without
+    /// its key. `extra` follows the base prompt; `cases` go to `feedback/`;
+    /// `prior` is the rig's own earlier workspace for this part, if any.
+    fn solver_seat(
+        &self,
+        ctx: &Ctx,
+        state: &PartState,
+        name: &str,
+        extra: &str,
+        cases: &[FailedCase],
+        prior: Option<&Path>,
+    ) -> Result<Option<Seat>, String> {
         let cfg = self.cfg;
         let (day, part) = (self.issue.day, self.issue.part);
-        let rejected: Vec<String> = thread
-            .verdicts
-            .iter()
-            .filter(|(_, v)| controller::part::BOUND_VERDICTS.contains(&v.result.as_str()))
-            .filter_map(|(_, v)| v.answer.as_ref().map(|a| format!("{a} ({})", v.result)))
-            .collect();
-        let mut seats = Vec::new();
-        let ts = now();
-
-        if plan.validator {
-            match cfg.key("LITELLM_KEY_VALIDATOR") {
-                Err(e) => log(cfg, &format!("{}: validator not started: {e}", self.item())),
-                Ok(key) => {
-                    let ws = work.join("validator");
-                    fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
-                    for f in ["CLAUDE.md", "AGENTS.md"] {
-                        fs::write(ws.join(f), VALIDATOR_CONTRACT).map_err(|e| e.to_string())?;
-                    }
-                    let mut prompt = format!(
-                        "You are the validator for Advent of Code 2026 day {day}, part {part}. Read CLAUDE.md first. Read /puzzle/puzzle.md and write the acceptance suite for part {part} to suite/ in this workspace, as CLAUDE.md describes: the puzzle's examples first, then the cases you can infer from the text. Write no solution code."
-                    );
-                    if !rejected.is_empty() {
-                        prompt.push_str(&format!(
-                            " AoC has rejected these answers on the real input: {}. Re-read the puzzle and revise your tests where they may be wrong.",
-                            rejected.join(", ")
-                        ));
-                    }
-                    let rig = Rig {
-                        name: "validator".into(),
-                        harness: "claude-code".into(),
-                        model: VALIDATOR_MODEL.into(),
-                        provider: "anthropic".into(),
-                        effort: None,
-                    };
-                    let run = state.validator.runs;
-                    seats.push(self.seat(rig, true, run, ws, puzzle_text, records, key, cfg.validator_tokens, &prompt, ts)?);
-                }
+        let Some(rig) = self.rigs.rigs.iter().find(|r| r.name == name) else { return Ok(None) };
+        let key = match cfg.key(&key_name(name)) {
+            Ok(k) => k,
+            Err(e) => {
+                log(cfg, &format!("{}: {name} not started: {e}", self.item()));
+                return Ok(None);
+            }
+        };
+        let ws = ctx.work.join(name);
+        fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
+        // Part 2 is a change request against the rig's own merged code; a
+        // rerun on failing cases starts from the rig's own last code.
+        let earlier = ctx.data.join(self.crate_dir(name));
+        if let Some(prior) = prior {
+            copy_crate(prior, &ws)?;
+        } else if earlier.is_dir() {
+            copy_crate(&earlier, &ws)?;
+        }
+        for f in ["CLAUDE.md", "AGENTS.md"] {
+            fs::write(ws.join(f), CONTRACT).map_err(|e| e.to_string())?;
+        }
+        if !cases.is_empty() {
+            let dir = ws.join("feedback");
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            for c in cases.iter().filter(|c| c.case != REAL_CASE && suite_file(&format!("{}.input", c.case))) {
+                fs::write(dir.join(format!("{}.input", c.case)), &c.input).map_err(|e| e.to_string())?;
             }
         }
-        for SolverPlan { rig: name, feedback, .. } in &plan.solvers {
-            let Some(rig) = self.rigs.rigs.iter().find(|r| &r.name == name) else { continue };
-            let key = match cfg.key(&key_name(name)) {
-                Ok(k) => k,
-                Err(e) => {
-                    log(cfg, &format!("{}: {name} not started: {e}", self.item()));
-                    continue;
-                }
-            };
-            let ws = work.join(name);
-            fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
-            // Part 2 is a change request against the rig's own merged code.
-            let earlier = data.join(self.crate_dir(name));
-            if earlier.is_dir() {
-                copy_crate(&earlier, &ws)?;
-            }
-            for f in ["CLAUDE.md", "AGENTS.md"] {
-                fs::write(ws.join(f), CONTRACT).map_err(|e| e.to_string())?;
-            }
-            let mut prompt = format!(
-                "Solve Advent of Code 2026 day {day}, part {part}. Read CLAUDE.md first and follow it: the puzzle is /puzzle/puzzle.md and your input is /puzzle/input.txt."
-            );
-            if earlier.is_dir() {
-                prompt.push_str(" This workspace holds your accepted code for the earlier part; extend it for this part, and make the binary print this part's answer.");
-            }
-            for (answer, word) in feedback {
-                prompt.push_str(&format!(" Your earlier answer {answer} was judged {word}."));
-            }
-            if !rejected.is_empty() {
-                prompt.push_str(&format!(" Answers rejected for this part so far: {}.", rejected.join(", ")));
-            }
-            let run = state.rigs.get(name).map_or(1, |s| s.runs);
-            seats.push(self.seat(rig.clone(), false, run, ws, puzzle, records, key, cfg.solver_tokens, &prompt, ts)?);
+        let mut prompt = format!(
+            "Solve Advent of Code 2026 day {day}, part {part}. Read CLAUDE.md first and follow it: the puzzle is /puzzle/puzzle.md and your input is /puzzle/input.txt."
+        );
+        if prior.is_some() {
+            prompt.push_str(" This workspace holds your code from your last run on this part.");
+        } else if earlier.is_dir() {
+            prompt.push_str(" This workspace holds your accepted code for the earlier part; extend it for this part, and make the binary print this part's answer.");
         }
-        Ok(seats)
+        prompt.push_str(extra);
+        let run = state.rigs.get(name).map_or(1, |s| s.runs);
+        Ok(Some(self.seat(rig.clone(), false, run, ws, &ctx.puzzle, &ctx.records, key, cfg.solver_tokens, &prompt, ctx.ts)?))
     }
+
 
     #[allow(clippy::too_many_arguments)]
     fn seat(
@@ -381,13 +613,12 @@ impl Part<'_> {
     fn check(
         &self,
         seat: &Seat,
-        run: &RunResult,
-        data: &Path,
-        base: &str,
-        input: &str,
+        run: Option<&RunResult>,
+        ctx: &Ctx,
         gh: &GhCli,
     ) -> Result<Checked, String> {
-        let mut out = Checked { verdict: String::new(), answer: None, run: Some(run.clone()) };
+        let (data, base, input) = (&ctx.data, ctx.base.as_str(), ctx.input.as_str());
+        let mut out = Checked { run: run.cloned(), ..Checked::default() };
         let cargo = DockerCargo {
             ws: &seat.ws,
             image: &self.cfg.puzzle_toolchain_image,
@@ -415,11 +646,12 @@ impl Part<'_> {
         };
         let limit = Duration::from_secs(num_env("AF_SOLUTION_SECONDS", SOLUTION_LIMIT.as_secs()));
         let started = Instant::now();
-        let (report, answer) =
-            run_suite_in_container(&self.cfg.puzzle_toolchain_image, &binary, &suite, limit, SOLUTION_MEMORY_MB, Some(input))
+        let (report, answer, failed) =
+            run_suite_with_failures(&self.cfg.puzzle_toolchain_image, &binary, &suite, limit, SOLUTION_MEMORY_MB, Some(input))
                 .map_err(|e| e.to_string())?;
         log(self.cfg, &format!("{}: {} suite ran in {:.1}s", self.item(), seat.rig.name, started.elapsed().as_secs_f64()));
         out.answer = answer.clone();
+        out.failed = failed;
         let Some(answer) = answer.filter(|_| report.passed()) else {
             let failing: Vec<String> = report
                 .results
@@ -451,7 +683,7 @@ impl Part<'_> {
 
     /// Commits the rig's crate, its record and its run directory on `branch`
     /// from `base`, pushes it, and returns the commit.
-    fn push(&self, seat: &Seat, data: &Path, base: &str, branch: &str, answer: &str, run: &RunResult) -> Result<String, String> {
+    fn push(&self, seat: &Seat, data: &Path, base: &str, branch: &str, answer: &str, run: Option<&RunResult>) -> Result<String, String> {
         let rig = &seat.rig.name;
         git(data, &["checkout", "-q", "-f", "-B", branch, base])?;
         git(data, &["clean", "-fdq"])?;
@@ -474,7 +706,7 @@ impl Part<'_> {
         }
         let records_rel = "2026/records".to_string();
         fs::create_dir_all(data.join(&records_rel)).map_err(|e| e.to_string())?;
-        let row = self.row(seat, Some(run), Some(answer), "suite-passed");
+        let row = self.row(seat, run, Some(answer), "suite-passed");
         fs::write(data.join(&records_rel).join(format!("{run_id}.jsonl")), format!("{row}\n")).map_err(|e| e.to_string())?;
 
         git(data, &["add", "-A", "--", &dest_rel, &runs_rel, &records_rel])?;
@@ -508,16 +740,19 @@ impl Part<'_> {
     }
 }
 
-/// What checking one solver run found.
+/// What checking one solver run found: the verdict for the record, the
+/// binary's answer on the real input, and the cases it failed.
+#[derive(Default)]
 struct Checked {
     verdict: String,
     answer: Option<String>,
+    failed: Vec<FailedCase>,
     run: Option<RunResult>,
 }
 
 impl Checked {
     fn stopped(run: &RunResult) -> Self {
-        Checked { verdict: format!("stopped: {:?}", run.status), answer: None, run: Some(run.clone()) }
+        Checked { verdict: format!("stopped: {:?}", run.status), run: Some(run.clone()), ..Checked::default() }
     }
 }
 

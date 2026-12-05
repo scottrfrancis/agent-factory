@@ -43,6 +43,21 @@ pub fn post_result<G: Github + ?Sized>(gh: &G, issue: u64, comment: &ResultComme
     Ok(Posted::New)
 }
 
+/// Posts the stuck comment unless Scott's account already wrote one on the
+/// issue, so a restart that lost the state file's `stuck` never writes it
+/// twice. The comment is found by [`crate::part::STUCK_HEADLINE`].
+pub fn post_stuck<G: Github + ?Sized>(gh: &G, issue: u64, body: &str) -> Result<Posted, Error> {
+    let already = gh
+        .comments(issue)?
+        .iter()
+        .any(|c| c.author == SCOTT_ACCOUNT && c.body.starts_with(crate::part::STUCK_HEADLINE));
+    if already {
+        return Ok(Posted::AlreadyThere);
+    }
+    gh.post_comment(issue, body)?;
+    Ok(Posted::New)
+}
+
 /// [`Github`] through the `gh` CLI and the login it already holds.
 #[derive(Debug, Clone)]
 pub struct GhCli {
@@ -154,5 +169,41 @@ mod tests {
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].body, "x\ny");
         assert!(parse_comment_lines("{\"id\":\"x\"}").is_err());
+    }
+
+    struct Fake {
+        comments: Vec<poller::Comment>,
+        posted: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl Github for Fake {
+        fn comments(&self, _: u64) -> Result<Vec<poller::Comment>, Error> {
+            let mut all = self.comments.clone();
+            for (i, body) in self.posted.borrow().iter().enumerate() {
+                all.push(poller::Comment { id: 100 + i as u64, author: SCOTT_ACCOUNT.into(), body: body.clone() });
+            }
+            Ok(all)
+        }
+        fn post_comment(&self, _: u64, body: &str) -> Result<(), Error> {
+            self.posted.borrow_mut().push(body.into());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_stuck_comment_is_posted_once() {
+        let body = format!("{} rig-a 1", crate::part::STUCK_HEADLINE);
+        let gh = Fake { comments: vec![], posted: Default::default() };
+        assert_eq!(post_stuck(&gh, 1, &body).unwrap(), Posted::New);
+        assert_eq!(post_stuck(&gh, 1, &body).unwrap(), Posted::AlreadyThere);
+        assert_eq!(gh.posted.borrow().len(), 1);
+    }
+
+    #[test]
+    fn only_scotts_stuck_comment_counts() {
+        let body = format!("{} rig-a 1", crate::part::STUCK_HEADLINE);
+        let forged = poller::Comment { id: 1, author: "mallory".into(), body: body.clone() };
+        let gh = Fake { comments: vec![forged], posted: Default::default() };
+        assert_eq!(post_stuck(&gh, 1, &body).unwrap(), Posted::New);
     }
 }
