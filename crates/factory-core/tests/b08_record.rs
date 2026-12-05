@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use factory_core::record::{RunFiles, Scoreboard, append_record, read_records};
 use factory_core::RunRecord;
 
+#[allow(clippy::needless_update)]
 fn sample() -> RunRecord {
     RunRecord {
         rig: "rig-a".into(),
@@ -63,6 +64,8 @@ fn sample() -> RunRecord {
         run_seconds: 0.2,
         lines_of_code: 120,
         mode: "live".into(),
+        // Fields added after this test default, so a new field does not break it.
+        ..Default::default()
     }
 }
 

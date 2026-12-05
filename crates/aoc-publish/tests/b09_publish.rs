@@ -112,6 +112,7 @@ fn tree(root: &Path) -> BTreeMap<String, String> {
     m
 }
 
+#[allow(clippy::needless_update)]
 fn record(rig: &str, day: u8, answer: Option<&str>, verdict: &str, cost: f64) -> RunRecord {
     RunRecord {
         rig: rig.into(),
@@ -146,6 +147,8 @@ fn record(rig: &str, day: u8, answer: Option<&str>, verdict: &str, cost: f64) ->
         run_seconds: 0.2,
         lines_of_code: 120,
         mode: "live".into(),
+        // Fields added after this test default, so a new field does not break it.
+        ..Default::default()
     }
 }
 
