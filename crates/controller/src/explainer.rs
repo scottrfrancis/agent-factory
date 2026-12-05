@@ -1,0 +1,555 @@
+//! The explainer (docs/plan.md#explainer).
+//!
+//! Once every rig's line on a part has ended, one seat that solved nothing
+//! reads every rig's evidence and writes a decision record per rig
+//! (`DECISION.md` in the rig's crate) and the part's section of the day's
+//! chapter (`<year>/book/day-NN.md`). The explanation is rendered from
+//! decision records whose every claim points at evidence, so the controller
+//! never trusts the text: it runs two deterministic checks over it, the
+//! pointer check ([`check_pointers`]) and the coverage check
+//! ([`check_coverage`]), and records both in the run's row ([`row_fields`]).
+//! The checks are acceptance tests over the seat's output, in the same spirit
+//! as the validator's suite over a solver's binary.
+//!
+//! Everything here is a pure function of its inputs or of the data repo
+//! checkout it is given; the binary wires the seat, the push and the clock.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
+
+use serde_json::{Map, Value, json};
+
+use crate::plan::split_front_matter;
+
+/// The explainer's own proxy key, so its spend shows apart from the rigs'.
+pub const KEY_ENV: &str = "LITELLM_KEY_EXPLAINER";
+
+/// The year whose data repo layout the prompt and the crate `README.md` name.
+const YEAR: u16 = 2026;
+
+/// The decision record's file name, in each rig's crate.
+pub const DECISION_FILE: &str = "DECISION.md";
+
+/// The headings every decision record holds, at any level.
+pub const REQUIRED_SECTIONS: [&str; 6] =
+    ["Cues", "Design decisions", "Alternatives", "Departures", "Tests and self-test", "Limits"];
+
+/// The front matter keys every decision record holds.
+pub const REQUIRED_FIELDS: [&str; 3] = ["principle", "category", "catalog_version"];
+
+/// The least number of Mermaid diagrams in each part's section of a chapter.
+pub const MIN_DIAGRAMS: usize = 2;
+
+/// Where one rig's line on a part stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineState {
+    Running,
+    Passed,
+    Failed,
+}
+
+/// Is the explainer due for a part? Once every rig's line has ended, passing
+/// or failing, and only once. It reads no gate or result-comment state, so it
+/// can never hold up a submission.
+pub fn due(lines: &[LineState], already_started: bool) -> bool {
+    !already_started && !lines.is_empty() && lines.iter().all(|l| *l != LineState::Running)
+}
+
+/// A rig's crate for a day, relative to the data repo root.
+fn crate_rel(year: u16, rig: &str, day: u8) -> String {
+    format!("{year}/rigs/{rig}/day-{day:02}")
+}
+
+/// The day's chapter, relative to the data repo root.
+fn chapter_rel(year: u16, day: u8) -> String {
+    format!("{year}/book/day-{day:02}.md")
+}
+
+/// The table of contents, relative to the data repo root.
+fn toc_rel(year: u16) -> String {
+    format!("{year}/book/README.md")
+}
+
+/// The explainer's prompt for one part.
+pub fn prompt(day: u8, part: u8, rigs: &[&str]) -> String {
+    let chapter = chapter_rel(YEAR, day);
+    let toc = toc_rel(YEAR);
+    let mut p = format!(
+        "You are the explainer for day {day}, Part {part}. You solved nothing on this part. You read the evidence \
+         of every rig's line and write the text, and every claim you make points at that evidence.\n\n\
+         ## Evidence\n\nFor each rig, read its crate: the transcript, its own plan, its code and tests, and the \
+         suite's result and self-test recorded there.\n\n"
+    );
+    for rig in rigs {
+        let c = crate_rel(YEAR, rig, day);
+        p.push_str(&format!(
+            "- {rig}: `{c}/TRANSCRIPT.md`, `{c}/PLAN.md`, the code and tests under `{c}/`; write `{c}/{DECISION_FILE}`.\n"
+        ));
+    }
+    p.push_str(&format!(
+        "\n## The decision record\n\n\
+         Write one decision record per rig, `{DECISION_FILE}` in that rig's crate. Its YAML front matter holds \
+         `principle` (the general principle the design rests on), `category` (from the category list of the task \
+         contract, the reason catalog) and `catalog_version`; for Part 2, also `principle_part2` and \
+         `category_part2`. Its body has these headings: `Cues` (what the rig took from the puzzle), \
+         `Design decisions`, `Alternatives` (what it weighed and why it set them aside), `Departures` (where its \
+         work left its PLAN.md), `Tests and self-test` (with their results) and `Limits` (what the evidence does \
+         not show, such as reasoning a transcript withheld).\n\n\
+         Every claim carries a pointer to its evidence, in backticks: a transcript entry of that rig such as `T42`, \
+         or a `file:line` in its crate such as `src/main.rs:12`. The controller checks every pointer and every \
+         link; one that does not resolve fails the record. Never take the rig's account of itself as the reason: \
+         cite what it did.\n\n\
+         ## The chapter\n\n\
+         Write the `Part {part}` section of `{chapter}` from the decision records alone, like a computer-science \
+         textbook, and never quote the puzzle. Teach the principle first, in general: what it is, a small worked \
+         example and its cost. Then show how the puzzle poses the principle, and present each rig's design as a \
+         worked variation: its data structures, its algorithm and cost, and the run's lines of code, tokens, time \
+         and result, side by side in a table. Say where the rigs read the puzzle differently. Cross-reference \
+         earlier chapters that share the principle or the category, with relative links.\n\n\
+         Diagrams carry as much of the explanation as they can: put at least {MIN_DIAGRAMS} ```mermaid diagram \
+         blocks in the section, for the algorithm's steps or states, the data structures, and the path from input \
+         to answer.\n"
+    ));
+    if part == 2 {
+        p.push_str(
+            "\nThis is Part 2: keep the Part 1 section, and add a Part 2 section that shows how the second part \
+             extended the principle and how each rig changed its design, with its own diagrams.\n",
+        );
+    }
+    p.push_str(&format!(
+        "\nFinally, list the chapter in `{toc}`, the table of contents, by day and under its category.\n"
+    ));
+    p
+}
+
+/// Lines outside fenced code blocks, with their text.
+fn prose_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut fenced = false;
+    text.lines().filter(move |l| {
+        if l.trim_start().starts_with("```") {
+            fenced = !fenced;
+            return false;
+        }
+        !fenced
+    })
+}
+
+/// The inline code spans of a Markdown text, outside fenced blocks.
+fn code_spans(text: &str) -> Vec<&str> {
+    prose_lines(text).flat_map(|l| l.split('`').skip(1).step_by(2)).collect()
+}
+
+/// The relative link targets of a Markdown text, outside fenced blocks and
+/// inline code, with any `#fragment` dropped. External links and bare anchors
+/// are left out.
+fn relative_links(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in prose_lines(text) {
+        let prose: String = line.split('`').step_by(2).collect::<Vec<_>>().join(" ");
+        let mut rest = prose.as_str();
+        while let Some(i) = rest.find("](") {
+            rest = &rest[i + 2..];
+            let Some(end) = rest.find(')') else { break };
+            let raw = rest[..end].trim();
+            rest = &rest[end..];
+            let raw = raw.strip_prefix('<').and_then(|s| s.split_once('>')).map_or(raw, |(t, _)| t);
+            // A title after the target, `[a](x.md "title")`, is not part of it.
+            let target = raw.split(" \"").next().unwrap_or("").trim();
+            if target.is_empty() || target.starts_with('#') || target.contains("://") || target.starts_with("mailto:") {
+                continue;
+            }
+            let path = target.split('#').next().unwrap_or("");
+            if !path.is_empty() {
+                out.push(path.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The entry numbers of a transcript: lines that begin with `T<n>` after
+/// optional `#`, `*`, `[` and spaces.
+fn transcript_entries(text: &str) -> BTreeSet<u64> {
+    text.lines()
+        .filter_map(|l| {
+            let t = l.trim_start_matches(['#', '*', '[', ' ']).strip_prefix('T')?;
+            let digits: String = t.chars().take_while(char::is_ascii_digit).collect();
+            let after = t[digits.len()..].chars().next();
+            if digits.is_empty() || after.is_some_and(|c| c.is_alphanumeric()) {
+                return None;
+            }
+            digits.parse().ok()
+        })
+        .collect()
+}
+
+/// A pointer as written in a decision record.
+#[derive(Debug, PartialEq, Eq)]
+enum Pointer<'a> {
+    Entry(u64),
+    /// A file in the crate and a 1-based line, or an inclusive range of lines.
+    Line(&'a str, usize, usize),
+}
+
+fn parse_pointer(span: &str) -> Option<Pointer<'_>> {
+    let span = span.trim();
+    if let Some(n) = span.strip_prefix('T')
+        && !n.is_empty()
+        && n.chars().all(|c| c.is_ascii_digit())
+    {
+        return n.parse().ok().map(Pointer::Entry);
+    }
+    let (file, lines) = span.rsplit_once(':')?;
+    if file.is_empty() || file.contains(char::is_whitespace) {
+        return None;
+    }
+    let (a, b) = lines.split_once('-').unwrap_or((lines, lines));
+    let num = |s: &str| (!s.is_empty() && s.chars().all(|c| c.is_ascii_digit())).then(|| s.parse::<usize>().ok()).flatten();
+    Some(Pointer::Line(file, num(a)?, num(b)?))
+}
+
+/// Joins a relative path onto `base`, refusing an absolute path or one that
+/// climbs above `root`.
+fn resolve(root: &Path, base: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = Path::new(rel);
+    let mut parts: Vec<_> = base.strip_prefix(root).ok()?.components().collect();
+    for c in rel.components() {
+        match c {
+            Component::Normal(_) => parts.push(c),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(parts.iter().fold(root.to_path_buf(), |p, c| p.join(c)))
+}
+
+/// Checks the relative links of `text`, a file at `file_rel` under `root`.
+fn check_links(root: &Path, file_rel: &str, text: &str, problems: &mut Vec<String>) {
+    let base = root.join(file_rel);
+    let dir = base.parent().unwrap_or(root);
+    for link in relative_links(text) {
+        if !resolve(root, dir, &link).is_some_and(|p| p.exists()) {
+            problems.push(format!("{file_rel}: the link to {link} does not resolve"));
+        }
+    }
+}
+
+/// The pointer check: every transcript entry and `file:line` cited in each
+/// rig's decision record exists in that rig's crate, and every relative link
+/// in the records and the day's chapter resolves. An empty vector is a pass.
+pub fn check_pointers(root: &Path, year: u16, day: u8, rigs: &[&str]) -> Vec<String> {
+    let mut problems = Vec::new();
+    for rig in rigs {
+        let crate_r = crate_rel(year, rig, day);
+        let crate_dir = root.join(&crate_r);
+        let record_rel = format!("{crate_r}/{DECISION_FILE}");
+        let Ok(record) = std::fs::read_to_string(root.join(&record_rel)) else {
+            problems.push(format!("{rig}: no decision record at {record_rel}"));
+            continue;
+        };
+        let transcript_rel = format!("{crate_r}/{}", crate::transcript::TRANSCRIPT_FILE);
+        let entries = std::fs::read_to_string(root.join(&transcript_rel)).map(|t| transcript_entries(&t)).ok();
+        for span in code_spans(&record) {
+            match parse_pointer(span) {
+                Some(Pointer::Entry(n)) => match &entries {
+                    None => problems.push(format!("{rig}: {record_rel} cites `{span}`, but {transcript_rel} is missing")),
+                    Some(e) if !e.contains(&n) => {
+                        problems.push(format!("{rig}: {record_rel} cites `{span}`, which is not an entry of {transcript_rel}"))
+                    }
+                    Some(_) => {}
+                },
+                Some(Pointer::Line(file, a, b)) => {
+                    let count = resolve(root, &crate_dir, file)
+                        .filter(|p| p.is_file())
+                        .and_then(|p| std::fs::read_to_string(p).ok())
+                        .map(|t| t.lines().count());
+                    match count {
+                        None => problems.push(format!("{rig}: {record_rel} cites `{span}`, but {file} is not in the crate")),
+                        Some(n) if a == 0 || a > b || b > n => {
+                            problems.push(format!("{rig}: {record_rel} cites `{span}`, but {file} has {n} lines"))
+                        }
+                        Some(_) => {}
+                    }
+                }
+                None => {}
+            }
+        }
+        check_links(root, &record_rel, &record, &mut problems);
+    }
+    let chapter = chapter_rel(year, day);
+    match std::fs::read_to_string(root.join(&chapter)) {
+        Ok(text) => check_links(root, &chapter, &text, &mut problems),
+        Err(_) => problems.push(format!("no chapter at {chapter}")),
+    }
+    problems
+}
+
+/// The text of a Markdown heading line, outside fences, or `None`.
+fn heading(line: &str) -> Option<&str> {
+    let t = line.trim_start();
+    t.starts_with('#').then(|| t.trim_start_matches('#').trim().trim_end_matches('#').trim())
+}
+
+/// The part number a heading names, for headings `Part N` or `Part N: ...`.
+fn part_heading(text: &str) -> Option<u8> {
+    let rest = text.strip_prefix("Part ").or_else(|| text.strip_prefix("part "))?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let after = rest[digits.len()..].chars().next();
+    if after.is_some_and(|c| c.is_alphanumeric()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// The Mermaid blocks in each `Part N` section of a chapter.
+fn diagrams_by_part(text: &str) -> BTreeMap<u8, usize> {
+    let mut out = BTreeMap::new();
+    let mut current: Option<u8> = None;
+    let mut fenced = false;
+    for line in text.lines() {
+        let t = line.trim_start();
+        if t.starts_with("```") {
+            if !fenced
+                && t.trim_start_matches('`').trim().eq_ignore_ascii_case("mermaid")
+                && let Some(p) = current
+            {
+                *out.entry(p).or_insert(0) += 1;
+            }
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        if let Some(p) = heading(line).and_then(part_heading) {
+            current = Some(p);
+            out.entry(p).or_insert(0);
+        }
+    }
+    out
+}
+
+/// The coverage check: each rig's decision record holds every required
+/// section and front matter field, and the chapter has a `Part N` section for
+/// each part up to `part`, each with at least two Mermaid diagrams. An empty
+/// vector is a pass.
+pub fn check_coverage(root: &Path, year: u16, day: u8, part: u8, rigs: &[&str]) -> Vec<String> {
+    let mut problems = Vec::new();
+    for rig in rigs {
+        let record_rel = format!("{}/{DECISION_FILE}", crate_rel(year, rig, day));
+        let Ok(record) = std::fs::read_to_string(root.join(&record_rel)) else {
+            problems.push(format!("{rig}: no decision record at {record_rel}"));
+            continue;
+        };
+        let (front, body) = split_front_matter(&record);
+        match &front {
+            None => problems.push(format!("{rig}: {record_rel} has no front matter")),
+            Some(pairs) => {
+                for field in REQUIRED_FIELDS {
+                    if !pairs.iter().any(|(k, v)| k == field && !v.is_empty()) {
+                        problems.push(format!("{rig}: {record_rel} lacks the front matter field {field}"));
+                    }
+                }
+            }
+        }
+        let headings: Vec<String> = prose_lines(body).filter_map(heading).map(str::to_lowercase).collect();
+        for section in REQUIRED_SECTIONS {
+            if !headings.iter().any(|h| *h == section.to_lowercase()) {
+                problems.push(format!("{rig}: {record_rel} lacks the section {section}"));
+            }
+        }
+    }
+    let chapter = chapter_rel(year, day);
+    match std::fs::read_to_string(root.join(&chapter)) {
+        Err(_) => problems.push(format!("no chapter at {chapter}")),
+        Ok(text) => {
+            let counts = diagrams_by_part(&text);
+            for p in 1..=part {
+                match counts.get(&p) {
+                    None => problems.push(format!("{chapter} has no Part {p} section")),
+                    Some(&n) if n < MIN_DIAGRAMS => problems.push(format!(
+                        "{chapter}: Part {p} holds {n} mermaid diagrams, fewer than {MIN_DIAGRAMS}"
+                    )),
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+    problems
+}
+
+/// The decision record's fields for the run's row: the explainer's reading of
+/// the principle and category, beside the rig's own from `PLAN.md`, and the
+/// results of both checks.
+pub fn row_fields(decision: &str, part: u8, pointers_ok: bool, coverage_ok: bool) -> Map<String, Value> {
+    let front = split_front_matter(decision).0.unwrap_or_default();
+    let get = |key: &str| front.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()).filter(|v| !v.is_empty());
+    let mut m = Map::new();
+    let mut suffixes = vec![""];
+    if part == 2 {
+        suffixes.push("_part2");
+    }
+    for s in suffixes {
+        m.insert(format!("decision_principle{s}"), json!(get(&format!("principle{s}"))));
+        m.insert(format!("decision_category{s}"), json!(get(&format!("category{s}"))));
+    }
+    m.insert("decision_pointers_ok".into(), json!(pointers_ok));
+    m.insert("decision_coverage_ok".into(), json!(coverage_ok));
+    m
+}
+
+const BY_DAY: &str = "## By day";
+const BY_CATEGORY: &str = "## By category";
+
+/// The day a table-of-contents entry links to, from its `day-NN.md`.
+fn entry_day(line: &str) -> Option<u8> {
+    let i = line.find("](day-")?;
+    let rest = &line[i + 6..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    rest[digits.len()..].starts_with(".md").then(|| digits.parse().ok()).flatten()
+}
+
+/// Adds a chapter to the table of contents: listed once by day, and once
+/// under a heading for each of its categories. Adding the same day again
+/// changes nothing; a new title for a day replaces the old one.
+pub fn add_to_toc(toc: &str, day: u8, title: &str, categories: &[&str]) -> String {
+    enum At {
+        Preamble,
+        ByDay,
+        Category(Option<String>),
+    }
+    let mut preamble = Vec::new();
+    let mut by_day: BTreeMap<u8, String> = BTreeMap::new();
+    let mut by_cat: BTreeMap<String, BTreeMap<u8, String>> = BTreeMap::new();
+    let mut at = At::Preamble;
+    for line in toc.lines() {
+        if line.trim_end() == BY_DAY {
+            at = At::ByDay;
+            continue;
+        }
+        if line.trim_end() == BY_CATEGORY {
+            at = At::Category(None);
+            continue;
+        }
+        match &mut at {
+            At::Preamble => preamble.push(line),
+            At::ByDay => {
+                if let Some(d) = entry_day(line) {
+                    by_day.insert(d, line.to_string());
+                }
+            }
+            At::Category(cat) => {
+                if let Some(name) = line.strip_prefix("### ") {
+                    let name = name.trim().to_string();
+                    by_cat.entry(name.clone()).or_default();
+                    *cat = Some(name);
+                } else if let (Some(c), Some(d)) = (cat.as_ref(), entry_day(line)) {
+                    by_cat.entry(c.clone()).or_default().insert(d, line.to_string());
+                }
+            }
+        }
+    }
+    let entry = format!("- [Day {day}: {title}](day-{day:02}.md)");
+    by_day.insert(day, entry.clone());
+    for c in categories {
+        let c = c.trim().to_lowercase();
+        if !c.is_empty() {
+            by_cat.entry(c).or_default().insert(day, entry.clone());
+        }
+    }
+
+    let mut out = preamble.join("\n").trim_end().to_string();
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    out.push_str(BY_DAY);
+    out.push_str("\n\n");
+    for line in by_day.values() {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push('\n');
+    out.push_str(BY_CATEGORY);
+    out.push('\n');
+    for (cat, days) in &by_cat {
+        out.push_str(&format!("\n### {cat}\n\n"));
+        for line in days.values() {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// The paths, relative to the data repo root, that go to `main`: each rig's
+/// decision record and crate `README.md`, then the chapter and the table of
+/// contents.
+pub fn publish_paths(year: u16, day: u8, rigs: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for rig in rigs {
+        let c = crate_rel(year, rig, day);
+        out.push(format!("{c}/{DECISION_FILE}"));
+        out.push(format!("{c}/README.md"));
+    }
+    out.push(chapter_rel(year, day));
+    out.push(toc_rel(year));
+    out
+}
+
+/// A rig's crate `README.md`: the way from the crate's file list to the
+/// decision record and the day's chapter. It quotes nothing of the puzzle.
+pub fn crate_readme(rig: &str, day: u8) -> String {
+    // The crate is `<year>/rigs/<rig>/day-NN`, three levels below `<year>`.
+    format!(
+        "# {rig}, day {day}\n\n\
+         - [Decision record](DECISION.md): what this rig did on the day, with a pointer to the evidence for each claim.\n\
+         - [The day's chapter](../../../book/day-{day:02}.md): the principle, and this rig's design beside the others'.\n"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pointers_are_parsed() {
+        assert_eq!(parse_pointer("T42"), Some(Pointer::Entry(42)));
+        assert_eq!(parse_pointer("src/main.rs:12"), Some(Pointer::Line("src/main.rs", 12, 12)));
+        assert_eq!(parse_pointer("src/main.rs:3-5"), Some(Pointer::Line("src/main.rs", 3, 5)));
+        assert_eq!(parse_pointer("PLAN.md"), None);
+        assert_eq!(parse_pointer("Tx"), None);
+        assert_eq!(parse_pointer("a: b"), None);
+        assert_eq!(parse_pointer("std::io"), None);
+    }
+
+    #[test]
+    fn transcript_entries_are_found_after_markup() {
+        let e = transcript_entries("T1 a\n## T2 b\n**T3** c\n[T4] d\nT5x no\nTitle\n  T6\n");
+        assert_eq!(e.into_iter().collect::<Vec<_>>(), vec![1, 2, 3, 4, 6]);
+    }
+
+    #[test]
+    fn links_skip_code_and_external_targets() {
+        let text = "[a](x.md#f) `[b](y.md)` [c](https://e.com) [d](#top) [e](<z w.md> \"t\")\n```\n[f](g.md)\n```\n";
+        assert_eq!(relative_links(text), vec!["x.md", "z w.md"]);
+    }
+
+    #[test]
+    fn a_path_cannot_climb_out_of_the_root() {
+        let root = Path::new("/r");
+        assert_eq!(resolve(root, Path::new("/r/a"), "../../x"), None);
+        assert_eq!(resolve(root, Path::new("/r/a"), "/etc/passwd"), None);
+        assert_eq!(resolve(root, Path::new("/r/a/b"), "../c.md"), Some(PathBuf::from("/r/a/c.md")));
+    }
+
+    #[test]
+    fn a_mermaid_block_counts_for_its_own_part_only() {
+        let text = "# Part 1\n```mermaid\n# Part 2\n```\n### Part 2: more\n```mermaid\n```\n```rust\n```\n";
+        let c = diagrams_by_part(text);
+        assert_eq!(c.get(&1), Some(&1));
+        assert_eq!(c.get(&2), Some(&1));
+    }
+}
