@@ -63,6 +63,15 @@ impl PartThread {
             .next_back()
     }
 
+    /// True when a result on the part awaits its verdict or was accepted:
+    /// an answer has reached the gate, so the failing-suite path waits.
+    pub fn at_the_gate(&self) -> bool {
+        self.results
+            .iter()
+            .map(|(_, r)| self.final_verdict(r))
+            .any(|v| v.is_none_or(|(_, v)| v.result == "accepted"))
+    }
+
     fn bound_verdict_ids(&self) -> Vec<u64> {
         self.verdicts.iter().filter(|(_, v)| BOUND_VERDICTS.contains(&v.result.as_str())).map(|(id, _)| *id).collect()
     }
@@ -79,21 +88,37 @@ impl PartThread {
     }
 }
 
-/// How often the controller has started a seat on a part, and which verdict
-/// comments it has already acted on.
+/// One suite case a rig's binary failed: the case's name and input, what the
+/// suite expected, and what the binary printed (or how it ended, when it
+/// printed nothing usable).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FailedCase {
+    pub case: String,
+    pub input: String,
+    pub expected: String,
+    pub printed: String,
+}
+
+/// How often the controller has started a seat on a part, which verdict
+/// comments it has already acted on, and, for a solver, its binary's last
+/// answer on the real input and the suite cases that binary failed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunState {
     pub runs: u32,
     pub handled: Vec<u64>,
+    pub answer: Option<String>,
+    pub failed: Vec<FailedCase>,
 }
 
 /// What the controller remembers of one part between passes. The issue
 /// thread stays the record of what was posted; this only stops a pass from
-/// starting the same run again.
+/// starting the same run again. `stuck` is set once the stuck comment is
+/// written, so it is written once.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PartState {
     pub validator: RunState,
     pub rigs: BTreeMap<String, RunState>,
+    pub stuck: bool,
 }
 
 /// One solver run to start, with the rejections of the rig's earlier answers.
@@ -160,8 +185,12 @@ impl PartState {
     /// Every seat run once, with nothing handled: the state after a first
     /// pass on a quiet thread.
     pub fn after_first_pass(rigs: &[String]) -> Self {
-        let one = RunState { runs: 1, handled: vec![] };
-        PartState { validator: one.clone(), rigs: rigs.iter().map(|r| (r.clone(), one.clone())).collect() }
+        let one = RunState { runs: 1, ..RunState::default() };
+        PartState {
+            validator: one.clone(),
+            rigs: rigs.iter().map(|r| (r.clone(), one.clone())).collect(),
+            stuck: false,
+        }
     }
 
     /// Records the runs of `plan` as started, and the verdicts they answer as
@@ -179,22 +208,48 @@ impl PartState {
     }
 
     pub fn to_json(&self) -> String {
-        let seat = |s: &RunState| serde_json::json!({ "runs": s.runs, "handled": s.handled });
+        let seat = |s: &RunState| {
+            let failed: Vec<serde_json::Value> = s
+                .failed
+                .iter()
+                .map(|f| {
+                    serde_json::json!({
+                        "case": f.case, "input": f.input, "expected": f.expected, "printed": f.printed,
+                    })
+                })
+                .collect();
+            serde_json::json!({ "runs": s.runs, "handled": s.handled, "answer": s.answer, "failed": failed })
+        };
         let rigs: serde_json::Map<String, serde_json::Value> =
             self.rigs.iter().map(|(k, v)| (k.clone(), seat(v))).collect();
-        serde_json::json!({ "validator": seat(&self.validator), "rigs": rigs }).to_string()
+        serde_json::json!({ "validator": seat(&self.validator), "rigs": rigs, "stuck": self.stuck }).to_string()
     }
 
-    /// Reads [`PartState::to_json`]; anything unreadable is a fresh state.
+    /// Reads [`PartState::to_json`]; anything unreadable is a fresh state,
+    /// and a field an older state file lacks takes its default.
     pub fn from_json(text: &str) -> Self {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return Self::default() };
+        let text = |x: &serde_json::Value| x.as_str().unwrap_or_default().to_string();
         let seat = |s: &serde_json::Value| RunState {
             runs: s["runs"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
             handled: s["handled"].as_array().into_iter().flatten().filter_map(|n| n.as_u64()).collect(),
+            answer: s["answer"].as_str().map(str::to_string),
+            failed: s["failed"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|f| FailedCase {
+                    case: text(&f["case"]),
+                    input: text(&f["input"]),
+                    expected: text(&f["expected"]),
+                    printed: text(&f["printed"]),
+                })
+                .collect(),
         };
         PartState {
             validator: seat(&v["validator"]),
             rigs: v["rigs"].as_object().into_iter().flatten().map(|(k, s)| (k.clone(), seat(s))).collect(),
+            stuck: v["stuck"].as_bool().unwrap_or(false),
         }
     }
 }
@@ -205,6 +260,227 @@ fn merge(into: &mut Vec<u64>, ids: &[u64]) {
             into.push(*id);
         }
     }
+}
+
+/// One case the validator rechecks: the case's input and the suite's
+/// expected output, and what each agreeing rig's binary printed, as
+/// (rig, printed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecheckCase {
+    pub case: String,
+    pub input: String,
+    pub expected: String,
+    pub printed: Vec<(String, String)>,
+}
+
+/// One solver rerun, with the rig's own failing cases for its prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RigRerun {
+    pub rig: String,
+    pub cases: Vec<FailedCase>,
+}
+
+/// What the controller does on a part where every seat has finished and no
+/// answer passed the suite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FailureStep {
+    /// Rerun the validator to check these cases against the puzzle text.
+    Recheck(Vec<RecheckCase>),
+    /// Rerun these rigs, each with its own failing cases.
+    Rerun(Vec<RigRerun>),
+    /// Comment once that the part is stuck, with this body.
+    Stuck(String),
+    /// Start nothing.
+    Idle,
+}
+
+/// The longest expected or printed text the stuck comment quotes per case.
+const STUCK_QUOTE_CAP: usize = 200;
+
+/// The name of the failed case that stands for the real input: the binary
+/// printed no answer there, or one the bounds rule out.
+pub const REAL_CASE: &str = "real";
+
+/// The first line of the stuck comment, by which a restart finds it.
+pub const STUCK_HEADLINE: &str = "This part is stuck:";
+
+/// Decides the next step on a part where no rig's answer passed the suite,
+/// from each rig's last answer and failing cases in `state`, and records the
+/// runs it starts there (before they start, as [`PartState::started`] does).
+///
+/// - A part already commented stuck, a part no rig has run on, or one where
+///   a rig's answer passed (an answer with no failing case) starts nothing.
+/// - When two or more rigs print the same answer and it fails the suite, the
+///   suite is suspect (N-version programming: independent versions that
+///   agree are evidence against the acceptance test). Unless `revised` says
+///   the validator has already rechecked it, and while the validator has a
+///   run left, the validator rechecks those rigs' failing cases and no
+///   solver reruns.
+/// - Otherwise each rig with failing cases and a run left reruns with its
+///   own failing cases.
+/// - When nothing can start and no rig has a run left, the part is stuck:
+///   the body of the one stuck comment lists each rig's last answer and
+///   failing cases. A part with nothing to start where a rig still has a
+///   run left (its crate never built, say) waits.
+pub fn plan_failure(state: &mut PartState, revised: bool) -> FailureStep {
+    if state.stuck || state.rigs.values().all(|s| s.runs == 0) {
+        return FailureStep::Idle;
+    }
+    if state.rigs.values().any(|s| s.answer.is_some() && s.failed.is_empty()) {
+        return FailureStep::Idle;
+    }
+    let failing: Vec<(&String, &RunState)> = state.rigs.iter().filter(|(_, s)| !s.failed.is_empty()).collect();
+
+    if !revised && state.validator.runs < MAX_RUNS {
+        let cases = recheck_cases(&failing);
+        if !cases.is_empty() {
+            state.validator.runs += 1;
+            return FailureStep::Recheck(cases);
+        }
+    }
+
+    let reruns: Vec<RigRerun> = failing
+        .iter()
+        .filter(|(_, s)| s.runs < MAX_RUNS)
+        .map(|(rig, s)| RigRerun { rig: (*rig).clone(), cases: s.failed.clone() })
+        .collect();
+    if !reruns.is_empty() {
+        for r in &reruns {
+            if let Some(s) = state.rigs.get_mut(&r.rig) {
+                s.runs += 1;
+            }
+        }
+        return FailureStep::Rerun(reruns);
+    }
+
+    if state.rigs.values().any(|s| s.runs < MAX_RUNS) {
+        // A rig with a run left but no failing case (its crate never
+        // built, say) is not out of runs, so the part is not yet stuck.
+        return FailureStep::Idle;
+    }
+    state.stuck = true;
+    FailureStep::Stuck(stuck_body(state))
+}
+
+/// The failing cases of every rig whose answer another failing rig shares,
+/// merged by case name, with what each of those rigs printed.
+fn recheck_cases(failing: &[(&String, &RunState)]) -> Vec<RecheckCase> {
+    let mut by_answer: BTreeMap<&str, Vec<(&String, &RunState)>> = BTreeMap::new();
+    for (rig, s) in failing {
+        if let Some(a) = s.answer.as_deref() {
+            by_answer.entry(a).or_default().push((rig, s));
+        }
+    }
+    let mut cases: BTreeMap<&str, RecheckCase> = BTreeMap::new();
+    for group in by_answer.values().filter(|g| g.len() >= 2) {
+        for (rig, s) in group {
+            // The real input has no expected output the validator could
+            // check; an answer the bounds rule out is the rig's to fix.
+            for f in s.failed.iter().filter(|f| f.case != REAL_CASE) {
+                cases
+                    .entry(f.case.as_str())
+                    .or_insert_with(|| RecheckCase {
+                        case: f.case.clone(),
+                        input: f.input.clone(),
+                        expected: f.expected.clone(),
+                        printed: Vec::new(),
+                    })
+                    .printed
+                    .push(((*rig).clone(), f.printed.clone()));
+            }
+        }
+    }
+    cases.into_values().collect()
+}
+
+/// The longest case input a prompt quotes inline; a longer one is only named
+/// by its file in the workspace.
+pub const PROMPT_INPUT_CAP: usize = 1000;
+
+fn case_lines(name: &str, input: &str, file: &str) -> String {
+    if name == REAL_CASE {
+        "  input: your real input, /puzzle/input.txt\n".to_string()
+    } else if input.len() <= PROMPT_INPUT_CAP {
+        format!("  input (also in {file}):\n{}\n", indent(input))
+    } else {
+        format!("  input: {} bytes, in {file}\n", input.len())
+    }
+}
+
+fn indent(text: &str) -> String {
+    text.trim_end_matches('\n').lines().map(|l| format!("    {l}")).collect::<Vec<_>>().join("\n")
+}
+
+/// The part of a solver's rerun prompt that gives it its own failing cases:
+/// each case's input (inline when short, and always in
+/// `feedback/<case>.input` in its workspace), the expected output and what
+/// its binary printed.
+pub fn rerun_feedback(cases: &[FailedCase]) -> String {
+    let mut text = String::from(
+        "\n\nYour binary from your last run failed these cases of the validator's acceptance suite. Fix your solution so it prints the expected output on each.\n",
+    );
+    for f in cases {
+        if f.case == REAL_CASE {
+            text.push_str(&format!("\n- the real input: {}\n", f.expected));
+        } else {
+            text.push_str(&format!("\n- case {}\n", f.case));
+        }
+        text.push_str(&case_lines(&f.case, &f.input, &format!("feedback/{}.input", f.case)));
+        if f.case != REAL_CASE {
+            text.push_str(&format!("  expected:\n{}\n", indent(&f.expected)));
+        }
+        text.push_str(&format!("  your binary printed:\n{}\n", indent(&f.printed)));
+    }
+    text
+}
+
+/// The validator's recheck prompt: the cases two or more agreeing rigs
+/// failed, each with its input, its expected output and what each rig's
+/// binary printed, and the instruction to check each against the puzzle
+/// text, keep a case the text supports and correct one it does not.
+pub fn recheck_prompt(day: u8, part: u8, cases: &[RecheckCase]) -> String {
+    let mut text = format!(
+        "You are the validator for Advent of Code 2026 day {day}, part {part}. Read CLAUDE.md first. Your acceptance suite is in suite/ in this workspace. Two or more independent solvers print the same answer on the real input, and that answer fails your suite on the cases below, so a case may be wrong. Re-read /puzzle/puzzle.md and check each case against the puzzle text: keep a case the text supports, and correct the expected output of one it does not. Leave every other case as it is, and keep the whole suite in suite/. Write no solution code.\n"
+    );
+    for c in cases {
+        text.push_str(&format!("\n- case {}\n", c.case));
+        text.push_str(&case_lines(&c.case, &c.input, &format!("suite/{}.input", c.case)));
+        text.push_str(&format!("  expected:\n{}\n", indent(&c.expected)));
+        for (rig, printed) in &c.printed {
+            text.push_str(&format!("  {rig}'s binary printed:\n{}\n", indent(printed)));
+        }
+    }
+    text
+}
+
+/// A short, one-line quote of `text` for a comment.
+fn quote(text: &str) -> String {
+    let one_line = text.trim().replace('\n', "\\n").replace('`', "'");
+    if one_line.chars().count() > STUCK_QUOTE_CAP {
+        let cut: String = one_line.chars().take(STUCK_QUOTE_CAP).collect();
+        format!("`{cut}`...")
+    } else {
+        format!("`{one_line}`")
+    }
+}
+
+/// The stuck comment: every rig's last answer and failing cases.
+fn stuck_body(state: &PartState) -> String {
+    let mut body = format!(
+        "{STUCK_HEADLINE} no rig's answer passed the suite and no rig has a run left, so the controller starts nothing more on it.\n"
+    );
+    for (rig, s) in &state.rigs {
+        let answer = s.answer.as_deref().map_or_else(|| "none".to_string(), quote);
+        body.push_str(&format!("\n- {rig}: last answer {answer}"));
+        if s.failed.is_empty() {
+            body.push_str(", no failing case recorded");
+        }
+        for f in &s.failed {
+            body.push_str(&format!("\n  - case {}: expected {}, printed {}", f.case, quote(&f.expected), quote(&f.printed)));
+        }
+    }
+    body.push('\n');
+    body
 }
 
 /// The branch a rig's passing crate is pushed to: unique per issue and run.
@@ -379,6 +655,102 @@ mod plan_tests {
         s.validator.handled.push(9);
         assert_eq!(PartState::from_json(&s.to_json()), s);
         assert_eq!(PartState::from_json("not json"), PartState::default());
+    }
+
+    fn failed(case: &str) -> FailedCase {
+        FailedCase { case: case.into(), input: "in\n".into(), expected: "5".into(), printed: "6".into() }
+    }
+
+    fn failing(seats: &[(&str, Option<&str>, Vec<FailedCase>)]) -> PartState {
+        let mut s = PartState::after_first_pass(&rigs());
+        for (rig, answer, f) in seats {
+            let seat = s.rigs.get_mut(*rig).unwrap();
+            seat.answer = answer.map(str::to_string);
+            seat.failed = f.clone();
+        }
+        s
+    }
+
+    #[test]
+    fn a_result_awaiting_its_verdict_or_accepted_is_at_the_gate() {
+        assert!(!PartThread::read(1, &[]).at_the_gate());
+        let pending = [c(1, SCOTT_ACCOUNT, result("rig-a", H2, "42"))];
+        assert!(PartThread::read(1, &pending).at_the_gate());
+        let rejected = [c(1, SCOTT_ACCOUNT, result("rig-a", H2, "42")), c(2, HASAMI, verdict(H2, "42", "wrong"))];
+        assert!(!PartThread::read(1, &rejected).at_the_gate());
+        let accepted = [c(1, SCOTT_ACCOUNT, result("rig-a", H2, "42")), c(2, HASAMI, verdict(H2, "42", "accepted"))];
+        assert!(PartThread::read(1, &accepted).at_the_gate());
+    }
+
+    #[test]
+    fn a_part_where_an_answer_passed_reruns_nothing() {
+        let mut s = failing(&[("rig-a", Some("42"), vec![]), ("rig-b", Some("41"), vec![failed("01")])]);
+        let before = s.clone();
+        assert_eq!(plan_failure(&mut s, false), FailureStep::Idle);
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn a_rig_with_a_run_left_but_nothing_to_fix_keeps_the_part_from_stuck() {
+        let mut s = failing(&[("rig-a", Some("1"), vec![failed("01")])]);
+        s.rigs.get_mut("rig-a").unwrap().runs = MAX_RUNS;
+        s.validator.runs = MAX_RUNS;
+        // rig-b never built: no answer, no failing case, one run used.
+        assert_eq!(plan_failure(&mut s, false), FailureStep::Idle);
+        assert!(!s.stuck);
+    }
+
+    #[test]
+    fn a_part_no_rig_has_run_on_starts_nothing() {
+        let mut s = PartState::default();
+        assert_eq!(plan_failure(&mut s, false), FailureStep::Idle);
+        assert!(!s.stuck);
+    }
+
+    #[test]
+    fn an_answer_the_bounds_rule_out_is_not_sent_to_the_validator() {
+        let real = FailedCase { case: REAL_CASE.into(), input: String::new(), expected: "x".into(), printed: "9".into() };
+        let mut s = failing(&[("rig-a", Some("9"), vec![real.clone()]), ("rig-b", Some("9"), vec![real.clone()])]);
+        let FailureStep::Rerun(r) = plan_failure(&mut s, false) else { panic!("expected Rerun") };
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].cases, vec![real]);
+        assert_eq!(s.validator.runs, 1);
+    }
+
+    #[test]
+    fn the_rerun_feedback_gives_the_input_the_expected_and_the_printed_output() {
+        let long = FailedCase { case: "02".into(), input: "x".repeat(PROMPT_INPUT_CAP + 1), expected: "E2".into(), printed: "P2".into() };
+        let text = rerun_feedback(&[FailedCase { input: "IN-ONE\n".into(), ..failed("01") }, long]);
+        for needle in ["case 01", "IN-ONE", "feedback/01.input", "5", "6", "case 02", "E2", "P2", "feedback/02.input"] {
+            assert!(text.contains(needle), "{needle} missing from {text}");
+        }
+        assert!(!text.contains(&"x".repeat(PROMPT_INPUT_CAP + 1)), "a long input is only named");
+    }
+
+    #[test]
+    fn the_recheck_prompt_names_every_case_and_what_each_rig_printed() {
+        let c = RecheckCase {
+            case: "03".into(),
+            input: "IN-THREE\n".into(),
+            expected: "EXP".into(),
+            printed: vec![("rig-a".into(), "PA".into()), ("rig-b".into(), "PB".into())],
+        };
+        let text = recheck_prompt(5, 1, &[c]);
+        for needle in ["day 5, part 1", "puzzle.md", "case 03", "IN-THREE", "EXP", "rig-a's binary printed", "PA", "PB", "keep a case"] {
+            assert!(text.contains(needle), "{needle} missing from {text}");
+        }
+    }
+
+    #[test]
+    fn the_stuck_comment_starts_with_its_headline() {
+        let mut s = failing(&[("rig-a", Some("1"), vec![failed("01")]), ("rig-b", None, vec![])]);
+        for seat in s.rigs.values_mut() {
+            seat.runs = MAX_RUNS;
+        }
+        s.validator.runs = MAX_RUNS;
+        let FailureStep::Stuck(body) = plan_failure(&mut s, false) else { panic!("expected Stuck") };
+        assert!(body.starts_with(STUCK_HEADLINE), "{body}");
+        assert!(body.contains("rig-b: last answer none"), "{body}");
     }
 
     #[test]

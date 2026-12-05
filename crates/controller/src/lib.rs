@@ -29,13 +29,16 @@ pub use build::{
     tests_unchanged, verify_red,
 };
 pub use error::Error;
-pub use github::{Github, Posted, post_result};
+pub use github::{Github, Posted, post_result, post_stuck};
 pub use mutation::post_then_mutate;
-pub use part::{MAX_RUNS, PartPlan, PartState, PartThread, RunState, SolverPlan, plan_part, solve_branch};
+pub use part::{
+    FailedCase, FailureStep, MAX_RUNS, PartPlan, PartState, PartThread, REAL_CASE, RecheckCase, RigRerun, RunState,
+    STUCK_HEADLINE, SolverPlan, plan_failure, plan_part, recheck_prompt, rerun_feedback, solve_branch,
+};
 pub use retry::{
     COMMENT_RETRY_DELAY, GitRemote, Pushed, Remote, post_result_with_retry, push_branch, push_command, retry_allowed,
 };
-pub use puzzle::{apply_verdict, puzzle_result, run_suite_in_container};
+pub use puzzle::{apply_verdict, failed_case, puzzle_result, run_suite_in_container, run_suite_with_failures};
 pub use runner::{
     DockerRunner, Limits, RunResult, RunSpec, RunStatus, Runner, check_limits,
     solver_container_command,
