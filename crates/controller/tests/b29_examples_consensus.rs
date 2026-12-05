@@ -266,6 +266,11 @@ impl World {
         }
         script(&fake.join("bin/gh"), FAKE_GH, &fake, &remotes);
         script(&fake.join("bin/docker"), FAKE_DOCKER, &fake, &remotes);
+        // These tests script rig-a to rig-c. Any other rig in config/rigs.toml crashes, so a rig
+        // added to the factory never changes which rigs agree.
+        for name in rig_names().iter().filter(|n| !["rig-a", "rig-b", "rig-c"].contains(&n.as_str())) {
+            fs::write(fake.join(format!("sol.key-{name}")), "exit 1\n").unwrap();
+        }
 
         // The two repositories GitHub would hold.
         let rigs_toml = fs::read_to_string(repo_root().join("config/rigs.toml")).unwrap();

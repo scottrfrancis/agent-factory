@@ -497,8 +497,18 @@
               "type": "number"
             },
             {
+              "selector": "rig-d_state",
+              "text": "rig-d_state",
+              "type": "number"
+            },
+            {
               "selector": "rig-c_label",
               "text": "rig-c_label",
+              "type": "string"
+            },
+            {
+              "selector": "rig-d_label",
+              "text": "rig-d_label",
               "type": "string"
             },
             {
@@ -574,6 +584,11 @@
             {
               "selector": "rig-c_tpm",
               "text": "rig-c_tpm",
+              "type": "number"
+            },
+            {
+              "selector": "rig-d_tpm",
+              "text": "rig-d_tpm",
               "type": "number"
             },
             {
@@ -1057,6 +1072,30 @@
                     "mode": "fixed",
                     "fixed": "forward"
                   }
+                },
+                {
+                  "source": {
+                    "x": 0.7,
+                    "y": -1
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Rig D",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
                 }
               ],
               "constraint": {
@@ -1198,8 +1237,8 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 29.358,
-                "bottom": 60.0
+                "top": 24.5,
+                "bottom": 66.0
               }
             },
             {
@@ -1289,8 +1328,8 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 45.872,
-                "bottom": 43.486
+                "top": 38.0,
+                "bottom": 52.5
               }
             },
             {
@@ -1380,8 +1419,99 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 62.385,
-                "bottom": 26.972
+                "top": 51.5,
+                "bottom": 39.0
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Rig D",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "rig-d_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "rig-d_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Check",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 1,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": -1,
+                    "y": -0.5
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "Proxy",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#38bdf8"
+                  },
+                  "size": {
+                    "field": "rig-d_tpm",
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 66.013,
+                "right": 16.993,
+                "top": 65.0,
+                "bottom": 25.5
               }
             },
             {

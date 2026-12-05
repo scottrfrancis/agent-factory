@@ -195,7 +195,7 @@ fn the_floor_draws_every_station_from_the_floor_objects_of_both_hosts() {
     let rects = |es: &Vec<Value>| -> Vec<String> {
         es.iter().filter(|e| e["type"] == "rectangle").map(|e| e["name"].as_str().unwrap().to_string()).collect()
     };
-    assert_eq!(rects(els).len(), 17);
+    assert_eq!(rects(els).len(), STATIONS.len() + BACKENDS.len() + rig_names().len(), "a box per station, backend and rig");
     assert_eq!(rects(els), rects(mels), "a box per station, named and ordered as in the mock-up");
     for e in els.iter().filter(|e| e["type"] == "rectangle") {
         let label = e["config"]["text"]["field"].as_str().expect("label field");
@@ -244,7 +244,7 @@ fn the_floor_colours_states_and_draws_lines_like_the_mockup() {
     assert_eq!(red[0].0, "Gate");
     assert_eq!(red[0].1["targetName"], "Controller");
     let model: Vec<_> = conns.iter().filter(|(_, c)| color_of(&c["color"]["fixed"]) == "#38bdf8").collect();
-    assert_eq!(model.len(), 6, "three rig lines and three backend lines");
+    assert_eq!(model.len(), rig_names().len() + BACKENDS.len(), "a line per rig and per backend");
     let rig_boxes: HashSet<String> = rig_names().into_iter().collect();
     for (src, c) in model {
         let field = c["size"]["field"].as_str().unwrap_or_else(|| panic!("{src}: model line width has no field"));

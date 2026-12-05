@@ -506,13 +506,16 @@ fixtures/real/        AoC pages recorded for the client's tests
 
 ## Rigs
 
-Night one runs three solver rigs, which give one harness comparison and one model comparison through a shared rig, and the validator seat, Claude Code on Sonnet 5.5 (AI-017), runs beside them.
+Four solver rigs form a two-by-two of harness and model, each premium or open (Scott, 2026-12-05): Claude Code or pi, on Opus 5.5 or on Studio's Qwen. The validator seat, Claude Code on Sonnet 5.5 (AI-017), runs beside them. Rigs A to C ran from night one, and rig D joined on 2026-12-05.
 
 | Rig | Harness | Model | Compares |
 | --- | --- | --- | --- |
 | A | Claude Code | Opus 5.5, API | Harness, against B |
 | B | pi | Opus 5.5, API | Shared rig |
 | C | pi | Qwen3.8-Flash-Next on Studio's oMLX (`coder`) | Model, against B |
+| D | Claude Code | Qwen3.8-Flash-Next on Studio's oMLX (`coder`) | Harness, against C; model, against A |
+
+Rig D's proxy key, `rig-d`, has a $1 budget and may call only `coder`. Claude Code also calls a small, fast model for background work, and on that key those calls are refused before they reach a paid API. Rig D shares Studio's oMLX with rig C, so each may wait for the other, and the record's queue wait shows how long.
 
 pi is the open harness because it runs both Anthropic's models and the local ones, and OpenRig supports it through its RPC runner, so it carries into the framework weeks. AX runs any image, so it places no limit on harnesses.
 
