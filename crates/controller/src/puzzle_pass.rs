@@ -37,10 +37,11 @@ use std::time::{Duration, Instant};
 
 use acceptance::Suite;
 use controller::github::GhCli;
+use controller::usage::{Prices, RunContext, harness_version, lines_of_rust, unpriced_row, utc_rfc3339};
 use controller::{
     Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, PLAN_FILE, PartTower, PartState, PartThread, PlanFacts, Posted, REAL_CASE, RigRerun,
     RunResult, RunSpec, RunStatus, SolverPlan, may_start_run, plan_failure, plan_part, post_result_with_retry,
-    post_stuck, puzzle_result, rerun_feedback, run_suite_with_failures, solve_branch,
+    post_stuck, puzzle_result, rerun_feedback, run_suite_timed, solve_branch,
 };
 use factory_core::{PuzzleIssue, ResultComment, Rig, RigConfig};
 use serde_json::{Value, json};
@@ -139,10 +140,50 @@ fn list_puzzle_issues(state: &str) -> Result<Vec<Listed>, String> {
         .collect())
 }
 
-/// The record's mode for a puzzle issue's rows: `backfill` when the issue
-/// carries the `backfill` label, else `live` (docs/plan.md#record).
-fn mode_of(labels: &[String]) -> &'static str {
-    if labels.iter().any(|l| l == BACKFILL_LABEL) { "backfill" } else { "live" }
+/// The record's mode for a puzzle issue's rows: `dry-run` for a dry run on a
+/// past year's puzzle, `backfill` when the issue carries the `backfill`
+/// label, else `live` (docs/plan.md#record).
+fn mode_of(labels: &[String], dry_run: bool) -> &'static str {
+    if dry_run {
+        "dry-run"
+    } else if labels.iter().any(|l| l == BACKFILL_LABEL) {
+        "backfill"
+    } else {
+        "live"
+    }
+}
+
+/// The file in a run directory holding the run's times for its record:
+/// `started_at` and `ended_at` in seconds since the Unix epoch, and the
+/// `build_seconds` and `run_seconds` of checking its crate.
+const TIMES_FILE: &str = "times.json";
+
+fn epoch_seconds() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// The run's times so far, or an empty object.
+fn read_times(run_dir: &Path) -> serde_json::Map<String, Value> {
+    match fs::read_to_string(run_dir.join(TIMES_FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()) {
+        Some(Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    }
+}
+
+/// Sets `key` among the run's times. The record still has its other fields
+/// without it, so a failure is logged by the caller, not raised.
+fn set_time(run_dir: &Path, key: &str, value: f64) -> Result<(), String> {
+    let mut m = read_times(run_dir);
+    m.insert(key.into(), json!(value));
+    fs::write(run_dir.join(TIMES_FILE), Value::Object(m).to_string()).map_err(|e| e.to_string())
+}
+
+/// The first of `config/<name>` in the working directory and under
+/// `$AF_HOME/config`, as `load_rigs` looks for `rigs.toml`.
+fn config_text(cfg: &Config, name: &str) -> Option<String> {
+    [PathBuf::from("config").join(name), cfg.home.join("config").join(name)]
+        .iter()
+        .find_map(|p| fs::read_to_string(p).ok())
 }
 
 /// `config/rigs.toml` from the working directory, or from `$AF_HOME/config`.
@@ -279,7 +320,7 @@ impl<'a> Part<'a> {
                 return None;
             }
         };
-        let mode = mode_of(&listed.labels);
+        let mode = mode_of(&listed.labels, issue.dry_run_year().is_some());
         let tower = Mutex::new(PartTower::open(&cfg.home, issue.day, issue.part, issue.dry_run_year()));
         Some(Part { cfg, number: listed.number, issue, rigs, mode, tower })
     }
@@ -562,10 +603,18 @@ impl Part<'_> {
                         let limits = Limits { wall: limits_wall, token_budget: seat.tokens };
                         let rig = seat.rig.name.as_str();
                         let started = Instant::now();
+                        let started_at = epoch_seconds();
                         lock().live_start(rig, now());
                         let r = DockerRunner::for_run(&seat.run_dir)
                             .run_observed(&spec, &limits, &mut |line| lock().live_event(rig, line, now()))
                             .map_err(|e| e.to_string());
+                        // The run's start and end, for its record's wall time.
+                        let ended_at = epoch_seconds().max(started_at);
+                        if let Err(e) = set_time(&seat.run_dir, "started_at", started_at)
+                            .and_then(|()| set_time(&seat.run_dir, "ended_at", ended_at))
+                        {
+                            log(cfg, &format!("{}: {rig} times not kept: {e}", self.item()));
+                        }
                         {
                             let mut t = lock();
                             t.live_end(rig);
@@ -680,6 +729,12 @@ impl Part<'_> {
         for (answer, rigs) in groups {
             if bounds.check(&answer).is_err() {
                 log(self.cfg, &format!("{}: {rigs:?} agree on {answer}, which the bounds rule out", self.item()));
+                continue;
+            }
+            if passed_the_suite(solved.iter().map(|(_, _, c)| c), &answer) {
+                // The answer is at the gate by the suite already; a rig that
+                // failed an example adds nothing to it, and its record keeps
+                // the examples it failed with no path to the gate.
                 continue;
             }
             for name in &rigs {
@@ -994,7 +1049,11 @@ impl Part<'_> {
             image: &self.cfg.puzzle_toolchain_image,
             log: seat.run_dir.join("cargo.log"),
         };
+        let build_started = Instant::now();
         let (built, _) = cargo.cargo(&["build", "--release", "--offline"]).map_err(|e| e.to_string())?;
+        if let Err(e) = set_time(&seat.run_dir, "build_seconds", build_started.elapsed().as_secs_f64()) {
+            log(self.cfg, &format!("{}: {} build time not kept: {e}", self.item(), seat.rig.name));
+        }
         if !built {
             out.verdict = "build-failed".into();
             return Ok(out);
@@ -1014,9 +1073,15 @@ impl Part<'_> {
         // two rigs that agree on it go to the gate by consensus.
         let limit = Duration::from_secs(num_env("AF_SOLUTION_SECONDS", SOLUTION_LIMIT.as_secs()));
         let started = Instant::now();
-        let (report, answer, failed) =
-            run_suite_with_failures(&self.cfg.puzzle_toolchain_image, &binary, &suite, limit, SOLUTION_MEMORY_MB, Some(input))
+        let (report, answer, failed, took) =
+            run_suite_timed(&self.cfg.puzzle_toolchain_image, &binary, &suite, limit, SOLUTION_MEMORY_MB, Some(input))
                 .map_err(|e| e.to_string())?;
+        // The solution runtime is the binary's run on the real input.
+        if let Some(took) = took
+            && let Err(e) = set_time(&seat.run_dir, "run_seconds", took.as_secs_f64())
+        {
+            log(self.cfg, &format!("{}: {} run time not kept: {e}", self.item(), seat.rig.name));
+        }
         log(self.cfg, &format!("{}: {} suite ran in {:.1}s", self.item(), seat.rig.name, started.elapsed().as_secs_f64()));
         out.answer = answer.clone();
         out.examples_failed = examples_failed(&failed);
@@ -1146,13 +1211,14 @@ impl Part<'_> {
             },
             |r| (r.counters.red_first, r.counters.plan_first),
         );
-        let mut row = json!({
+        let mut row = self.run_record(seat, answer);
+        let puzzle = json!({
             "kind": "puzzle", "issue": self.number, "day": self.issue.day, "part": self.issue.part,
-            "role": if seat.validator { "validator" } else { "solver" },
-            "rig": seat.rig.name, "harness": seat.rig.harness, "model": seat.rig.model, "provider": seat.rig.provider,
-            "effort": seat.rig.effort, "run": seat.run, "controller": controller::VERSION, "language": "rust",
-            "mode": self.mode, "ended": now(), "answer": answer, "verdict": verdict, "counters": counters,
+            "run": seat.run, "ended": now(), "verdict": verdict, "counters": counters,
         });
+        if let (Value::Object(m), Value::Object(p)) = (&mut row, puzzle) {
+            m.extend(p);
+        }
         if !seat.validator {
             row["red_first"] = json!(red_first);
             row["gate_path"] = json!(gate_path);
@@ -1161,6 +1227,68 @@ impl Part<'_> {
             if let Value::Object(m) = &mut row {
                 m.extend(PlanFacts::read(&seat.ws).row_fields(self.issue.part));
             }
+        }
+        row
+    }
+
+    /// Every `RunRecord` field of the seat's run (docs/plan.md#record):
+    /// tokens by type and the tool calls from its own stream in its
+    /// harness's format, the cost priced from `config/litellm.yaml` for its
+    /// model, its start, end and wall time, the harness's model time, the
+    /// build and solution times of checking its crate, and the crate's lines
+    /// of Rust. `RunRecord` has no field for cache writes, so the row adds
+    /// `tokens_cache_write`; `tokens_cached` is the cache reads. A run the
+    /// config cannot price keeps every other field, with `cost_usd` null.
+    /// `verdict` is left to the caller, which records what checking found.
+    fn run_record(&self, seat: &Seat, answer: Option<&str>) -> Value {
+        let cfg = self.cfg;
+        let rig = &seat.rig;
+        let stream = fs::read_to_string(seat.run_dir.join(controller::runner::STREAM_FILE)).unwrap_or_default();
+        let times = read_times(&seat.run_dir);
+        let time = |k: &str| times.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.0);
+        let started = time("started_at").unwrap_or_else(epoch_seconds);
+        let ended = time("ended_at").unwrap_or(started).max(started);
+        let dockerfile = fs::read_to_string("images/puzzle/Dockerfile").ok();
+        let ctx = RunContext {
+            harness_version: harness_version(&rig.harness, &stream, dockerfile.as_deref()),
+            controller_version: controller::VERSION.into(),
+            language: "rust".into(),
+            issue_kind: "puzzle".into(),
+            issue_id: format!("{DATA_REPO}#{}", self.number),
+            role: if seat.validator { "validator" } else { "solver" }.into(),
+            started_at: utc_rfc3339(started),
+            ended_at: utc_rfc3339(ended),
+            mode: self.mode.into(),
+        };
+        let (mut record, usage, priced) = match unpriced_row(rig, &ctx, &stream) {
+            Ok(r) => r,
+            Err(e) => {
+                // A harness the controller cannot read: the row keeps what
+                // the controller knows without the stream.
+                log(cfg, &format!("{}: {} stream not counted: {e}", self.item(), rig.name));
+                let empty = Rig { harness: "pi".into(), ..rig.clone() };
+                let (mut r, u, p) = unpriced_row(&empty, &ctx, "").unwrap_or_default();
+                r.harness = rig.harness.clone();
+                (r, u, p)
+            }
+        };
+        let cost = config_text(cfg, "litellm.yaml")
+            .ok_or_else(|| "no config/litellm.yaml".to_string())
+            .and_then(|t| Prices::from_litellm_yaml(&t).map_err(|e| e.to_string()))
+            .and_then(|p| p.cost(&rig.model, &priced).map_err(|e| e.to_string()));
+        if let Err(e) = &cost {
+            log(cfg, &format!("{}: {} run not priced: {e}", self.item(), rig.name));
+        }
+        record.cost_usd = *cost.as_ref().unwrap_or(&0.0);
+        record.answer = answer.map(str::to_string);
+        record.failed_attempts = u64::from(seat.run.saturating_sub(1));
+        record.build_seconds = time("build_seconds").unwrap_or(0.0);
+        record.run_seconds = time("run_seconds").unwrap_or(0.0);
+        record.lines_of_code = if seat.validator { 0 } else { lines_of_rust(&seat.ws) };
+        let mut row = serde_json::to_value(&record).unwrap_or_else(|_| json!({}));
+        row["tokens_cache_write"] = json!(usage.cache_write);
+        if cost.is_err() {
+            row["cost_usd"] = Value::Null;
         }
         row
     }
@@ -1200,6 +1328,11 @@ struct Checked {
     /// The suite cases the binary passed and the suite's size, when the suite has cases.
     suite: Option<(u64, u64)>,
     run: Option<RunResult>,
+}
+
+/// Whether some run of the round sent `answer` to the gate by the suite.
+fn passed_the_suite<'c>(checked: impl IntoIterator<Item = &'c Checked>, answer: &str) -> bool {
+    checked.into_iter().any(|c| c.gate_path == Some("suite") && c.answer.as_deref() == Some(answer))
 }
 
 /// The names of the suite cases among `failed`, leaving out the real input.
@@ -1411,11 +1544,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_suite_path_with_the_same_answer_counts_as_passed() {
+        let c = |path: Option<&'static str>, a: &str| Checked { gate_path: path, answer: Some(a.into()), ..Checked::default() };
+        assert!(passed_the_suite(&[c(None, "42"), c(Some("suite"), "42")], "42"));
+        assert!(!passed_the_suite(&[c(Some("consensus"), "42"), c(Some("suite"), "41")], "42"));
+        assert!(!passed_the_suite(&[], "42"));
+    }
+
+    #[test]
     fn a_backfill_label_makes_the_mode_backfill() {
         let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(mode_of(&l(&["puzzle", "day-03", "part-1", "backfill"])), "backfill");
-        assert_eq!(mode_of(&l(&["puzzle", "day-03", "part-1"])), "live");
-        assert_eq!(mode_of(&l(&["backfill-later"])), "live");
+        assert_eq!(mode_of(&l(&["puzzle", "day-03", "part-1", "backfill"]), false), "backfill");
+        assert_eq!(mode_of(&l(&["puzzle", "day-03", "part-1"]), false), "live");
+        assert_eq!(mode_of(&l(&["puzzle", "day-03", "part-1"]), true), "dry-run");
+        assert_eq!(mode_of(&l(&["backfill-later"]), false), "live");
     }
 
     #[test]

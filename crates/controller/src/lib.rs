@@ -44,7 +44,9 @@ pub use part::{
 pub use retry::{
     COMMENT_RETRY_DELAY, GitRemote, Pushed, Remote, post_result_with_retry, push_branch, push_command, retry_allowed,
 };
-pub use puzzle::{apply_verdict, failed_case, puzzle_result, run_suite_in_container, run_suite_with_failures};
+pub use puzzle::{
+    apply_verdict, failed_case, puzzle_result, run_suite_in_container, run_suite_timed, run_suite_with_failures,
+};
 pub use runner::{
     DockerRunner, Limits, RunResult, RunSpec, RunStatus, Runner, check_limits,
     solver_container_command,

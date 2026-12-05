@@ -363,8 +363,19 @@ pub fn parse_utc(s: &str) -> Result<f64, Error> {
 /// (model time, the answer, the verdict, build time and the rest) start at
 /// zero or absent, for the controller and the gate to fill in.
 pub fn run_row(rig: &Rig, prices: &Prices, ctx: &RunContext, stream: &str) -> Result<RunRecord, Error> {
+    let (mut row, _, priced) = unpriced_row(rig, ctx, stream)?;
+    row.cost_usd = prices.cost(&rig.model, &priced)?;
+    RunRecord::from_jsonl(&row.to_jsonl()).map_err(|e| Error::Usage(format!("the row would not read back: {e}")))?;
+    Ok(row)
+}
+
+/// The run's record row as [`run_row`] fills it, with a cost of 0.0 for the
+/// caller to price, the usage by type, and the usage it is priced on. A
+/// caller that cannot price the run (no proxy config, or a model it does not
+/// list) still has every other field.
+pub fn unpriced_row(rig: &Rig, ctx: &RunContext, stream: &str) -> Result<(RunRecord, Usage, Usage), Error> {
     let (usage, priced) = usage_of(&rig.harness, stream)?;
-    let cost_usd = prices.cost(&rig.model, &priced)?;
+    let cost_usd = 0.0;
     let counters = Counters::from_stream(stream);
     let start = parse_utc(&ctx.started_at)?;
     let end = parse_utc(&ctx.ended_at)?;
@@ -387,7 +398,7 @@ pub fn run_row(rig: &Rig, prices: &Prices, ctx: &RunContext, stream: &str) -> Re
         started_at: ctx.started_at.clone(),
         ended_at: ctx.ended_at.clone(),
         wall_seconds: end - start,
-        model_seconds: 0.0,
+        model_seconds: model_seconds(&rig.harness, stream),
         queue_wait_seconds: None,
         tokens_input: usage.input,
         tokens_cached: usage.cache_read,
@@ -406,7 +417,91 @@ pub fn run_row(rig: &Rig, prices: &Prices, ctx: &RunContext, stream: &str) -> Re
         mode: ctx.mode.clone(),
     };
     RunRecord::from_jsonl(&row.to_jsonl()).map_err(|e| Error::Usage(format!("the row would not read back: {e}")))?;
-    Ok(row)
+    Ok((row, usage, priced))
+}
+
+/// The run's model time in seconds, from the harness's own figure where it
+/// reports one: Claude Code's `duration_api_ms` on its last `result` event.
+/// pi and Codex report none, so theirs is 0.0.
+pub fn model_seconds(harness: &str, stream: &str) -> f64 {
+    if harness != "claude-code" {
+        return 0.0;
+    }
+    stream
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+        .filter(|e| e.get("type").and_then(Value::as_str) == Some("result"))
+        .filter_map(|e| e.get("duration_api_ms").and_then(Value::as_f64))
+        .filter(|ms| ms.is_finite() && *ms >= 0.0)
+        .last()
+        .map_or(0.0, |ms| ms / 1000.0)
+}
+
+/// The harness's version: the one its stream reports (Claude Code's init
+/// event carries `claude_code_version`), or else the version the puzzle
+/// image pins in its `Dockerfile` (`CLAUDE_CODE_VERSION`, `PI_VERSION`,
+/// `CODEX_VERSION`), or else empty.
+pub fn harness_version(harness: &str, stream: &str, dockerfile: Option<&str>) -> String {
+    if harness == "claude-code"
+        && let Some(v) = stream
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+            .find_map(|e| e.get("claude_code_version").and_then(Value::as_str).map(str::to_string))
+    {
+        return v;
+    }
+    let arg = match harness {
+        "claude-code" => "CLAUDE_CODE_VERSION",
+        "pi" => "PI_VERSION",
+        "codex" => "CODEX_VERSION",
+        _ => return String::new(),
+    };
+    dockerfile
+        .into_iter()
+        .flat_map(str::lines)
+        .filter_map(|l| l.trim().strip_prefix("ARG ")?.trim().strip_prefix(arg)?.strip_prefix('='))
+        .map(|v| unquote(v).to_string())
+        .next()
+        .unwrap_or_default()
+}
+
+/// The non-blank lines of every `.rs` file under `dir`, leaving out `target`
+/// and hidden directories. A directory that cannot be read counts 0.
+pub fn lines_of_rust(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut n = 0;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Ok(t) = e.file_type() else { continue };
+        if t.is_dir() {
+            if name != "target" && !name.starts_with('.') {
+                n += lines_of_rust(&e.path());
+            }
+        } else if t.is_file() && name.ends_with(".rs") {
+            let text = std::fs::read_to_string(e.path()).unwrap_or_default();
+            n += text.lines().filter(|l| !l.trim().is_empty()).count() as u64;
+        }
+    }
+    n
+}
+
+/// Seconds since the Unix epoch as RFC 3339 in UTC with milliseconds,
+/// ending in `Z`.
+pub fn utc_rfc3339(secs: f64) -> String {
+    let ms = (secs * 1000.0).round() as i64;
+    let (s, ms) = (ms.div_euclid(1000), ms.rem_euclid(1000));
+    let (days, rem) = (s.div_euclid(86_400), s.rem_euclid(86_400));
+    // Howard Hinnant's `civil_from_days`.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{ms:03}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
 #[cfg(test)]
@@ -446,6 +541,71 @@ mod tests {
         let p = Prices::from_litellm_yaml(yaml).unwrap();
         assert_eq!(p.models.len(), 1);
         assert_eq!(p.models["m"].input, 0.5);
+    }
+
+    #[test]
+    fn model_time_is_claude_codes_api_time_and_zero_where_the_harness_reports_none() {
+        let s = "{\"type\":\"system\",\"subtype\":\"init\"}\n{\"type\":\"result\",\"duration_ms\":9000,\"duration_api_ms\":4200}\n";
+        assert_eq!(model_seconds("claude-code", s), 4.2);
+        assert_eq!(model_seconds("claude-code", "{\"type\":\"result\"}\n"), 0.0);
+        assert_eq!(model_seconds("pi", "{\"type\":\"agent_end\"}\n"), 0.0);
+        assert_eq!(model_seconds("codex", "{\"type\":\"turn.completed\"}\n"), 0.0);
+    }
+
+    #[test]
+    fn the_harness_version_comes_from_the_stream_or_else_the_image_pin() {
+        let dockerfile = "ARG CLAUDE_CODE_VERSION=2.1.336\nARG PI_VERSION=0.73.1\nARG CODEX_VERSION=0.174.0\n";
+        let init = "{\"type\":\"system\",\"subtype\":\"init\",\"claude_code_version\":\"2.1.400\"}\n";
+        assert_eq!(harness_version("claude-code", init, Some(dockerfile)), "2.1.400");
+        assert_eq!(harness_version("claude-code", "", Some(dockerfile)), "2.1.336");
+        assert_eq!(harness_version("pi", "", Some(dockerfile)), "0.73.1");
+        assert_eq!(harness_version("codex", "", Some(dockerfile)), "0.174.0");
+        assert_eq!(harness_version("pi", "", None), "");
+        assert_eq!(harness_version("other", "", Some(dockerfile)), "");
+    }
+
+    #[test]
+    fn lines_of_code_count_non_blank_rust_lines_outside_target() {
+        let dir = std::env::temp_dir().join(format!("usage-loc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("day05/src")).unwrap();
+        std::fs::create_dir_all(dir.join("target/debug")).unwrap();
+        std::fs::write(dir.join("day05/src/main.rs"), "fn main() {\n\n   \n\t\n    go();\n}\n").unwrap();
+        std::fs::write(dir.join("day05/src/lib.rs"), "pub fn go() {}\n").unwrap();
+        std::fs::write(dir.join("README.md"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join("target/debug/build.rs"), "fn x() {}\n").unwrap();
+        assert_eq!(lines_of_rust(&dir), 4);
+        assert_eq!(lines_of_rust(&dir.join("missing")), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn times_render_as_rfc3339_in_utc_and_read_back() {
+        assert_eq!(utc_rfc3339(0.0), "1970-01-01T00:00:00.000Z");
+        let t = parse_utc("2028-02-29T23:59:58.250Z").unwrap();
+        assert_eq!(utc_rfc3339(t), "2028-02-29T23:59:58.250Z");
+        assert_eq!(parse_utc(&utc_rfc3339(1_796_446_950.5)).unwrap(), 1_796_446_950.5);
+    }
+
+    #[test]
+    fn an_unpriced_row_is_the_full_row_without_its_cost() {
+        let rig = Rig { name: "r".into(), harness: "pi".into(), model: "unlisted".into(), provider: "litellm".into(), effort: None };
+        let ctx = RunContext {
+            controller_version: "0.1.0".into(),
+            language: "rust".into(),
+            issue_kind: "puzzle".into(),
+            issue_id: "x#1".into(),
+            role: "solver".into(),
+            started_at: "2026-12-05T05:00:00Z".into(),
+            ended_at: "2026-12-05T05:00:03Z".into(),
+            mode: "live".into(),
+            ..RunContext::default()
+        };
+        let s = r#"{"type":"message_end","message":{"role":"assistant","usage":{"input":3,"output":4,"cacheRead":5,"cacheWrite":6}}}"#;
+        let (row, usage, priced) = unpriced_row(&rig, &ctx, s).unwrap();
+        assert_eq!((row.tokens_input, row.tokens_cached, row.tokens_output, row.wall_seconds), (3, 5, 4, 3.0));
+        assert_eq!((usage.cache_write, priced.cache_write), (6, 6));
+        assert!(run_row(&rig, &Prices::default(), &ctx, s).is_err());
     }
 
     #[test]
