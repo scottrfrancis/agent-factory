@@ -5,3 +5,9 @@ members = ["crates/factory-core", "crates/acceptance", "crates/poller", "crates/
 [workspace.package]
 edition = "2024"
 license = "MIT"
+
+# The profile `cargo mutants` builds with (docs/plan.md#controller): no debug
+# information, so each mutant builds and links faster.
+[profile.mutants]
+inherits = "test"
+debug = false

@@ -5,7 +5,8 @@
 //! the next build issue, runs the validator and then rig A in containers on
 //! the rigs' network, checks that the acceptance tests fail on the base
 //! commit, that the solver left them alone and that the workspace passes,
-//! pushes the branch and comments the result for hasami's gate. As it goes
+//! pushes the branch and comments the result for hasami's gate, and then runs
+//! the mutation report on the lines the build changed. As it goes
 //! it rewrites `~/af/status/` for the Control Tower: the line, the build's
 //! state, the run in progress, the time in each stage and the attempt's event.
 //!
@@ -24,9 +25,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod puzzle_pass;
 
 use controller::github::GhCli;
+use controller::mutation::{MutationHost, MutationRun, container_command, diff_args, run_with_limit};
 use controller::{
     BuildAction, BuildTower, DockerRunner, Error, IssueView, Limits, Posted, RunResult, RunSpec, Runner,
-    TestExecutor, append_cargo_output, may_start_run, next_build_action, post_result, tests_unchanged, verify_red,
+    TestExecutor, append_cargo_output, may_start_run, next_build_action, post_result, post_then_mutate, tests_unchanged,
+    verify_red,
 };
 use factory_core::thread::is_test_path;
 use factory_core::{ResultComment, Rig};
@@ -181,6 +184,77 @@ impl TestExecutor for DockerCargo<'_> {
         let result = self.workspace_passes(tests);
         git(self.ws, &["checkout", "-q", "-"]).map_err(Error::Executor)?;
         result
+    }
+}
+
+/// The mutation pass's host: git in the workspace, `cargo mutants` in the
+/// toolchain image with no network, and `gh` with Scott's login for the
+/// hardening issue.
+struct DockerMutation<'a> {
+    ws: &'a Path,
+    image: &'a str,
+    /// The container's name, so a run past its limit can be killed whole.
+    name: String,
+}
+
+/// Extra time the host gives the container past the limit `timeout` enforces
+/// inside it, to write its partial report.
+const MUTATION_GRACE: Duration = Duration::from_secs(60);
+
+impl MutationHost for DockerMutation<'_> {
+    fn diff(&self, base: &str, commit: &str) -> Result<String, Error> {
+        let args = diff_args(base, commit);
+        let out = Command::new("git")
+            .args(&args)
+            .current_dir(self.ws)
+            .stdin(Stdio::null())
+            .stderr(Stdio::inherit())
+            .output()
+            .map_err(|e| Error::Executor(format!("git diff: {e}")))?;
+        if !out.status.success() {
+            return Err(Error::Executor(format!("git diff exited {}", out.status)));
+        }
+        String::from_utf8(out.stdout).map_err(|_| Error::Executor("git diff printed invalid UTF-8".into()))
+    }
+
+    fn run_mutants(&self, commit: &str, diff: &str, limit: Duration) -> Result<MutationRun, Error> {
+        git(self.ws, &["checkout", "-q", commit]).map_err(Error::Executor)?;
+        let target = self.ws.join("target");
+        fs::create_dir_all(&target).map_err(|e| Error::Executor(format!("{}: {e}", target.display())))?;
+        let _ = fs::remove_dir_all(target.join("mutants.out"));
+        let diff_file = target.join("build.diff");
+        fs::write(&diff_file, diff).map_err(|e| Error::Executor(format!("{}: {e}", diff_file.display())))?;
+        let argv = container_command(self.image, &self.name, self.ws, &diff_file, limit);
+        let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+        let started = Instant::now();
+        let out = run_with_limit(&argv[0], &args, limit + MUTATION_GRACE)?;
+        if out.timed_out {
+            let _ = sh("docker", &["kill", &self.name], None);
+        }
+        let missed = fs::read_to_string(target.join("mutants.out/missed.txt")).unwrap_or_default();
+        Ok(MutationRun { missed, timed_out: out.timed_out || started.elapsed() >= limit })
+    }
+
+    fn open_issue(&self, title: &str, body: &str) -> Result<(), Error> {
+        use std::io::Write;
+        let mut child = Command::new("gh")
+            .args(["issue", "create", "--repo", REPO, "--title", title, "--body-file", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| Error::Github(format!("gh: {e}")))?;
+        child
+            .stdin
+            .take()
+            .expect("stdin is piped")
+            .write_all(body.as_bytes())
+            .map_err(|e| Error::Github(format!("gh stdin: {e}")))?;
+        let status = child.wait().map_err(|e| Error::Github(format!("gh: {e}")))?;
+        if !status.success() {
+            return Err(Error::Github(format!("gh issue create exited {status}")));
+        }
+        Ok(())
     }
 }
 
@@ -354,6 +428,25 @@ impl Run<'_> {
             log(cfg, &format!("{id} attempt {attempt}: result commented on #{}", self.issue));
         }
         self.tower.borrow_mut().state("gate");
+
+        // The gate has its comment; now the mutation report on the lines the
+        // build changed. It decides nothing, so its failure is recorded, not
+        // raised: the result already stands.
+        let host = DockerMutation { ws, image: &cfg.toolchain_image, name: format!("af-{id}-{attempt}-mutants") };
+        let mutation = match post_then_mutate(&gh, &host, self.issue, id, &comment) {
+            Ok(report) => {
+                log(cfg, &format!(
+                    "{id} attempt {attempt}: mutation report, {} survivors{}",
+                    report.survivors.len(),
+                    if report.timed_out { ", stopped at the limit" } else { "" }
+                ));
+                report.to_json()
+            }
+            Err(e) => {
+                log(cfg, &format!("{id} attempt {attempt}: mutation report failed: {e}"));
+                json!({ "error": e.to_string() })
+            }
+        };
         let counters = |r: &RunResult| json!({
             "status": format!("{:?}", r.status), "turns": r.counters.turns, "tool_calls": r.counters.tool_calls,
             "test_runs": r.counters.test_runs, "failed_builds": r.counters.failed_builds,
@@ -362,6 +455,7 @@ impl Run<'_> {
         let row = json!({
             "id": id, "attempt": attempt, "base": base, "commit": commit, "branch": branch,
             "controller": controller::VERSION, "validator": counters(&v), "solver": counters(&s),
+            "mutation": mutation,
         });
         append(&cfg.home.join("records/bootstrap.jsonl"), &row.to_string())
     }

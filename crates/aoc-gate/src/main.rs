@@ -2,7 +2,7 @@
 //! checks the next build result in the factory repo, and `puzzle` checks the
 //! next puzzle result in the data repo. One pass per run. It wires the real
 //! clean container (Docker with the toolchain image and no network), `gh`,
-//! git, `cargo mutants` and `aoc-intake part2` into the library, and prints
+//! git and `aoc-intake part2` into the library, and prints
 //! one validated word: the verdict, `idle`, `stopped` or `failed`. After each
 //! pass it rewrites `~/af/status/` for the Control Tower: the line, the job's
 //! last run, and the checked item's state from the verdict word.
@@ -26,7 +26,7 @@ use aoc_client::{Client, Curl, Fetch, Request, Response};
 use aoc_gate::status::{Checked, report};
 use aoc_gate::{
     BuildChecks, BuildJob, Change, ChangeKind, Checkout, DryRunIntake, DryRunJob, Error, Gate, Github, Intake, Mutant,
-    PuzzleJob, RunOutput, Sandbox, ThreadComment, known_answer, other_candidates, parse_missed, pending_result,
+    PuzzleJob, RunOutput, Sandbox, ThreadComment, known_answer, other_candidates, pending_result,
 };
 use factory_core::{BuildIssue, HASAMI_ACCOUNT, PuzzleIssue, SCOTT_ACCOUNT};
 use serde_json::Value;
@@ -440,19 +440,11 @@ impl BuildChecks for GitChecks {
         Ok(self.cargo(&["test", "--offline", "--workspace", "-q"])?.0)
     }
 
-    fn mutants(&self, commit: &str, crates: &[String]) -> Result<Vec<Mutant>, Error> {
-        debug_assert_eq!(commit, self.commit);
-        self.checkout(Checkout::Commit, &[])?;
-        let mut args = vec!["mutants", "--no-shuffle", "--output", "/work/target"];
-        for c in crates {
-            args.push("--package");
-            args.push(c);
-        }
-        // cargo mutants exits non-zero when mutants survive; read its report.
-        self.cargo(&args)?;
-        let missed = self.work.join("target/mutants.out/missed.txt");
-        let text = fs::read_to_string(&missed).map_err(|e| host(&format!("{}: {e}", missed.display())))?;
-        Ok(parse_missed(&text))
+    /// The mutation report runs on dev, in the controller, since it decides
+    /// nothing and hasami's one disk is a laptop hard drive: the gate's report
+    /// is empty, and a merge never waits for `cargo mutants`.
+    fn mutants(&self, _commit: &str, _crates: &[String]) -> Result<Vec<Mutant>, Error> {
+        Ok(Vec::new())
     }
 }
 

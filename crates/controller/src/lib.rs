@@ -6,12 +6,15 @@
 //! containers. The puzzle path checks a solver's binary only through the
 //! acceptance runner's container, turns hasami's rejections into bounds, and
 //! comments only an answer whose binary passes the whole suite. The build path
-//! follows docs/plan.md#how-a-build-issue-runs. The binary in `main.rs` wires
+//! follows docs/plan.md#how-a-build-issue-runs, and after the result comment
+//! [`post_then_mutate`] runs the mutation report on the lines the build
+//! changed (the [`mutation`] module). The binary in `main.rs` wires
 //! the real `gh`, Docker and clock into these pieces.
 
 pub mod build;
 pub mod error;
 pub mod github;
+pub mod mutation;
 pub mod part;
 pub mod puzzle;
 pub mod runner;
@@ -24,6 +27,7 @@ pub use build::{
 };
 pub use error::Error;
 pub use github::{Github, Posted, post_result};
+pub use mutation::post_then_mutate;
 pub use part::{MAX_RUNS, PartPlan, PartState, PartThread, RunState, SolverPlan, plan_part, solve_branch};
 pub use puzzle::{apply_verdict, puzzle_result, run_suite_in_container};
 pub use runner::{

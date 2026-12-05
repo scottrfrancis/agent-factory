@@ -5,7 +5,9 @@
 //! binary on its own copy of the input, and submits the answer to AoC only
 //! when the binary prints the answer dev commented. For a build issue it runs
 //! the red and green checks of "How a build issue runs" and merges in place of
-//! submitting, then runs `cargo mutants` on the crates the build changed.
+//! submitting. The mutation report runs on dev, in the controller; the gate
+//! keeps its [`BuildChecks::mutants`] seam, and the program's wiring of it
+//! returns an empty report, so a merge never waits for `cargo mutants`.
 //!
 //! Every effect sits behind an object-safe trait ([`Sandbox`], [`Github`],
 //! [`Intake`], [`BuildChecks`], and the AoC client's `Fetch`), a Strategy the
@@ -29,7 +31,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub use dryrun::{DryRunIntake, judge, known_answer};
-pub use build::{critical, crates_changed, out_of_scope, parse_missed};
+pub use build::{crates_changed, out_of_scope};
 pub use state::{LEDGER_FILE, RECORD_FILE, STOP_FILE};
 pub use thread::{ThreadComment, other_candidates, pending_result};
 
@@ -164,13 +166,10 @@ pub enum Checkout {
     Commit,
 }
 
-/// A mutant `cargo mutants` made that the tests did not catch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Mutant {
-    pub file: String,
-    pub line: u32,
-    pub description: String,
-}
+/// A mutant `cargo mutants` made that the tests did not catch. The type, the
+/// critical rule and the `missed.txt` parser live in `factory-core`, shared
+/// with the controller on dev, which runs the mutation report.
+pub use factory_core::mutants::{Mutant, critical, parse_missed};
 
 /// The git, container and cargo seam for build issues.
 pub trait BuildChecks {
@@ -181,7 +180,8 @@ pub trait BuildChecks {
     fn acceptance_passes(&self, checkout: Checkout, tests: &[String]) -> Result<bool, Error>;
     fn workspace_builds(&self, commit: &str) -> Result<bool, Error>;
     fn workspace_passes(&self, commit: &str) -> Result<bool, Error>;
-    /// The surviving mutants of `cargo mutants` on `crates`.
+    /// The surviving mutants on `crates`. The `aoc-gate` program returns none:
+    /// the mutation report runs on dev (docs/plan.md#gate).
     fn mutants(&self, commit: &str, crates: &[String]) -> Result<Vec<Mutant>, Error>;
 }
 

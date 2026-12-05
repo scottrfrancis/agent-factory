@@ -1,7 +1,9 @@
 //! The build path: the red and green checks of "How a build issue runs",
-//! the scope rules, the merge, and `cargo mutants` on the changed crates.
+//! the scope rules, the merge, and the hardening issue for the survivors the
+//! [`BuildChecks::mutants`] seam reports.
 
 use factory_core::Verdict;
+use factory_core::mutants::{critical, hardening_issue};
 use factory_core::thread::{is_branch, is_build_id, is_hash, is_rig_name, is_test_path};
 use serde_json::json;
 
@@ -17,9 +19,6 @@ const PROTECTED_DIRS: [&str; 4] = [".github/", "seed/", "images/", "docs/"];
 /// Single files with the same role.
 const PROTECTED_FILES: [&str; 5] =
     ["CLAUDE.md", "AGENTS.md", ".gitignore", "config/litellm.yaml", "config/proxy-compose.yaml"];
-/// Words in a survivor's file or description that place it in a parser, a
-/// bound or the runner, which gets a hardening issue.
-const CRITICAL_MARKERS: [&str; 6] = ["parse", "bound", "runner", "classify", "filter", "thread.rs"];
 /// The steps after the checks pass, each noted in the ledger once done.
 const AFTER_ACCEPT: [&str; 4] = ["merged", "closed", "verdict", "hardening"];
 
@@ -53,12 +52,6 @@ pub fn crates_changed(changes: &[Change]) -> Vec<String> {
     crates.sort();
     crates.dedup();
     crates
-}
-
-/// Whether a surviving mutant sits in a parser, a bound or the runner.
-pub fn critical(m: &Mutant) -> bool {
-    let text = format!("{} {}", m.file, m.description).to_lowercase();
-    CRITICAL_MARKERS.iter().any(|w| text.contains(w))
 }
 
 impl Gate {
@@ -144,7 +137,7 @@ impl Gate {
                 _ => {
                     let critical: Vec<&Mutant> = survivors.iter().filter(|m| critical(m)).collect();
                     if !critical.is_empty() {
-                        let (title, body) = hardening_issue(job, &critical);
+                        let (title, body) = hardening_issue(&job.id, &job.result.commit, &critical);
                         gh.open_issue(&title, &body)?;
                     }
                 }
@@ -195,19 +188,6 @@ fn pr_title(job: &BuildJob) -> String {
     format!("feat({}): {rest}", job.id)
 }
 
-fn hardening_issue(job: &BuildJob, survivors: &[&Mutant]) -> (String, String) {
-    let title = format!("Harden the tests after {}: surviving mutants", job.id);
-    let mut body = format!(
-        "`cargo mutants` on {} at {} left mutants alive in a parser, a bound or the runner. \
-         The build merged; these need tests that kill them.\n\n",
-        job.id, job.result.commit
-    );
-    for m in survivors {
-        body.push_str(&format!("- `{}:{}`: {}\n", m.file, m.line, m.description));
-    }
-    (title, body)
-}
-
 /// Checks every field the gate passes to git and `gh`, and returns the test paths.
 fn validate(job: &BuildJob) -> Result<Vec<String>, Error> {
     let r = &job.result;
@@ -227,42 +207,12 @@ fn validate(job: &BuildJob) -> Result<Vec<String>, Error> {
     Ok(tests)
 }
 
-/// Reads `cargo mutants`' `missed.txt`, one survivor a line, as
-/// `<file>:<line>:<column>: <description>` (the column is optional).
-pub fn parse_missed(text: &str) -> Vec<Mutant> {
-    text.lines()
-        .filter_map(|l| {
-            let (file, rest) = l.trim().split_once(':')?;
-            let (line, rest) = rest.split_once(':')?;
-            let line: u32 = line.parse().ok()?;
-            let rest = match rest.split_once(':') {
-                Some((col, desc)) if !col.is_empty() && col.bytes().all(|b| b.is_ascii_digit()) => desc,
-                _ => rest,
-            };
-            let description = rest.trim().to_string();
-            (!file.is_empty() && !description.is_empty()).then(|| Mutant { file: file.to_string(), line, description })
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn change(path: &str, kind: ChangeKind) -> Change {
         Change { path: path.into(), kind }
-    }
-
-    #[test]
-    fn missed_lines_parse_with_or_without_a_column() {
-        let text = "crates/a/src/lib.rs:12:5: replace >= with > in f\ncrates/b/src/x.rs:7: replace g -> bool with true\n\nnoise\n";
-        assert_eq!(
-            parse_missed(text),
-            vec![
-                Mutant { file: "crates/a/src/lib.rs".into(), line: 12, description: "replace >= with > in f".into() },
-                Mutant { file: "crates/b/src/x.rs".into(), line: 7, description: "replace g -> bool with true".into() },
-            ]
-        );
     }
 
     #[test]
@@ -287,14 +237,5 @@ mod tests {
             change("Cargo.toml", ChangeKind::Modified),
         ];
         assert_eq!(crates_changed(&changes), vec!["a".to_string(), "b".to_string()]);
-    }
-
-    #[test]
-    fn survivors_in_parsers_bounds_and_runners_are_critical() {
-        let m = |file: &str, d: &str| Mutant { file: file.into(), line: 1, description: d.into() };
-        assert!(critical(&m("crates/acceptance/src/bounds.rs", "x")));
-        assert!(critical(&m("crates/factory-core/src/thread.rs", "x")));
-        assert!(critical(&m("crates/x/src/lib.rs", "replace parse_part -> Option<u8> with None")));
-        assert!(!critical(&m("crates/x/src/lib.rs", "replace + with - in total")));
     }
 }
