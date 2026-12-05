@@ -26,6 +26,9 @@ pub enum Error {
     /// A `gh` call failed.
     #[error("github: {0}")]
     Github(String),
+    /// A stream, a price list or a run's times that cannot make a record row.
+    #[error("usage: {0}")]
+    Usage(String),
     /// A file or process could not be read, written or started.
     #[error("{context}: {source}")]
     Io {

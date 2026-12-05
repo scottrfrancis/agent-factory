@@ -22,6 +22,7 @@ pub mod retry;
 pub mod runner;
 pub mod stream;
 pub mod tower;
+pub mod usage;
 
 pub use build::{
     BuildAction, IssueView, append_cargo_output, Rerun, TestExecutor, may_start_run, next_build_action, rerun_decision,
