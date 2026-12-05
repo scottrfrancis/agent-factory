@@ -516,7 +516,7 @@ fixtures/real/        AoC pages recorded for the client's tests
 
 ## Rigs
 
-Four solver rigs form a two-by-two of harness and model, each premium or open (Scott, 2026-12-05): Claude Code or pi, on Opus 5.5 or on Studio's Qwen. The validator seat, Claude Code on Sonnet 5.5 (AI-017), runs beside them. Rigs A to C ran from night one, and rig D joined on 2026-12-05.
+Four solver rigs form a two-by-two of harness and model, each premium or open (Scott, 2026-12-05): Claude Code or pi, on Opus 5.5 or on Studio's Qwen. The validator seat, Claude Code on Sonnet 5.5 (AI-017), runs beside them. Rigs A to C ran from night one, and rig D joined on 2026-12-05. Rigs E and F (Scott, 2026-12-05) bring open-weight frontier models from Ollama's cloud, which Scott's subscription serves through dev-ai's Ollama: E runs pi on Moonshot's Kimi K3, so it compares with B and C on the model alone, and F runs Codex, OpenAI's open-source agent CLI, on Z.ai's GLM-5.4, a third vendor's harness.
 
 | Rig | Harness | Model | Compares |
 | --- | --- | --- | --- |
@@ -524,8 +524,10 @@ Four solver rigs form a two-by-two of harness and model, each premium or open (S
 | B | pi | Opus 5.5, API | Shared rig |
 | C | pi | Qwen3.8-Flash-Next on Studio's oMLX (`coder`) | Model, against B |
 | D | Claude Code | Qwen3.8-Flash-Next on Studio's oMLX (`coder`) | Harness, against C; model, against A |
+| E | pi | Kimi K3 on Ollama's cloud (`kimi-k3`) | Model, against B and C |
+| F | Codex | GLM-5.4 on Ollama's cloud (`glm-5.4`) | A third harness; joins with [B-36](#codex-harness) |
 
-Rig D's proxy key, `rig-d`, has a $1 budget and may call only `coder`. Claude Code also calls a small, fast model for background work, and on that key those calls are refused before they reach a paid API. Rig D shares Studio's oMLX with rig C, so each may wait for the other, and the record's queue wait shows how long.
+Rig D's proxy key, `rig-d`, has a $1 budget and may call only `coder`. Claude Code also calls a small, fast model for background work, and on that key those calls are refused before they reach a paid API. Rig D shares Studio's oMLX with rig C, so each may wait for the other, and the record's queue wait shows how long. Rigs E and F reach Ollama's cloud through the proxy aliases `kimi-k3` and `glm-5.4`, whose prices are Ollama's list prices, so the record prices their runs. Their keys, `rig-e` and `rig-f`, may call only their own model, with budgets of $15 and $10. The subscription's monthly credits pay for the tokens, and Ollama's plan allows a set number of concurrent requests, three on Pro.
 
 pi is the open harness because it runs both Anthropic's models and the local ones, and OpenRig supports it through its RPC runner, so it carries into the framework weeks. AX runs any image, so it places no limit on harnesses.
 
