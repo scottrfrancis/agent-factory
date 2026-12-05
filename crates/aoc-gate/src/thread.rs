@@ -13,18 +13,27 @@ pub struct ThreadComment {
     pub body: String,
 }
 
-/// The newest result comment that no later verdict answers.
+/// The result the gate takes next. For a puzzle, the oldest result comment
+/// that no later verdict answers, first past the post (docs/plan.md#gate).
+/// For a build issue, the newest result, since a retry replaces the earlier
+/// one, unless a later verdict answers it.
 pub fn pending_result(comments: &[ThreadComment]) -> Option<ResultComment> {
-    let (at, result) = comments
+    let results: Vec<(usize, ResultComment)> = comments
         .iter()
         .enumerate()
-        .rev()
-        .find_map(|(i, c)| ResultComment::parse(&c.author, &c.body).ok().map(|r| (i, r)))?;
-    let answered = comments[at + 1..]
-        .iter()
-        .filter_map(|c| Verdict::parse(&c.author, &c.body).ok())
-        .any(|v| v.commit == result.commit);
-    (!answered).then_some(result)
+        .filter_map(|(i, c)| ResultComment::parse(&c.author, &c.body).ok().map(|r| (i, r)))
+        .collect();
+    let answered = |at: usize, commit: &str| {
+        comments[at + 1..]
+            .iter()
+            .filter_map(|c| Verdict::parse(&c.author, &c.body).ok())
+            .any(|v| v.commit == commit)
+    };
+    let (at, newest) = results.last()?;
+    if newest.kind == "build" {
+        return (!answered(*at, &newest.commit)).then(|| newest.clone());
+    }
+    results.into_iter().find(|(at, r)| r.kind == "puzzle" && !answered(*at, &r.commit)).map(|(_, r)| r)
 }
 
 /// The newest puzzle result of each rig other than `rig` for `part`.
@@ -73,6 +82,14 @@ mod tests {
         assert_eq!(pending_result(&thread).unwrap().commit, B);
         let thread = [result("rig-a", A), verdict(A)];
         assert!(pending_result(&thread).is_none());
+    }
+
+    #[test]
+    fn the_oldest_unanswered_puzzle_result_is_pending() {
+        let thread = [result("rig-a", A), result("rig-b", B)];
+        assert_eq!(pending_result(&thread).unwrap().commit, A);
+        let thread = [result("rig-a", A), result("rig-b", B), verdict(A)];
+        assert_eq!(pending_result(&thread).unwrap().commit, B);
     }
 
     #[test]
