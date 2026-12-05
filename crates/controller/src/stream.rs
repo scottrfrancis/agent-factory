@@ -248,7 +248,7 @@ fn test_report(is_error: bool, output: &str) -> Option<bool> {
 
 /// The text of a tool result: a string, the text of each block of an array,
 /// or the same under an object's `content`.
-fn text_of(value: Option<&Value>) -> String {
+pub(crate) fn text_of(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(items)) => items
