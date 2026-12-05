@@ -25,6 +25,10 @@ pub struct Counters {
     /// reads and output), counted once per message. pi's usage counts from
     /// assistant `message_end` events only, since `turn_end` repeats it.
     pub tokens: u64,
+    /// Whether a `cargo test` reported a failure or a compile error before
+    /// the first `cargo test` that reported `test result: ok`: the run went
+    /// red, then green (docs/plan.md#controller).
+    pub red_first: bool,
 }
 
 impl Counters {
@@ -51,6 +55,10 @@ pub struct StreamReader {
     /// Tool results already counted, so a repeated result counts once.
     results: HashSet<String>,
     anonymous_tokens: u64,
+    /// A `cargo test` has reported a failure before any reported a pass.
+    saw_red: bool,
+    /// A `cargo test` has reported a pass, so `red_first` is settled.
+    saw_green: bool,
 }
 
 impl StreamReader {
@@ -136,6 +144,7 @@ impl StreamReader {
     fn pi_tool_end(&mut self, event: &Map<String, Value>) {
         let Some(id) = event.get("toolCallId").and_then(Value::as_str) else { return };
         let failed = event.get("isError").and_then(Value::as_bool) == Some(true);
+        self.test_outcome(id, failed, &text_of(event.get("result")));
         let is_build = self.bash.get(id).is_some_and(|c| c.contains("cargo build"));
         if failed && is_build && self.results.insert(id.to_string()) {
             self.counters.failed_builds += 1;
@@ -145,9 +154,27 @@ impl StreamReader {
     fn tool_result(&mut self, block: &Value) {
         let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else { return };
         let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
+        self.test_outcome(id, failed, &text_of(block.get("content")));
         let is_build = self.bash.get(id).is_some_and(|c| c.contains("cargo build"));
         if failed && is_build && self.results.insert(id.to_string()) {
             self.counters.failed_builds += 1;
+        }
+    }
+
+    /// Folds the result of tool call `id` into `red_first` when the call was
+    /// a `cargo test`: a pass settles it, and a failure or a compile error
+    /// before the first pass makes the run red-first.
+    fn test_outcome(&mut self, id: &str, is_error: bool, output: &str) {
+        if self.saw_green || !self.bash.get(id).is_some_and(|c| c.contains("cargo test")) {
+            return;
+        }
+        match test_report(is_error, output) {
+            Some(true) => {
+                self.saw_green = true;
+                self.counters.red_first = self.saw_red;
+            }
+            Some(false) => self.saw_red = true,
+            None => {}
         }
     }
 
@@ -173,6 +200,43 @@ fn pi_tokens(message: &Value) -> u64 {
         .iter()
         .filter_map(|k| usage.get(k).and_then(Value::as_u64))
         .sum()
+}
+
+/// What a `cargo test`'s output reports: `Some(true)` for a pass,
+/// `Some(false)` for a failing test or a compile error, `None` for neither.
+fn test_report(is_error: bool, output: &str) -> Option<bool> {
+    let red = output.contains("test result: FAILED")
+        || output.contains("could not compile")
+        || output.contains("error[E")
+        || output.contains("error: test failed");
+    if red || (is_error && !output.contains("test result: ok")) {
+        Some(false)
+    } else if output.contains("test result: ok") {
+        Some(!is_error)
+    } else {
+        None
+    }
+}
+
+/// The text of a tool result: a string, the text of each block of an array,
+/// or the same under an object's `content`.
+fn text_of(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|i| match i {
+                Value::String(s) => s.clone(),
+                other => other
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| text_of(other.get("content")), str::to_string),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Some(Value::Object(o)) => text_of(o.get("content")),
+        _ => String::new(),
+    }
 }
 
 fn block_type(block: &Value) -> Option<&str> {
@@ -213,6 +277,52 @@ mod tests {
 {"type":"message_end","message":{"role":"user","usage":{"input":7}}}"#;
         let c = Counters::from_stream(text);
         assert_eq!((c.failed_builds, c.tool_calls, c.tokens), (1, 2, 0));
+    }
+
+    fn bash(id: &str, command: &str, output: &str, is_error: bool) -> String {
+        let call = serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":command}}]}});
+        let result = serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"content":output,"is_error":is_error}]}});
+        format!("{call}\n{result}\n")
+    }
+
+    const RED: &str = "test tests::one ... FAILED\ntest result: FAILED. 0 passed; 1 failed";
+    const GREEN: &str = "test tests::one ... ok\ntest result: ok. 1 passed; 0 failed";
+    const COMPILE: &str = "error[E0425]: cannot find function `solve`\nerror: could not compile `day05`";
+
+    #[test]
+    fn red_then_green_is_red_first() {
+        let text = bash("a", "cargo test", RED, true) + &bash("b", "cargo test", GREEN, false);
+        assert!(Counters::from_stream(&text).red_first);
+        let text = bash("a", "cargo test --offline", COMPILE, true) + &bash("b", "cargo test", GREEN, false);
+        assert!(Counters::from_stream(&text).red_first);
+    }
+
+    #[test]
+    fn green_first_or_no_green_or_no_test_is_not_red_first() {
+        let text =
+            bash("a", "cargo test", GREEN, false) + &bash("b", "cargo test", RED, true) + &bash("c", "cargo test", GREEN, false);
+        assert!(!Counters::from_stream(&text).red_first);
+        assert!(!Counters::from_stream(&bash("a", "cargo test", RED, true)).red_first, "never green");
+        assert!(!Counters::from_stream(&bash("a", "ls", "x", false)).red_first);
+        let text = bash("a", "cargo build", COMPILE, true) + &bash("b", "cargo test", GREEN, false);
+        assert!(!Counters::from_stream(&text).red_first, "a failed build is not a failed test");
+    }
+
+    #[test]
+    fn a_tool_result_given_as_text_blocks_is_read() {
+        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"cargo test"}}]}}"#;
+        let red = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"text","text":"test result: FAILED. 0 passed"}]}]}}"#;
+        let text = format!("{call}\n{red}\n{}", bash("g", "cargo test", GREEN, false));
+        assert!(Counters::from_stream(&text).red_first);
+    }
+
+    #[test]
+    fn a_pi_red_then_green_is_red_first() {
+        let text = r#"{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"cargo test"}}
+{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","isError":true,"result":{"content":[{"type":"text","text":"test result: FAILED. 1 failed"}]}}
+{"type":"tool_execution_start","toolCallId":"c2","toolName":"bash","args":{"command":"cargo test"}}
+{"type":"tool_execution_end","toolCallId":"c2","toolName":"bash","isError":false,"result":{"content":[{"type":"text","text":"test result: ok. 1 passed"}]}}"#;
+        assert!(Counters::from_stream(text).red_first);
     }
 
     #[test]
