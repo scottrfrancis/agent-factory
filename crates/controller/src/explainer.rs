@@ -72,8 +72,15 @@ fn toc_rel(year: u16) -> String {
 
 /// The explainer's prompt for one part.
 pub fn prompt(day: u8, part: u8, rigs: &[&str]) -> String {
-    let chapter = chapter_rel(YEAR, day);
-    let toc = toc_rel(YEAR);
+    prompt_in(&YEAR.to_string(), day, part, rigs)
+}
+
+/// The explainer's prompt for one part whose crates and book sit under
+/// `root`: `2026` for the event, or `dryrun/YYYY` for a dry run, so a dry
+/// run's explanation stays beside its crates.
+pub fn prompt_in(root: &str, day: u8, part: u8, rigs: &[&str]) -> String {
+    let chapter = format!("{root}/book/day-{day:02}.md");
+    let toc = format!("{root}/book/README.md");
     let mut p = format!(
         "You are the explainer for day {day}, Part {part}. You solved nothing on this part. You read the evidence \
          of every rig's line and write the text, and every claim you make points at that evidence.\n\n\
@@ -84,7 +91,7 @@ pub fn prompt(day: u8, part: u8, rigs: &[&str]) -> String {
          says; where they disagree, the decision record says so.\n\n"
     );
     for rig in rigs {
-        let c = crate_rel(YEAR, rig, day);
+        let c = format!("{root}/rigs/{rig}/day-{day:02}");
         p.push_str(&format!(
             "- {rig}: `{c}/TRANSCRIPT.md`, `{c}/PLAN.md`, the code and tests under `{c}/`; write `{c}/{DECISION_FILE}`.\n"
         ));
@@ -535,9 +542,137 @@ pub fn crate_readme(rig: &str, day: u8) -> String {
     )
 }
 
+/// The explainer's model: Sonnet 5.5, the validator's, which no solver uses.
+pub const MODEL: &str = "claude-sonnet-5-5";
+
+/// Where the rigs' evidence is mounted in the explainer's container, read-only.
+pub const EVIDENCE_DIR: &str = "/evidence";
+
+/// Where the explainer writes its files, the one writable mount.
+pub const OUT_DIR: &str = "/out";
+
+/// What the program adds to [`prompt_in`]: where the evidence and the output
+/// directory sit in the container.
+pub fn mounts_note() -> String {
+    format!(
+        "\n## Where the files are\n\nThe data repo's files named above are under `{EVIDENCE_DIR}`, read-only, at the \
+         same paths; any chapter and table of contents already in the book are there too. Write every file you are \
+         asked for under `{OUT_DIR}`, at the same path, such as `{OUT_DIR}/2026/book/README.md`. Write nothing else.\n"
+    )
+}
+
+/// The explainer's container, program first: Claude Code on [`MODEL`] on the
+/// rigs' network, with the explainer's own proxy key and the proxy's address
+/// as its only environment, the evidence read-only at [`EVIDENCE_DIR`] and the
+/// output directory at [`OUT_DIR`]. The prompt goes in on stdin.
+pub fn container_command(
+    image: &str,
+    name: &str,
+    network: &str,
+    key: &str,
+    base_url: &str,
+    evidence: &Path,
+    out: &Path,
+) -> Vec<String> {
+    let mut argv: Vec<String> = [
+        "docker", "run", "--rm", "-i", "--name", name, "--network", network, "--memory", "8g", "--cpus", "6",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--workdir", OUT_DIR,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    argv.push("--mount".into());
+    argv.push(format!("type=bind,src={},dst={EVIDENCE_DIR},readonly", evidence.display()));
+    argv.push("--mount".into());
+    argv.push(format!("type=bind,src={},dst={OUT_DIR}", out.display()));
+    argv.push("--env".into());
+    argv.push(format!("ANTHROPIC_API_KEY={key}"));
+    argv.push("--env".into());
+    argv.push(format!("ANTHROPIC_BASE_URL={base_url}"));
+    argv.push(image.into());
+    for a in [
+        "claude", "-p", "--model", MODEL, "--output-format", "stream-json", "--verbose",
+        "--dangerously-skip-permissions", "--bare", "--add-dir", EVIDENCE_DIR,
+    ] {
+        argv.push(a.into());
+    }
+    argv
+}
+
+/// Splits a part's root, `2026` or `dryrun/YYYY`, into the directory above
+/// the year and the year, so the checks, which take a year, run on either.
+pub fn split_root(root: &str) -> Option<(&str, u16)> {
+    let (parent, year) = root.rsplit_once('/').unwrap_or(("", root));
+    year.parse().ok().map(|y| (parent, y))
+}
+
+/// The chapter's title for the table of contents, from its first `# `
+/// heading with any `Day N:` dropped, or `Day N` without one.
+pub fn chapter_title(chapter: &str, day: u8) -> String {
+    let first = prose_lines(chapter).find_map(|l| l.strip_prefix("# ")).map(str::trim).unwrap_or("");
+    let title = match first.split_once(':') {
+        Some((head, rest)) if head.trim().strip_prefix("Day ").is_some_and(|n| n.trim().parse::<u8>().is_ok()) => rest.trim(),
+        _ => first,
+    };
+    if title.is_empty() { format!("Day {day}") } else { title.to_string() }
+}
+
+/// The categories of the decision records, each once, in order of first use.
+pub fn categories(records: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for r in records {
+        let front = split_front_matter(r).0.unwrap_or_default();
+        for (k, v) in front {
+            if (k == "category" || k == "category_part2") && !v.is_empty() && !out.contains(&v) {
+                out.push(v);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dry_run_prompt_names_the_dry_run_paths() {
+        let p = prompt_in("dryrun/2023", 5, 1, &["rig-a"]);
+        assert!(p.contains("`dryrun/2023/rigs/rig-a/day-05/PLAN.md`"), "{p}");
+        assert!(p.contains("dryrun/2023/book/day-05.md") && !p.contains("2026/"), "{p}");
+        assert_eq!(prompt(5, 1, &["rig-a"]), prompt_in("2026", 5, 1, &["rig-a"]));
+    }
+
+    #[test]
+    fn the_container_has_its_key_its_model_and_read_only_evidence() {
+        let argv = container_command("img", "n", "net", "k", "http://p", Path::new("/e"), Path::new("/o"));
+        let line = argv.join(" ");
+        assert!(line.starts_with("docker run --rm"), "{line}");
+        assert!(line.contains("type=bind,src=/e,dst=/evidence,readonly"), "{line}");
+        assert!(line.contains("type=bind,src=/o,dst=/out ") && !line.contains("dst=/out,readonly"), "{line}");
+        assert!(line.contains("ANTHROPIC_API_KEY=k") && line.contains("--model claude-sonnet-5-5"), "{line}");
+    }
+
+    #[test]
+    fn a_root_splits_into_its_parent_and_year() {
+        assert_eq!(split_root("2026"), Some(("", 2026)));
+        assert_eq!(split_root("dryrun/2023"), Some(("dryrun", 2023)));
+        assert_eq!(split_root("dryrun/x"), None);
+    }
+
+    #[test]
+    fn a_chapter_title_drops_the_day() {
+        assert_eq!(chapter_title("# Day 5: Doubling\n", 5), "Doubling");
+        assert_eq!(chapter_title("# Shifts\n", 5), "Shifts");
+        assert_eq!(chapter_title("no heading\n", 5), "Day 5");
+    }
+
+    #[test]
+    fn categories_are_listed_once() {
+        let a = "---\ncategory: grid\n---\n";
+        let b = "---\ncategory: grid\ncategory_part2: graph search\n---\n";
+        assert_eq!(categories(&[a, b, "none"]), ["grid", "graph search"]);
+    }
 
     #[test]
     fn pointers_are_parsed() {

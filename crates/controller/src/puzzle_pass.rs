@@ -48,6 +48,8 @@ use serde_json::{Value, json};
 
 use crate::{Config, DockerCargo, NETWORK, PROXY_IN_NETWORK, VALIDATOR_MODEL, append, git, log, now, sh};
 
+mod explain;
+
 pub const DATA_REPO: &str = "scottrfrancis/agent-factory-data";
 const PUZZLE_LABEL: &str = "puzzle";
 /// The label intake gives a backfill day's issues (docs/plan.md#intake).
@@ -229,7 +231,12 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
                 continue;
             }
         }
-        // Every seat of this pass has ended, since a pass waits for its runs.
+        // Every seat of this pass has ended, since a pass waits for its runs,
+        // and its result comments are posted: the explainer delays none.
+        if let Err(e) = part.explain() {
+            log(cfg, &format!("{}: explainer: {e}", part.item()));
+            failed.push(e);
+        }
         if let Err(e) = remote_solve_heads().and_then(|heads| part.to_main(&heads, true)) {
             log(cfg, &format!("{}: to main: {e}", part.item()));
             failed.push(e);
@@ -502,6 +509,17 @@ impl Part<'_> {
     /// Opens a PR of `branch` into `main` and merges it, unless one is
     /// merged already; an open one is merged.
     fn merge_pr(&self, branch: &str) -> Result<(), String> {
+        let (day, part) = (self.issue.day, self.issue.part);
+        let title = format!("chore(day-{day:02}): part {part}, a rig's crate for comparison");
+        let body = format!(
+            "The gate accepted day {day} part {part} (issue #{}). This puts the rig's crate on `main` beside the others; the record and the gate's scores say which crates were right.",
+            self.number
+        );
+        self.merge_pr_titled(branch, &title, &body)
+    }
+
+    /// [`Part::merge_pr`] with the PR's own title and body.
+    fn merge_pr_titled(&self, branch: &str, title: &str, body: &str) -> Result<(), String> {
         let listed = sh(
             "gh",
             &["pr", "list", "--repo", DATA_REPO, "--head", branch, "--state", "all", "--json", "number,url,state"],
@@ -515,15 +533,9 @@ impl Part<'_> {
         let url = match prs.iter().find(|p| p["state"] == "OPEN").and_then(|p| p["url"].as_str()) {
             Some(url) => url.to_string(),
             None => {
-                let (day, part) = (self.issue.day, self.issue.part);
-                let title = format!("chore(day-{day:02}): part {part}, a rig's crate for comparison");
-                let body = format!(
-                    "The gate accepted day {day} part {part} (issue #{}). This puts the rig's crate on `main` beside the others; the record and the gate's scores say which crates were right.",
-                    self.number
-                );
                 let out = sh(
                     "gh",
-                    &["pr", "create", "--repo", DATA_REPO, "--base", "main", "--head", branch, "--title", &title, "--body", &body],
+                    &["pr", "create", "--repo", DATA_REPO, "--base", "main", "--head", branch, "--title", title, "--body", body],
                     None,
                 )?;
                 out.lines().rev().find(|l| l.starts_with("https://")).ok_or("gh pr create printed no URL")?.to_string()
