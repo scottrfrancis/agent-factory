@@ -328,7 +328,7 @@ impl World {
         script(&fake.join("bin/docker"), FAKE_DOCKER, &fake, &remotes);
 
         // The two repositories GitHub would hold.
-        let rigs_toml = fs::read_to_string(repo_root().join("config/rigs.toml")).unwrap();
+        let rigs_toml = THREE_RIGS.to_string();
         fs::write(af.join("config/rigs.toml"), &rigs_toml).unwrap();
         for (name, file, text) in [
             (DATA, "2026/day-05/input.txt", "21\n"),
@@ -463,7 +463,7 @@ impl World {
         let out = self.root.join("controller.out");
         let err = self.root.join("controller.err");
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_controller"));
-        cmd.current_dir(repo_root())
+        cmd.current_dir(&self.af)
             .env_clear()
             .env("PATH", format!("{}:{orig}", self.fake.join("bin").display()))
             .env("HOME", &self.home)
@@ -514,9 +514,19 @@ impl World {
     }
 }
 
+/// These tests script three rigs, so they carry their own rig list and run the controller from
+/// the world's AF_HOME, where it finds this list. A rig added to config/rigs.toml changes nothing.
+const THREE_RIGS: &str = "{
+  rigs = {
+    rig-a = { harness = \"claude-code\", model = \"claude-opus-5-5\", provider = \"anthropic\" },
+    rig-b = { harness = \"pi\", model = \"claude-opus-5-5\", provider = \"anthropic\" },
+    rig-c = { harness = \"pi\", model = \"coder\", provider = \"litellm\" },
+  },
+}
+";
+
 fn rig_names() -> Vec<String> {
-    let text = fs::read_to_string(repo_root().join("config/rigs.toml")).unwrap();
-    RigConfig::parse(&text).unwrap().rigs.into_iter().map(|r| r.name).collect()
+    RigConfig::parse(THREE_RIGS).unwrap().rigs.into_iter().map(|r| r.name).collect()
 }
 
 
