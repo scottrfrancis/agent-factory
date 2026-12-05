@@ -1,0 +1,8 @@
+[Unit]
+Description=agent-factory weekly mutation run on dev.local: cargo mutants over every crate at the head of main (built by B-35)
+
+[Service]
+Type=oneshot
+# The pass waits for a quiet line until 09:00 Pacific and then runs for up to six hours.
+TimeoutStartSec=13h
+ExecStart=%h/af/bin/controller mutants-weekly

@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the weekly mutation run on dev.local, Sundays at 03:00 Pacific (built by B-35)
+
+[Timer]
+OnCalendar=Sun *-*-* 03:00:00 America/Los_Angeles
+Persistent=false
+
+[Install]
+WantedBy=timers.target

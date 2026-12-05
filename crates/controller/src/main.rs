@@ -23,6 +23,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod puzzle_pass;
+mod weekly;
 
 use controller::github::GhCli;
 use controller::mutation::{MutationHost, MutationRun, container_command, diff_args, run_with_limit};
@@ -236,26 +237,31 @@ impl MutationHost for DockerMutation<'_> {
     }
 
     fn open_issue(&self, title: &str, body: &str) -> Result<(), Error> {
-        use std::io::Write;
-        let mut child = Command::new("gh")
-            .args(["issue", "create", "--repo", REPO, "--title", title, "--body-file", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|e| Error::Github(format!("gh: {e}")))?;
-        child
-            .stdin
-            .take()
-            .expect("stdin is piped")
-            .write_all(body.as_bytes())
-            .map_err(|e| Error::Github(format!("gh stdin: {e}")))?;
-        let status = child.wait().map_err(|e| Error::Github(format!("gh: {e}")))?;
-        if !status.success() {
-            return Err(Error::Github(format!("gh issue create exited {status}")));
-        }
-        Ok(())
+        gh_issue_create(title, body)
     }
+}
+
+/// Opens an issue in the factory repo with Scott's gh login, the body on stdin.
+fn gh_issue_create(title: &str, body: &str) -> Result<(), Error> {
+    use std::io::Write;
+    let mut child = Command::new("gh")
+        .args(["issue", "create", "--repo", REPO, "--title", title, "--body-file", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| Error::Github(format!("gh: {e}")))?;
+    child
+        .stdin
+        .take()
+        .expect("stdin is piped")
+        .write_all(body.as_bytes())
+        .map_err(|e| Error::Github(format!("gh stdin: {e}")))?;
+    let status = child.wait().map_err(|e| Error::Github(format!("gh: {e}")))?;
+    if !status.success() {
+        return Err(Error::Github(format!("gh issue create exited {status}")));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -590,6 +596,15 @@ fn pass(cfg: &Config) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let weekly = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => false,
+        ["mutants-weekly"] => true,
+        _ => {
+            eprintln!("usage: controller [mutants-weekly]");
+            return ExitCode::from(2);
+        }
+    };
     let cfg = match config() {
         Ok(c) => c,
         Err(e) => {
@@ -599,6 +614,9 @@ fn main() -> ExitCode {
     };
     for d in ["logs", "work", "records", "state", "suites"] {
         let _ = fs::create_dir_all(cfg.home.join(d));
+    }
+    if weekly {
+        return weekly::main(&cfg);
     }
     // One pass at a time.
     let Ok(lock) = fs::File::create(cfg.home.join("controller.lock")) else { return ExitCode::FAILURE };

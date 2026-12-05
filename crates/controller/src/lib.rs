@@ -17,6 +17,7 @@ pub mod error;
 pub mod explainer;
 pub mod github;
 pub mod mutation;
+pub mod mutants_weekly;
 pub mod part;
 pub mod plan;
 pub mod probe;
