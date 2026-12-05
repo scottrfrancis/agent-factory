@@ -338,7 +338,11 @@
               "text": "Event",
               "type": "string"
             }
-          ]
+          ],
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          }
         }
       ],
       "transformations": [
@@ -394,7 +398,11 @@
               "text": "Event",
               "type": "string"
             }
-          ]
+          ],
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          }
         }
       ],
       "transformations": [
@@ -583,7 +591,11 @@
               "text": "devai-vllm_tpm",
               "type": "number"
             }
-          ]
+          ],
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          }
         },
         {
           "refId": "B",
@@ -648,7 +660,11 @@
               "text": "aoc_out_label",
               "type": "string"
             }
-          ]
+          ],
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          }
         }
       ],
       "fieldConfig": {
@@ -2496,7 +2512,11 @@
               "text": "waiting_seconds",
               "type": "number"
             }
-          ]
+          ],
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          }
         }
       ],
       "fieldConfig": {
@@ -2791,7 +2811,11 @@
               "text": "wrong_answers",
               "type": "number"
             }
-          ]
+          ],
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          }
         }
       ],
       "fieldConfig": {
@@ -3359,7 +3383,11 @@
               "text": "Verdict",
               "type": "string"
             }
-          ]
+          ],
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          }
         }
       ],
       "id": 21
