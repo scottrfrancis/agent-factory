@@ -154,7 +154,7 @@ fn puzzle_pass(env: &Env, checked: &mut Option<(Checked, String)>) -> Result<Str
         let job = PuzzleJob { issue: issue.number, day: body.day, part: body.part, result, input, limit: RUN_LIMIT, others };
         let work = workdir(&env.af, &format!("day-{:02}", body.day))?;
         git(&work, &["clone", "-q", &format!("https://github.com/{DATA_REPO}.git"), "."])?;
-        let sandbox = DockerSandbox { repo: work.clone(), image: env.puzzle_image.clone(), day: body.day };
+        let sandbox = DockerSandbox { repo: work.clone(), image: env.puzzle_image.clone(), issue: body.clone() };
         let client = Client::new(Curl, &required("AOC_SESSION")?, &required("AOC_USER_AGENT")?);
         let gh = GhGithub { repo: DATA_REPO };
         let intake = IntakeBin;
@@ -194,7 +194,7 @@ fn dry_run_pass(
     let known = known_answer(&read(&answers_path)?, body.part)?;
     let others = other_candidates(&issue.comments, body.part, &result.rig);
     let job = PuzzleJob { issue: issue.number, day: body.day, part: body.part, result, input, limit: RUN_LIMIT, others };
-    let sandbox = DockerSandbox { repo: work.clone(), image: env.puzzle_image.clone(), day: body.day };
+    let sandbox = DockerSandbox { repo: work.clone(), image: env.puzzle_image.clone(), issue: body.clone() };
     let client = Client::new(NoFetch, "", "agent-factory-gate dry run");
     let gh = GhGithub { repo: DATA_REPO };
     let out = gate.check_dry_run(&client, &sandbox, &gh, &DryIntakeBin, &DryRunJob { job, year, known })?;
@@ -485,12 +485,14 @@ struct DockerSandbox {
     /// A clone of the data repo.
     repo: PathBuf,
     image: String,
-    day: u8,
+    /// The part's issue, which says where each rig's crate lives: under
+    /// `2026/rigs/` for a live part, `dryrun/YYYY/rigs/` for a dry run.
+    issue: PuzzleIssue,
 }
 
 impl DockerSandbox {
     fn crate_dir(&self, rig: &str) -> String {
-        format!("2026/rigs/{rig}/day-{:02}", self.day)
+        self.issue.crate_dir(rig)
     }
 
     fn checkout(&self, commit: &str) -> Result<(), Error> {

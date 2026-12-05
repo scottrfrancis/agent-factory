@@ -401,6 +401,24 @@ impl PuzzleIssue {
         Ok((Self { day, part, input, url, text: text.to_string() }, dry))
     }
 
+    /// The year of a dry-run part, read from its `dryrun/YYYY/...` input
+    /// path, or `None` for a live or backfill part.
+    pub fn dry_run_year(&self) -> Option<u16> {
+        dryrun_year(&self.input).and_then(|y| y.parse().ok())
+    }
+
+    /// Where a rig's crate for this part lives in the data repo: a live or
+    /// backfill part's under `2026/rigs/<rig>/day-NN`, and a dry run's under
+    /// `dryrun/YYYY/rigs/<rig>/day-NN`, so dry-run code never mixes with the
+    /// event's (docs/plan.md#controller). The controller writes it there and
+    /// the gate builds it from there.
+    pub fn crate_dir(&self, rig: &str) -> String {
+        match self.dry_run_year() {
+            Some(year) => format!("dryrun/{year}/rigs/{rig}/day-{:02}", self.day),
+            None => format!("2026/rigs/{rig}/day-{:02}", self.day),
+        }
+    }
+
     /// Renders the block, one blank line and the text.
     pub fn render(&self) -> String {
         self.render_with(false)
@@ -556,6 +574,21 @@ mod tests {
     use super::*;
 
     const H: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn a_live_parts_crate_lives_under_2026_rigs_and_a_dry_runs_under_dryrun() {
+        let live = PuzzleIssue {
+            day: 5,
+            part: 2,
+            input: "2026/day-05/input.txt".into(),
+            url: "https://adventofcode.com/2026/day/5".into(),
+            text: String::new(),
+        };
+        assert_eq!(live.crate_dir("rig-a"), "2026/rigs/rig-a/day-05");
+        let dry = PuzzleIssue { input: "dryrun/2023/day-05/input.txt".into(), ..live };
+        assert_eq!(dry.crate_dir("rig-b"), "dryrun/2023/rigs/rig-b/day-05");
+        assert_eq!(dry.dry_run_year(), Some(2023));
+    }
 
     #[test]
     fn build_issue_with_depends_on_none_round_trips() {
