@@ -2,7 +2,7 @@
 //! checks the next build result in the factory repo, and `puzzle` checks the
 //! next puzzle result in the data repo. One pass per run. It wires the real
 //! clean container (Docker with the toolchain image and no network), `gh`,
-//! git and `aoc-intake part2` into the library, and prints
+//! git and `aoc-intake part2 DD` (with the part 1 issue's day) into the library, and prints
 //! one validated word: the verdict, `idle`, `stopped` or `failed`. After each
 //! pass it rewrites `~/af/status/` for the Control Tower: the line, the job's
 //! last run, and the checked item's state from the verdict word.
@@ -317,10 +317,12 @@ impl Github for GhGithub {
 struct IntakeBin;
 
 impl Intake for IntakeBin {
-    fn run_part2(&self, _day: u8) -> Result<(), Error> {
-        // Intake takes no free arguments and finds the day from the clock.
+    fn run_part2(&self, day: u8) -> Result<(), Error> {
+        // `aoc-intake part2 DD`, a fixed form with the day of the part 1
+        // issue the gate answered, so a part 1 accepted after the next
+        // unlock still opens its own day's part 2.
         let bin = std::env::var("AOC_INTAKE_BIN").unwrap_or_else(|_| "aoc-intake".to_string());
-        cmd(&bin, &["part2"], None, None).map(drop)
+        cmd(&bin, &["part2", &format!("{day:02}")], None, None).map(drop)
     }
 }
 

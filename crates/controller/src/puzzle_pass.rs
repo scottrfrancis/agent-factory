@@ -41,6 +41,8 @@ use crate::{Config, DockerCargo, NETWORK, PROXY_IN_NETWORK, VALIDATOR_MODEL, app
 
 pub const DATA_REPO: &str = "scottrfrancis/agent-factory-data";
 const PUZZLE_LABEL: &str = "puzzle";
+/// The label intake gives a backfill day's issues (docs/plan.md#intake).
+const BACKFILL_LABEL: &str = "backfill";
 /// A solution's time limit on one case, and its memory.
 const SOLUTION_LIMIT: Duration = Duration::from_secs(60);
 const SOLUTION_MEMORY_MB: u64 = 4096;
@@ -73,13 +75,14 @@ struct Listed {
     number: u64,
     author: String,
     body: String,
+    labels: Vec<String>,
 }
 
 fn list_puzzle_issues() -> Result<Vec<Listed>, String> {
     let text = sh(
         "gh",
         &["issue", "list", "--repo", DATA_REPO, "--label", PUZZLE_LABEL, "--state", "open", "--limit", "100",
-          "--json", "number,title,body,state,author,comments"],
+          "--json", "number,title,body,state,author,labels,comments"],
         None,
     )?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("gh issue list: {e}"))?;
@@ -88,8 +91,21 @@ fn list_puzzle_issues() -> Result<Vec<Listed>, String> {
         .into_iter()
         .flatten()
         .filter(|i| i["state"] == "OPEN")
-        .filter_map(|i| Some(Listed { number: i["number"].as_u64()?, author: s(&i["author"]["login"]), body: s(&i["body"]) }))
+        .filter_map(|i| {
+            Some(Listed {
+                number: i["number"].as_u64()?,
+                author: s(&i["author"]["login"]),
+                body: s(&i["body"]),
+                labels: i["labels"].as_array().into_iter().flatten().map(|l| s(&l["name"])).collect(),
+            })
+        })
         .collect())
+}
+
+/// The record's mode for a puzzle issue's rows: `backfill` when the issue
+/// carries the `backfill` label, else `live` (docs/plan.md#record).
+fn mode_of(labels: &[String]) -> &'static str {
+    if labels.iter().any(|l| l == BACKFILL_LABEL) { "backfill" } else { "live" }
 }
 
 /// `config/rigs.toml` from the working directory, or from `$AF_HOME/config`.
@@ -123,7 +139,8 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
                 continue;
             }
         };
-        let part = Part { cfg, number: listed.number, issue, rigs: &rigs };
+        let mode = mode_of(&listed.labels);
+        let part = Part { cfg, number: listed.number, issue, rigs: &rigs, mode };
         if let Err(e) = part.go() {
             log(cfg, &format!("{}: {e}", part.item()));
             failed.push(e);
@@ -173,6 +190,8 @@ struct Part<'a> {
     number: u64,
     issue: PuzzleIssue,
     rigs: &'a RigConfig,
+    /// The record's mode for every row of the part: `live` or `backfill`.
+    mode: &'static str,
 }
 
 impl Part<'_> {
@@ -730,7 +749,7 @@ impl Part<'_> {
             "role": if seat.validator { "validator" } else { "solver" },
             "rig": seat.rig.name, "harness": seat.rig.harness, "model": seat.rig.model, "provider": seat.rig.provider,
             "effort": seat.rig.effort, "run": seat.run, "controller": controller::VERSION, "language": "rust",
-            "mode": "live", "ended": now(), "answer": answer, "verdict": verdict, "counters": counters,
+            "mode": self.mode, "ended": now(), "answer": answer, "verdict": verdict, "counters": counters,
         })
     }
 
@@ -878,6 +897,14 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_backfill_label_makes_the_mode_backfill() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(mode_of(&l(&["puzzle", "day-03", "part-1", "backfill"])), "backfill");
+        assert_eq!(mode_of(&l(&["puzzle", "day-03", "part-1"])), "live");
+        assert_eq!(mode_of(&l(&["backfill-later"])), "live");
     }
 
     #[test]
