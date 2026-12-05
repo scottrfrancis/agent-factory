@@ -27,9 +27,9 @@ mod puzzle_pass;
 use controller::github::GhCli;
 use controller::mutation::{MutationHost, MutationRun, container_command, diff_args, run_with_limit};
 use controller::{
-    BuildAction, BuildTower, DockerRunner, Error, IssueView, Limits, Posted, RunResult, RunSpec,
-    TestExecutor, append_cargo_output, may_start_run, next_build_action, post_result, post_then_mutate, tests_unchanged,
-    verify_red,
+    BuildAction, BuildTower, DockerRunner, Error, GitRemote, IssueView, Limits, Posted, RunResult, RunSpec,
+    TestExecutor, append_cargo_output, may_start_run, next_build_action, post_result_with_retry, post_then_mutate, tests_unchanged,
+    push_branch, retry_allowed, verify_red,
 };
 use factory_core::thread::is_test_path;
 use factory_core::{ResultComment, Rig};
@@ -421,7 +421,11 @@ impl Run<'_> {
             t.attempt("green");
         }
 
-        git(ws, &["push", "-q", "origin", &branch])?;
+        // A retry owns its branch: an earlier try's commit is replaced under a
+        // lease naming the head read just before, and a failed lease is a
+        // local failure.
+        let pushed = push_branch(&GitRemote::new(ws), &branch, &commit).map_err(|e| format!("push {branch}: {e}"))?;
+        log(cfg, &format!("{id} attempt {attempt}: pushed {branch} ({pushed:?})"));
         let comment = ResultComment {
             kind: "build".into(),
             part: None,
@@ -432,8 +436,8 @@ impl Run<'_> {
             answer: None,
             tests: Some(tests.join(", ")),
         };
-        let gh = GhCli { repo: REPO.into() };
-        let posted = post_result(&gh, self.issue, &comment).map_err(|e| e.to_string())?;
+        let gh = GhCli::new(REPO).with_log(cfg.home.join("logs/controller.log"));
+        let posted = post_result_with_retry(&gh, self.issue, &comment, &mut std::thread::sleep).map_err(|e| e.to_string())?;
         if posted == Posted::New {
             log(cfg, &format!("{id} attempt {attempt}: result commented on #{}", self.issue));
         }
@@ -492,7 +496,15 @@ fn stop_line(cfg: &Config, why: &str) {
 
 /// The build pass: the next build issue in the factory repo.
 fn build_pass(cfg: &Config) -> Result<(), String> {
-    match next_build_action(&list_build_issues()?) {
+    let issues = list_build_issues()?;
+    match next_build_action(&issues) {
+        BuildAction::Run { issue, ref id, attempt, .. }
+            if !issues.iter().filter(|i| i.number == issue).all(|i| retry_allowed(&i.comments, &format!("build/{id}-{attempt}"))) =>
+        {
+            // The attempt's result is on the issue: wait for its verdict.
+            log(cfg, &format!("{id} attempt {attempt}: result already posted, waiting for the verdict"));
+            Ok(())
+        }
         BuildAction::Idle | BuildAction::Wait { .. } => Ok(()),
         BuildAction::Stop { id, reason } => {
             stop_line(cfg, &format!("{id}: {reason}"));
