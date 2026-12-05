@@ -146,7 +146,7 @@ fn puzzle_pass(env: &Env, checked: &mut Option<(Checked, String)>) -> Result<Str
             continue;
         }
         if dry {
-            return dry_run_pass(env, &gate, &issue, &body, result);
+            return dry_run_pass(env, &gate, &issue, &body, result, checked);
         }
         let input_path = env.af.join("cache/aoc/2026").join(format!("day-{:02}", body.day)).join("input.txt");
         let input = fs::read_to_string(&input_path).map_err(|e| host(&format!("{}: {e}", input_path.display())))?;
@@ -178,6 +178,7 @@ fn dry_run_pass(
     issue: &Issue,
     body: &PuzzleIssue,
     result: factory_core::ResultComment,
+    checked: &mut Option<(Checked, String)>,
 ) -> Result<String, Error> {
     let year: u16 = body
         .input
@@ -197,6 +198,9 @@ fn dry_run_pass(
     let client = Client::new(NoFetch, "", "agent-factory-gate dry run");
     let gh = GhGithub { repo: DATA_REPO };
     let out = gate.check_dry_run(&client, &sandbox, &gh, &DryIntakeBin, &DryRunJob { job, year, known })?;
+    if let Some(v) = &out.verdict {
+        *checked = Some((Checked::DryRun { year, day: body.day, part: body.part }, v.result.clone()));
+    }
     let _ = fs::remove_dir_all(&work);
     Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped))
 }

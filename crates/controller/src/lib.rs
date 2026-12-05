@@ -45,7 +45,7 @@ pub use runner::{
     solver_container_command,
 };
 pub use stream::{Counters, StreamReader};
-pub use tower::BuildTower;
+pub use tower::{BuildTower, PartTower};
 
 /// The controller's version, recorded in every run record.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

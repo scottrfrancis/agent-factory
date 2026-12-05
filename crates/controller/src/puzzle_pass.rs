@@ -27,14 +27,15 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use acceptance::Suite;
 use controller::github::GhCli;
 use controller::{
-    Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, PartState, PartThread, Posted, REAL_CASE, RigRerun,
-    RunResult, RunSpec, RunStatus, Runner, SolverPlan, may_start_run, plan_failure, plan_part, post_result_with_retry,
+    Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, PartTower, PartState, PartThread, Posted, REAL_CASE, RigRerun,
+    RunResult, RunSpec, RunStatus, SolverPlan, may_start_run, plan_failure, plan_part, post_result_with_retry,
     post_stuck, puzzle_result, rerun_feedback, run_suite_with_failures, solve_branch,
 };
 use factory_core::{PuzzleIssue, ResultComment, Rig, RigConfig};
@@ -143,29 +144,40 @@ pub(crate) fn key_name(rig: &str) -> String {
 
 pub fn pass(cfg: &Config) -> Result<(), String> {
     let issues = list_puzzle_issues()?;
+    controller::tower::thread_pass(&cfg.home, issues.len() as u64, 0);
     if issues.is_empty() {
         return Ok(());
     }
+    let open = issues.len() as u64;
     let rigs = load_rigs(cfg)?;
     let mut failed = Vec::new();
+    let mut pending = 0;
     for listed in issues {
         if !may_start_run(&cfg.home) {
             break;
         }
-        let issue = match PuzzleIssue::parse(&listed.author, &listed.body) {
+        let (issue, dry) = match PuzzleIssue::parse_marked(&listed.author, &listed.body) {
             Ok(i) => i,
             Err(e) => {
                 log(cfg, &format!("puzzle issue #{} ignored: {e}", listed.number));
                 continue;
             }
         };
+        // A dry run's input is `dryrun/YYYY/day-NN/input.txt`.
+        let dry_year = if dry { issue.input.split('/').nth(1).and_then(|y| y.parse::<u16>().ok()) } else { None };
         let mode = mode_of(&listed.labels);
-        let part = Part { cfg, number: listed.number, issue, rigs: &rigs, mode };
-        if let Err(e) = part.go() {
-            log(cfg, &format!("{}: {e}", part.item()));
-            failed.push(e);
+        let tower = Mutex::new(PartTower::open(&cfg.home, issue.day, issue.part, dry_year));
+        let part = Part { cfg, number: listed.number, issue, rigs: &rigs, mode, tower };
+        match part.go() {
+            Ok(true) => pending += 1,
+            Ok(false) => {}
+            Err(e) => {
+                log(cfg, &format!("{}: {e}", part.item()));
+                failed.push(e);
+            }
         }
     }
+    controller::tower::thread_pass(&cfg.home, open, pending);
     if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
 }
 
@@ -212,6 +224,8 @@ struct Part<'a> {
     rigs: &'a RigConfig,
     /// The record's mode for every row of the part: `live` or `backfill`.
     mode: &'static str,
+    /// The part's Control Tower, shared by the seats' threads.
+    tower: Mutex<PartTower>,
 }
 
 impl Part<'_> {
@@ -243,7 +257,8 @@ impl Part<'_> {
         write_atomic(&path, &state.to_json())
     }
 
-    fn go(&self) -> Result<(), String> {
+    /// Runs the part's next step, and says whether an answer of the part is at the gate.
+    fn go(&self) -> Result<bool, String> {
         let cfg = self.cfg;
         let gh = GhCli::new(DATA_REPO).with_log(cfg.home.join("logs/controller.log"));
         let comments = gh.comments(self.number).map_err(|e| e.to_string())?;
@@ -262,7 +277,8 @@ impl Part<'_> {
             // for its runs. With no answer at the gate, nothing passed the
             // suite, so the controller acts on the suite's own results.
             if thread.at_the_gate() {
-                return Ok(());
+                self.tower().state("gate");
+                return Ok(true);
             }
             return self.nothing_passed(&gh, &thread, state);
         }
@@ -298,6 +314,10 @@ impl Part<'_> {
         self.round(&ctx, &seats, &gh, &mut state)
     }
 
+    fn tower(&self) -> std::sync::MutexGuard<'_, PartTower> {
+        self.tower.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// The work and record directories of a round, the data repo cloned at
     /// main, and the puzzle as the rigs see it.
     fn prepare(&self) -> Result<Ctx, String> {
@@ -330,10 +350,21 @@ impl Part<'_> {
     /// Starts `seats` in parallel, takes the validator's suite, checks each
     /// solver's binary against it, and keeps each solver's last answer and
     /// failed cases in the part's state file.
-    fn round(&self, ctx: &Ctx, seats: &[Seat], gh: &GhCli, state: &mut PartState) -> Result<(), String> {
+    fn round(&self, ctx: &Ctx, seats: &[Seat], gh: &GhCli, state: &mut PartState) -> Result<bool, String> {
         let cfg = self.cfg;
         let suite_dir = self.suite_dir();
         let limits_wall = Duration::from_secs(num_env("AF_PART_SECONDS", 2700));
+        let has_solvers = seats.iter().any(|s| !s.validator);
+        {
+            let mut t = self.tower();
+            t.state(if seats.iter().any(|s| s.validator) { "suite" } else { "solving" });
+            for seat in seats {
+                t.run_started(&seat.rig.name, &seat.rig.harness, &seat.rig.model);
+            }
+        }
+        let tower = &self.tower;
+        let lock = move || tower.lock().unwrap_or_else(|e| e.into_inner());
+        let round_started = Instant::now();
         let results: Vec<(usize, Result<RunResult, String>)> = thread::scope(|s| {
             let handles: Vec<_> = seats
                 .iter()
@@ -351,12 +382,35 @@ impl Part<'_> {
                             proxy_base_url: PROXY_IN_NETWORK.into(),
                         };
                         let limits = Limits { wall: limits_wall, token_budget: seat.tokens };
-                        (i, DockerRunner::for_run(&seat.run_dir).run(&spec, &limits).map_err(|e| e.to_string()))
+                        let rig = seat.rig.name.as_str();
+                        let started = Instant::now();
+                        lock().live_start(rig, now());
+                        let r = DockerRunner::for_run(&seat.run_dir)
+                            .run_observed(&spec, &limits, &mut |line| lock().live_event(rig, line, now()))
+                            .map_err(|e| e.to_string());
+                        {
+                            let mut t = lock();
+                            t.live_end(rig);
+                            let counters = r.as_ref().map(|x| x.counters.clone()).unwrap_or_default();
+                            let stage = if seat.validator { "suite" } else { "solve" };
+                            t.run_ended(rig, stage, started.elapsed().as_secs_f64(), &counters);
+                            // The suite is in: the part is the solvers' now.
+                            if seat.validator && t.live_seats() > 0 {
+                                t.state("solving");
+                            }
+                        }
+                        (i, r)
                     })
                 })
                 .collect();
             handles.into_iter().map(|h| h.join().unwrap_or((usize::MAX, Err("a run panicked".into())))).collect()
         });
+        if has_solvers {
+            let mut t = self.tower();
+            t.stage("solve", round_started.elapsed().as_secs_f64());
+            t.state("checking");
+        }
+        let check_started = Instant::now();
 
         // The validator's pairs first, so every solver is checked against
         // the revised suite.
@@ -387,6 +441,12 @@ impl Part<'_> {
             let checked = outcome.unwrap_or_else(|e| Checked { verdict: format!("check failed: {e}"), ..Checked::default() });
             log(cfg, &format!("{}: {} {}", self.item(), seat.rig.name, checked.verdict));
             self.remember(state, &seat.rig.name, &checked);
+            if let Some((n, m)) = checked.suite {
+                let passed = checked.gate_path == Some("suite");
+                let mut t = self.tower();
+                t.seat_outcome(&seat.rig.name, passed);
+                t.suite_check(&seat.rig.name, passed.then_some((n, m)));
+            }
             solved.push((seat, r.as_ref().ok(), checked));
         }
         self.save(state)?;
@@ -394,13 +454,22 @@ impl Part<'_> {
         // Two or more rigs that print the same answer go to the gate by
         // consensus, without the suite, once the second has printed it.
         let earlier = self.by_consensus(ctx, gh, state, &mut solved)?;
+        let at_gate = solved.iter().any(|(_, _, c)| c.gate_path.is_some()) || earlier.iter().any(|(_, c)| c.gate_path.is_some());
+        if has_solvers {
+            let mut t = self.tower();
+            t.stage("check", check_started.elapsed().as_secs_f64());
+            if at_gate {
+                t.state("gate");
+            }
+        }
         for (seat, run, checked) in &solved {
             self.record(seat, *run, checked)?;
         }
         for (seat, checked) in &earlier {
             self.record(seat, None, checked)?;
         }
-        self.save(state)
+        self.save(state)?;
+        Ok(at_gate)
     }
 
     /// Pushes and comments each rig whose answer another rig shares, inside
@@ -511,12 +580,12 @@ impl Part<'_> {
     /// No rig's answer passed the suite and every seat has finished: send
     /// the failing cases of rigs that agree to the validator, rerun rigs
     /// that differ with their own, or say once that the part is stuck.
-    fn nothing_passed(&self, gh: &GhCli, thread: &PartThread, state: PartState) -> Result<(), String> {
+    fn nothing_passed(&self, gh: &GhCli, thread: &PartThread, state: PartState) -> Result<bool, String> {
         let mut next = state;
         next.empty_suite = !suite_has_cases(&self.suite_dir());
         match plan_failure(&mut next, false) {
-            FailureStep::Idle => Ok(()),
-            FailureStep::Stuck(body) => self.stuck(gh, &next, &body),
+            FailureStep::Idle => Ok(false),
+            FailureStep::Stuck(body) => self.stuck(gh, &next, &body).map(|()| false),
             FailureStep::Rerun(reruns) => {
                 // Recorded before the runs start, so a crash never repeats them.
                 self.save(&next)?;
@@ -543,7 +612,7 @@ impl Part<'_> {
         thread: &PartThread,
         state: &mut PartState,
         reruns: &[RigRerun],
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         log(self.cfg, &format!("{}: rerun with failing cases: {:?}", self.item(),
             reruns.iter().map(|r| r.rig.as_str()).collect::<Vec<_>>()));
         let rejected = rejected(thread);
@@ -726,6 +795,10 @@ impl Part<'_> {
         out.answer = answer.clone();
         out.examples_failed = examples_failed(&failed);
         out.failed = failed;
+        if !suite.cases.is_empty() {
+            let passed = report.results.iter().filter(|c| c.outcome == acceptance::Outcome::Pass).count();
+            out.suite = Some((passed as u64, report.results.len() as u64));
+        }
         if suite.cases.is_empty() {
             out.verdict = match &answer {
                 Some(a) => format!("no example in the suite; printed {a}"),
@@ -887,6 +960,8 @@ struct Checked {
     examples_failed: Vec<String>,
     /// `suite` or `consensus` once the answer is commented.
     gate_path: Option<&'static str>,
+    /// The suite cases the binary passed and the suite's size, when the suite has cases.
+    suite: Option<(u64, u64)>,
     run: Option<RunResult>,
 }
 

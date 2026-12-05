@@ -242,6 +242,7 @@ impl DryRunRepo for GhRepo {
     }
 
     fn open_issue(&self, title: &str, body: &str, labels: &[String]) -> Result<(), Error> {
+        aoc_intake::ensure_labels(self, labels)?;
         Repo::open_issue(self, title, body, labels)
     }
 }
@@ -269,6 +270,15 @@ impl Repo for GhRepo {
             self.git(&["push", "--quiet"])?;
         }
         self.git(&["log", "-1", "--format=%H", "--", path])
+    }
+
+    fn label_exists(&self, label: &str) -> Result<bool, Error> {
+        let names = gh(&["label", "list", "--repo", DATA_REPO, "--limit", "1000", "--json", "name", "--jq", ".[].name"], None)?;
+        Ok(names.lines().any(|l| l == label))
+    }
+
+    fn create_label(&self, label: &str) -> Result<(), Error> {
+        gh(&["label", "create", label, "--repo", DATA_REPO], None).map(|_| ())
     }
 
     fn open_issue(&self, title: &str, body: &str, labels: &[String]) -> Result<(), Error> {
