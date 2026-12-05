@@ -72,6 +72,16 @@ impl PartThread {
             .any(|v| v.is_none_or(|(_, v)| v.result == "accepted"))
     }
 
+    /// True when hasami's `accepted` verdict names a result on the part: the
+    /// gate has accepted the part, so every rig's crate may go to `main`.
+    pub fn accepted(&self) -> bool {
+        self.results.iter().any(|(_, r)| {
+            self.verdicts
+                .iter()
+                .any(|(_, v)| v.result == "accepted" && v.commit == r.commit && (v.answer.is_none() || v.answer == r.answer))
+        })
+    }
+
     fn bound_verdict_ids(&self) -> Vec<u64> {
         self.verdicts.iter().filter(|(_, v)| BOUND_VERDICTS.contains(&v.result.as_str())).map(|(id, _)| *id).collect()
     }
@@ -123,6 +133,12 @@ pub struct PartState {
     /// examples state no answer to its question, or use a different
     /// parameter from the real puzzle.
     pub empty_suite: bool,
+    /// Each rig's last branch on the part, as `branch@tip`, once it is on
+    /// `main`, so a later pass need not clone the data repo to know it.
+    pub merged: Vec<String>,
+    /// A closed issue whose part the gate never accepted: nothing of it goes
+    /// to `main`, and later passes skip it.
+    pub closed_idle: bool,
 }
 
 /// One solver run to start, with the rejections of the rig's earlier answers.
@@ -195,6 +211,8 @@ impl PartState {
             rigs: rigs.iter().map(|r| (r.clone(), one.clone())).collect(),
             stuck: false,
             empty_suite: false,
+            merged: Vec::new(),
+            closed_idle: false,
         }
     }
 
@@ -227,7 +245,8 @@ impl PartState {
         };
         let rigs: serde_json::Map<String, serde_json::Value> =
             self.rigs.iter().map(|(k, v)| (k.clone(), seat(v))).collect();
-        serde_json::json!({ "validator": seat(&self.validator), "rigs": rigs, "stuck": self.stuck, "empty_suite": self.empty_suite }).to_string()
+        serde_json::json!({ "validator": seat(&self.validator), "rigs": rigs, "stuck": self.stuck, "empty_suite": self.empty_suite,
+            "merged": self.merged, "closed_idle": self.closed_idle }).to_string()
     }
 
     /// Reads [`PartState::to_json`]; anything unreadable is a fresh state,
@@ -256,6 +275,8 @@ impl PartState {
             rigs: v["rigs"].as_object().into_iter().flatten().map(|(k, s)| (k.clone(), seat(s))).collect(),
             stuck: v["stuck"].as_bool().unwrap_or(false),
             empty_suite: v["empty_suite"].as_bool().unwrap_or(false),
+            merged: v["merged"].as_array().into_iter().flatten().filter_map(|m| m.as_str().map(str::to_string)).collect(),
+            closed_idle: v["closed_idle"].as_bool().unwrap_or(false),
         }
     }
 }
@@ -446,9 +467,32 @@ fn stuck_body(state: &PartState) -> String {
     body
 }
 
-/// The branch a rig's passing crate is pushed to: unique per issue and run.
+/// The branch a rig's crate is pushed to: unique per issue and run.
 pub fn solve_branch(day: u8, part: u8, rig: &str, issue: u64, run: u32) -> String {
     format!("solve/day-{day:02}-part-{part}-{rig}-i{issue}-r{run}")
+}
+
+/// The issue and run of `branch` when it is one of [`solve_branch`]'s names
+/// for `rig` on the day's part, else `None`.
+pub fn solve_branch_run(branch: &str, day: u8, part: u8, rig: &str) -> Option<(u64, u32)> {
+    let rest = branch.strip_prefix(&format!("solve/day-{day:02}-part-{part}-{rig}-i"))?;
+    let (issue, run) = rest.split_once("-r")?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(issue) || !digits(run) {
+        return None;
+    }
+    Some((issue.parse().ok()?, run.parse().ok()?))
+}
+
+/// A rig's last branch for the day's part among `branches`: the one with the
+/// highest run on `issue`, or, with no issue given, on the highest issue.
+pub fn last_branch(branches: &[&str], day: u8, part: u8, rig: &str, issue: Option<u64>) -> Option<String> {
+    branches
+        .iter()
+        .filter_map(|b| solve_branch_run(b, day, part, rig).map(|key| (key, *b)))
+        .filter(|((i, _), _)| issue.is_none_or(|want| *i == want))
+        .max_by_key(|(key, _)| *key)
+        .map(|(_, b)| b.to_string())
 }
 
 #[cfg(test)]
@@ -484,6 +528,49 @@ mod plan_tests {
 
     fn rigs() -> Vec<String> {
         vec!["rig-a".into(), "rig-b".into()]
+    }
+
+    #[test]
+    fn a_part_is_accepted_only_by_hasamis_accepted_verdict_on_one_of_its_results() {
+        let none = PartThread::read(1, &[c(1, SCOTT_ACCOUNT, result("rig-a", H2, "42"))]);
+        assert!(!none.accepted());
+        let rejected = PartThread::read(
+            1,
+            &[c(1, SCOTT_ACCOUNT, result("rig-a", H2, "42")), c(2, HASAMI, verdict(H2, "42", "too-high"))],
+        );
+        assert!(!rejected.accepted());
+        let stray = PartThread::read(1, &[c(1, SCOTT_ACCOUNT, result("rig-a", H2, "42")), c(2, HASAMI, verdict(H1, "42", "accepted"))]);
+        assert!(!stray.accepted(), "a verdict on no result of the part accepts nothing");
+        let accepted = PartThread::read(
+            1,
+            &[c(1, SCOTT_ACCOUNT, result("rig-a", H2, "42")), c(2, HASAMI, verdict(H2, "42", "accepted"))],
+        );
+        assert!(accepted.accepted());
+    }
+
+    #[test]
+    fn a_rigs_last_branch_is_its_highest_run_on_the_part() {
+        let names: Vec<String> = [
+            solve_branch(5, 1, "rig-a", 12, 1),
+            solve_branch(5, 1, "rig-a", 12, 2),
+            solve_branch(5, 1, "rig-a", 12, 10),
+            solve_branch(5, 1, "rig-a-x", 12, 11),
+            solve_branch(5, 2, "rig-a", 12, 12),
+            solve_branch(4, 1, "rig-a", 12, 13),
+            solve_branch(5, 1, "rig-b", 12, 14),
+            solve_branch(5, 1, "rig-a", 9, 15),
+            "solve/day-05-part-1-rig-a-i12-rX".into(),
+            "main".into(),
+        ]
+        .into();
+        assert_eq!(solve_branch_run(&solve_branch(5, 1, "rig-a", 12, 3), 5, 1, "rig-a"), Some((12, 3)));
+        assert_eq!(solve_branch_run(&solve_branch(5, 1, "rig-a-x", 12, 3), 5, 1, "rig-a"), None);
+        let cands: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(last_branch(&cands, 5, 1, "rig-a", Some(12)), Some(solve_branch(5, 1, "rig-a", 12, 10)));
+        // Any issue: the highest issue, then the highest run.
+        assert_eq!(last_branch(&cands, 5, 1, "rig-a", None), Some(solve_branch(5, 1, "rig-a", 12, 10)));
+        assert_eq!(last_branch(&cands, 5, 1, "rig-c", None), None);
+        assert_eq!(last_branch(&cands, 5, 1, "rig-a", Some(9)), Some(solve_branch(5, 1, "rig-a", 9, 15)));
     }
 
     #[test]
@@ -744,6 +831,16 @@ mod plan_tests {
         let mut s = PartState::after_first_pass(&rigs());
         s.empty_suite = true;
         assert_eq!(PartState::from_json(&s.to_json()), s);
+    }
+
+    #[test]
+    fn the_branches_put_on_main_and_a_closed_idle_part_round_trip() {
+        let mut s = PartState::after_first_pass(&rigs());
+        s.merged = vec![format!("{}@{H1}", solve_branch(5, 1, "rig-a", 12, 1))];
+        s.closed_idle = true;
+        assert_eq!(PartState::from_json(&s.to_json()), s);
+        let old = PartState::from_json(r#"{"validator":{"runs":1},"rigs":{}}"#);
+        assert!(old.merged.is_empty() && !old.closed_idle, "an older state file merged nothing");
     }
 
     #[test]

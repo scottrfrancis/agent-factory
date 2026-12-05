@@ -15,7 +15,11 @@
 //! test). Each such answer is pushed with its record to a `solve/` branch of
 //! the data repo and commented, and the record says `suite` or `consensus`
 //! with the examples the binary failed. A result already on the issue is
-//! never commented again.
+//! never commented again. Every other finished rig's crate is pushed to its
+//! run's branch too, uncommented, and once the gate has accepted the part and
+//! every seat has ended, each rig's last branch goes to `main` by a merged PR,
+//! so `main` holds every rig's crate side by side. A part 1 workspace starts
+//! empty; a part 2 workspace starts from the rig's own last part 1 branch.
 //!
 //! Each solver's last answer and the cases its binary failed, with what it
 //! printed, go into the part's state file. On a later pass with nothing to
@@ -99,11 +103,13 @@ struct Listed {
     labels: Vec<String>,
 }
 
-fn list_puzzle_issues() -> Result<Vec<Listed>, String> {
+/// The data repo's `puzzle` issues in `state`, `open` or `closed`.
+fn list_puzzle_issues(state: &str) -> Result<Vec<Listed>, String> {
+    let want = state.to_uppercase();
     let text = sh(
         "gh",
-        &["issue", "list", "--repo", DATA_REPO, "--label", PUZZLE_LABEL, "--state", "open", "--limit", "100",
-          "--json", "number,title,body,state,author,labels,comments"],
+        &["issue", "list", "--repo", DATA_REPO, "--label", PUZZLE_LABEL, "--state", state, "--limit", "100",
+          "--json", "number,title,body,state,author,labels"],
         None,
     )?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("gh issue list: {e}"))?;
@@ -111,7 +117,7 @@ fn list_puzzle_issues() -> Result<Vec<Listed>, String> {
     Ok(v.as_array()
         .into_iter()
         .flatten()
-        .filter(|i| i["state"] == "OPEN")
+        .filter(|i| i["state"] == want.as_str())
         .filter_map(|i| {
             Some(Listed {
                 number: i["number"].as_u64()?,
@@ -143,42 +149,66 @@ pub(crate) fn key_name(rig: &str) -> String {
 }
 
 pub fn pass(cfg: &Config) -> Result<(), String> {
-    let issues = list_puzzle_issues()?;
+    let issues = list_puzzle_issues("open")?;
     controller::tower::thread_pass(&cfg.home, issues.len() as u64, 0);
-    if issues.is_empty() {
-        return Ok(());
-    }
+    let rigs = match load_rigs(cfg) {
+        Ok(r) => r,
+        // With no open puzzle, a missing rigs.toml only means no crates go to main.
+        Err(e) if issues.is_empty() => {
+            log(cfg, &format!("closed puzzle issues not checked: {e}"));
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
     let open = issues.len() as u64;
-    let rigs = load_rigs(cfg)?;
     let mut failed = Vec::new();
     let mut pending = 0;
     for listed in issues {
         if !may_start_run(&cfg.home) {
             break;
         }
-        let (issue, dry) = match PuzzleIssue::parse_marked(&listed.author, &listed.body) {
-            Ok(i) => i,
-            Err(e) => {
-                log(cfg, &format!("puzzle issue #{} ignored: {e}", listed.number));
-                continue;
-            }
-        };
-        // A dry run's input is `dryrun/YYYY/day-NN/input.txt`.
-        let dry_year = if dry { issue.input.split('/').nth(1).and_then(|y| y.parse::<u16>().ok()) } else { None };
-        let mode = mode_of(&listed.labels);
-        let tower = Mutex::new(PartTower::open(&cfg.home, issue.day, issue.part, dry_year));
-        let part = Part { cfg, number: listed.number, issue, rigs: &rigs, mode, tower };
+        let Some(part) = Part::of(cfg, &listed, &rigs) else { continue };
         match part.go() {
             Ok(true) => pending += 1,
             Ok(false) => {}
             Err(e) => {
                 log(cfg, &format!("{}: {e}", part.item()));
                 failed.push(e);
+                continue;
             }
+        }
+        // Every seat of this pass has ended, since a pass waits for its runs.
+        if let Err(e) = remote_solve_heads().and_then(|heads| part.to_main(&heads, true)) {
+            log(cfg, &format!("{}: to main: {e}", part.item()));
+            failed.push(e);
         }
     }
     controller::tower::thread_pass(&cfg.home, open, pending);
+    // The gate closes an issue once it accepts the part; its crates still go to main.
+    if let Err(e) = closed_pass(cfg, &rigs) {
+        log(cfg, &format!("closed puzzle issues: {e}"));
+        failed.push(e);
+    }
     if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+}
+
+/// Puts every rig's crate of each closed, accepted part on `main`. A closed
+/// part already handled, or never accepted, costs nothing after the first look.
+fn closed_pass(cfg: &Config, rigs: &RigConfig) -> Result<(), String> {
+    let closed = list_puzzle_issues("closed")?;
+    let mut heads = None;
+    for listed in closed {
+        let Some(part) = Part::of(cfg, &listed, rigs) else { continue };
+        let state = PartState::from_json(&fs::read_to_string(part.state_path()).unwrap_or_default());
+        if state.closed_idle {
+            continue;
+        }
+        if heads.is_none() {
+            heads = Some(remote_solve_heads()?);
+        }
+        part.to_main(heads.as_deref().unwrap_or_default(), false)?;
+    }
+    Ok(())
 }
 
 /// A seat to start: the validator or one solver rig.
@@ -228,6 +258,23 @@ struct Part<'a> {
     tower: Mutex<PartTower>,
 }
 
+impl<'a> Part<'a> {
+    /// The part a listed issue asks for, or `None` (logged) for an issue
+    /// that is not a valid puzzle issue from hasami.
+    fn of(cfg: &'a Config, listed: &Listed, rigs: &'a RigConfig) -> Option<Self> {
+        let issue = match PuzzleIssue::parse_marked(&listed.author, &listed.body) {
+            Ok((issue, _)) => issue,
+            Err(e) => {
+                log(cfg, &format!("puzzle issue #{} ignored: {e}", listed.number));
+                return None;
+            }
+        };
+        let mode = mode_of(&listed.labels);
+        let tower = Mutex::new(PartTower::open(&cfg.home, issue.day, issue.part, issue.dry_run_year()));
+        Some(Part { cfg, number: listed.number, issue, rigs, mode, tower })
+    }
+}
+
 impl Part<'_> {
     fn item(&self) -> String {
         format!("day-{:02}-part-{} (#{})", self.issue.day, self.issue.part, self.number)
@@ -245,8 +292,10 @@ impl Part<'_> {
         self.cfg.home.join("state").join(format!("puzzle-{}.json", self.slug()))
     }
 
+    /// Where the rig's crate lives: `2026/rigs/<rig>/day-NN`, or
+    /// `dryrun/YYYY/rigs/<rig>/day-NN` for a dry run.
     fn crate_dir(&self, rig: &str) -> String {
-        format!("2026/rigs/{rig}/day-{:02}", self.issue.day)
+        self.issue.crate_dir(rig)
     }
 
     fn save(&self, state: &PartState) -> Result<(), String> {
@@ -312,6 +361,125 @@ impl Part<'_> {
             seats.extend(self.solver_seat(&ctx, &state, name, &extra, &[], None)?);
         }
         self.round(&ctx, &seats, &gh, &mut state)
+    }
+
+    /// Once the gate has accepted the part and every seat's run on it has
+    /// ended, opens and merges a PR of each rig's last branch for the part
+    /// that is not on `main` yet, so `main` holds every rig's crate side by
+    /// side, the wrong and the failing ones included. `open` says the issue
+    /// is open, so a seat may still have a run to start; a closed issue
+    /// starts none. The tips already on `main` are kept in the state, so a
+    /// part with nothing new costs one `git ls-remote`.
+    fn to_main(&self, heads: &[(String, String)], open: bool) -> Result<(), String> {
+        let mut state = PartState::from_json(&fs::read_to_string(self.state_path()).unwrap_or_default());
+        if !open && state.closed_idle {
+            return Ok(());
+        }
+        let (day, part) = (self.issue.day, self.issue.part);
+        let names: Vec<&str> = heads.iter().map(|(b, _)| b.as_str()).collect();
+        let tips: Vec<String> = self
+            .rigs
+            .rigs
+            .iter()
+            .filter_map(|r| controller::last_branch(&names, day, part, &r.name, Some(self.number)))
+            .filter_map(|b| heads.iter().find(|(n, _)| *n == b).map(|(_, tip)| format!("{b}@{tip}")))
+            .collect();
+        if tips.iter().all(|t| state.merged.contains(t)) {
+            // A closed issue starts no run, so no later branch can follow.
+            if !open {
+                state.closed_idle = true;
+                self.save(&state)?;
+            }
+            return Ok(());
+        }
+        let gh = GhCli::new(DATA_REPO).with_log(self.cfg.home.join("logs/controller.log"));
+        let comments = gh.comments(self.number).map_err(|e| e.to_string())?;
+        let thread = PartThread::read(part, &comments);
+        if !thread.accepted() {
+            if !open {
+                state.closed_idle = true;
+                self.save(&state)?;
+            }
+            return Ok(());
+        }
+        if open {
+            let names: Vec<String> = self.rigs.rigs.iter().map(|r| r.name.clone()).collect();
+            let suite_dir = self.suite_dir();
+            let suite_written = suite_has_cases(&suite_dir) || suite_dir.join(VALIDATED_MARKER).is_file();
+            if !plan_part(&thread, &names, &state, suite_written).is_empty() {
+                log(self.cfg, &format!("{}: accepted, but a seat has a run to start; nothing goes to main yet", self.item()));
+                return Ok(());
+            }
+        }
+
+        let work = self.cfg.home.join(format!("work/{}-main-{}", self.slug(), now()));
+        let _ = fs::remove_dir_all(&work);
+        fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+        let clone = work.join("data");
+        let merged = (|| {
+            sh("git", &["clone", "-q", &format!("git@github.com:{DATA_REPO}.git"), &clone.display().to_string()], None)?;
+            let all = origin_solve_branches(&clone)?;
+            for rig in &self.rigs.rigs {
+                let dir = self.crate_dir(&rig.name);
+                let holding: Vec<&str> = all
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|b| controller::solve_branch_run(b, day, part, &rig.name).is_some_and(|(i, _)| i == self.number))
+                    .filter(|b| holds(&clone, &format!("origin/{b}"), &dir))
+                    .collect();
+                let Some(branch) = controller::last_branch(&holding, day, part, &rig.name, Some(self.number)) else { continue };
+                if git_ok(&clone, &["merge-base", "--is-ancestor", &format!("origin/{branch}"), "origin/main"]) {
+                    continue;
+                }
+                self.merge_pr(&branch)?;
+            }
+            Ok::<(), String>(())
+        })();
+        let _ = fs::remove_dir_all(&work);
+        merged?;
+        for t in tips {
+            if !state.merged.contains(&t) {
+                state.merged.push(t);
+            }
+        }
+        // A closed issue starts no run, so no later branch can follow.
+        state.closed_idle = !open;
+        self.save(&state)
+    }
+
+    /// Opens a PR of `branch` into `main` and merges it, unless one is
+    /// merged already; an open one is merged.
+    fn merge_pr(&self, branch: &str) -> Result<(), String> {
+        let listed = sh(
+            "gh",
+            &["pr", "list", "--repo", DATA_REPO, "--head", branch, "--state", "all", "--json", "number,url,state"],
+            None,
+        )?;
+        let prs: Value = serde_json::from_str(&listed).map_err(|e| format!("gh pr list: {e}"))?;
+        let prs = prs.as_array().cloned().unwrap_or_default();
+        if prs.iter().any(|p| p["state"] == "MERGED") {
+            return Ok(());
+        }
+        let url = match prs.iter().find(|p| p["state"] == "OPEN").and_then(|p| p["url"].as_str()) {
+            Some(url) => url.to_string(),
+            None => {
+                let (day, part) = (self.issue.day, self.issue.part);
+                let title = format!("chore(day-{day:02}): part {part}, a rig's crate for comparison");
+                let body = format!(
+                    "The gate accepted day {day} part {part} (issue #{}). This puts the rig's crate on `main` beside the others; the record and the gate's scores say which crates were right.",
+                    self.number
+                );
+                let out = sh(
+                    "gh",
+                    &["pr", "create", "--repo", DATA_REPO, "--base", "main", "--head", branch, "--title", &title, "--body", &body],
+                    None,
+                )?;
+                out.lines().rev().find(|l| l.starts_with("https://")).ok_or("gh pr create printed no URL")?.to_string()
+            }
+        };
+        sh("gh", &["pr", "merge", &url, "--repo", DATA_REPO, "--merge"], None)?;
+        log(self.cfg, &format!("{}: merged {branch} into main ({url})", self.item()));
+        Ok(())
     }
 
     fn tower(&self) -> std::sync::MutexGuard<'_, PartTower> {
@@ -454,7 +622,14 @@ impl Part<'_> {
         // Two or more rigs that print the same answer go to the gate by
         // consensus, without the suite, once the second has printed it.
         let earlier = self.by_consensus(ctx, gh, state, &mut solved)?;
-        let at_gate = solved.iter().any(|(_, _, c)| c.gate_path.is_some()) || earlier.iter().any(|(_, c)| c.gate_path.is_some());
+        // Every other finished rig's crate goes to its branch too, a failing
+        // one included, so it can reach `main` once the part is accepted.
+        for (seat, run, checked) in &solved {
+            if checked.gate_path.is_none() {
+                self.push_unsent(seat, *run, ctx, checked);
+            }
+        }
+        let at_gate =solved.iter().any(|(_, _, c)| c.gate_path.is_some()) || earlier.iter().any(|(_, c)| c.gate_path.is_some());
         if has_solvers {
             let mut t = self.tower();
             t.stage("check", check_started.elapsed().as_secs_f64());
@@ -560,7 +735,7 @@ impl Part<'_> {
             return Ok("answer does not fit the result format".into());
         }
         let path = GatePath { name: "consensus", failed };
-        let commit = self.push(seat, &ctx.data, &ctx.base, &branch, answer, run, &path)?;
+        let commit = self.push(seat, &ctx.data, &ctx.base, &branch, Some(answer), run, "consensus", Some(path.name), path.failed)?;
         let comment = result_comment(&seat.rig.name, self.issue.part, &branch, &ctx.base, &commit, answer)
             .ok_or("the result comment does not round-trip")?;
         let posted = post_result_with_retry(gh, self.number, &comment, &mut std::thread::sleep).map_err(|e| e.to_string())?;
@@ -568,6 +743,22 @@ impl Part<'_> {
             Posted::New => format!("consensus on {answer}; commented {commit} on {branch}"),
             Posted::AlreadyThere => format!("consensus on {answer}; {commit} already commented"),
         })
+    }
+
+    /// Pushes the crate and record of a rig whose answer did not reach the
+    /// gate to the run's branch, uncommented. A workspace with no crate has
+    /// nothing to push, and a failed push is logged, since it holds back no
+    /// other rig.
+    fn push_unsent(&self, seat: &Seat, run: Option<&RunResult>, ctx: &Ctx, checked: &Checked) {
+        if !has_crate(&seat.ws) {
+            log(self.cfg, &format!("{}: {} left no crate to push", self.item(), seat.rig.name));
+            return;
+        }
+        let branch = solve_branch(self.issue.day, self.issue.part, &seat.rig.name, self.number, seat.run);
+        let run = run.or(checked.run.as_ref());
+        let pushed = self.push(seat, &ctx.data, &ctx.base, &branch, checked.answer.as_deref(), run, &checked.verdict, None, &checked.examples_failed)
+            .map(|commit| format!("pushed {commit} on {branch}, uncommented"));
+        log(self.cfg, &format!("{}: {} {}", self.item(), seat.rig.name, pushed.unwrap_or_else(|e| format!("push failed: {e}"))));
     }
 
     /// Keeps a solver's last answer and failed cases in the state.
@@ -699,13 +890,14 @@ impl Part<'_> {
         };
         let ws = ctx.work.join(name);
         fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
-        // Part 2 is a change request against the rig's own merged code; a
-        // rerun on failing cases starts from the rig's own last code.
-        let earlier = ctx.data.join(self.crate_dir(name));
+        // A part 1 workspace starts empty. Part 2 is a change request against
+        // the rig's own part 1 crate; a rerun on failing cases starts from
+        // the rig's own last code.
+        let earlier = if prior.is_none() && part == 2 { self.part1_crate(ctx, name)? } else { None };
         if let Some(prior) = prior {
             copy_crate(prior, &ws)?;
-        } else if earlier.is_dir() {
-            copy_crate(&earlier, &ws)?;
+        } else if let Some(earlier) = &earlier {
+            copy_crate(earlier, &ws)?;
         }
         for f in ["CLAUDE.md", "AGENTS.md"] {
             fs::write(ws.join(f), CONTRACT).map_err(|e| e.to_string())?;
@@ -722,14 +914,38 @@ impl Part<'_> {
         );
         if prior.is_some() {
             prompt.push_str(" This workspace holds your code from your last run on this part.");
-        } else if earlier.is_dir() {
-            prompt.push_str(" This workspace holds your accepted code for the earlier part; extend it for this part, and make the binary print this part's answer.");
+        } else if earlier.is_some() {
+            prompt.push_str(" This workspace holds your own code for the earlier part; extend it for this part, and make the binary print this part's answer.");
         }
         prompt.push_str(extra);
         let run = state.rigs.get(name).map_or(1, |s| s.runs);
         Ok(Some(self.seat(rig.clone(), false, run, ws, &ctx.puzzle, &ctx.records, key, cfg.solver_tokens, &prompt, ctx.ts)?))
     }
 
+
+    /// The rig's own part 1 crate for this day, extracted into the round's
+    /// work directory: from its last part 1 branch that holds a crate at the
+    /// part's crate path, merged or not, or else from `main`. A crate at
+    /// another path (another year's dry run, or the event's for a dry run)
+    /// is never taken.
+    fn part1_crate(&self, ctx: &Ctx, rig: &str) -> Result<Option<PathBuf>, String> {
+        let dir = self.crate_dir(rig);
+        let names = origin_solve_branches(&ctx.data)?;
+        let holding: Vec<&str> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|b| controller::solve_branch_run(b, self.issue.day, 1, rig).is_some())
+            .filter(|b| holds(&ctx.data, &format!("origin/{b}"), &dir))
+            .collect();
+        if let Some(branch) = controller::last_branch(&holding, self.issue.day, 1, rig, None) {
+            let out = ctx.work.join(format!("part1-{rig}"));
+            extract(&ctx.data, &format!("origin/{branch}"), &dir, &out)?;
+            log(self.cfg, &format!("{}: {rig} starts from its part 1 crate on {branch}", self.item()));
+            return Ok(Some(out.join(&dir)));
+        }
+        let on_main = ctx.data.join(&dir);
+        Ok(on_main.is_dir().then_some(on_main))
+    }
 
     #[allow(clippy::too_many_arguments)]
     fn seat(
@@ -825,7 +1041,7 @@ impl Part<'_> {
             return Ok(out);
         }
         let path = GatePath { name: "suite", failed: &[] };
-        let commit = self.push(seat, data, base, &branch, &answer, run, &path)?;
+        let commit = self.push(seat, data, base, &branch, Some(&answer), run, "suite-passed", Some(path.name), path.failed)?;
         let comment = puzzle_result(&report, &seat.rig.name, self.issue.part, &branch, base, &commit, &answer)
             .ok_or("the result comment does not round-trip")?;
         let posted = post_result_with_retry(gh, self.number, &comment, &mut std::thread::sleep).map_err(|e| e.to_string())?;
@@ -839,7 +1055,9 @@ impl Part<'_> {
 
     /// Commits the rig's crate, its record and its run directory on `branch`
     /// from `base`, pushes it, and returns the commit. The record says how
-    /// the answer goes to the gate.
+    /// the answer goes to the gate, or, for an answer that does not, what
+    /// checking it found. The branch belongs to the one run, so a later push
+    /// of the same run (an answer another rig comes to share) replaces it.
     #[allow(clippy::too_many_arguments)]
     fn push(
         &self,
@@ -847,9 +1065,11 @@ impl Part<'_> {
         data: &Path,
         base: &str,
         branch: &str,
-        answer: &str,
+        answer: Option<&str>,
         run: Option<&RunResult>,
-        path: &GatePath,
+        verdict: &str,
+        gate_path: Option<&str>,
+        failed: &[String],
     ) -> Result<String, String> {
         let rig = &seat.rig.name;
         git(data, &["checkout", "-q", "-f", "-B", branch, base])?;
@@ -873,15 +1093,14 @@ impl Part<'_> {
         }
         let records_rel = "2026/records".to_string();
         fs::create_dir_all(data.join(&records_rel)).map_err(|e| e.to_string())?;
-        let verdict = if path.name == "suite" { "suite-passed" } else { "consensus" };
-        let row = self.row(seat, run, Some(answer), verdict, Some(path.name), path.failed);
+        let row = self.row(seat, run, answer, verdict, gate_path, failed);
         fs::write(data.join(&records_rel).join(format!("{run_id}.jsonl")), format!("{row}\n")).map_err(|e| e.to_string())?;
 
         git(data, &["add", "-A", "--", &dest_rel, &runs_rel, &records_rel])?;
         let msg = format!("feat(day-{:02}): part {} from {rig}", self.issue.day, self.issue.part);
         git(data, &["commit", "-q", "-m", &msg])?;
         let commit = git(data, &["rev-parse", "HEAD"])?;
-        git(data, &["push", "-q", "origin", &format!("{branch}:refs/heads/{branch}")])?;
+        git(data, &["push", "-q", "origin", &format!("+{branch}:refs/heads/{branch}")])?;
         Ok(commit)
     }
 
@@ -1016,6 +1235,58 @@ fn read_regular(path: &Path) -> Result<String, String> {
         return Err(format!("{} is not a regular file", path.display()));
     }
     fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Does the workspace hold a crate: the cargo manifest at its root, which
+/// the task contract asks for?
+fn has_crate(ws: &Path) -> bool {
+    fs::symlink_metadata(ws.join("Cargo.toml")).is_ok_and(|m| m.file_type().is_file())
+}
+
+/// Runs git in `dir` and says whether it exited 0, for its yes-or-no questions.
+fn git_ok(dir: &Path, args: &[&str]) -> bool {
+    std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// The `solve/` branches of `origin` in a clone, without the remote's name.
+fn origin_solve_branches(clone: &Path) -> Result<Vec<String>, String> {
+    let out = git(clone, &["for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/solve/"])?;
+    Ok(out.lines().filter_map(|l| l.strip_prefix("origin/")).map(str::to_string).collect())
+}
+
+/// Does `rev` hold any file under `dir`?
+fn holds(clone: &Path, rev: &str, dir: &str) -> bool {
+    git(clone, &["ls-tree", "-r", "--name-only", rev, "--", &format!("{dir}/")]).is_ok_and(|t| !t.trim().is_empty())
+}
+
+/// Writes the files under `dir` at `rev` into `out`, keeping their paths.
+fn extract(clone: &Path, rev: &str, dir: &str, out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let tar = out.with_extension("tar");
+    git(clone, &["archive", "--format=tar", "-o", &tar.display().to_string(), rev, "--", dir])?;
+    sh("tar", &["-xf", &tar.display().to_string(), "-C", &out.display().to_string()], None)?;
+    let _ = fs::remove_file(&tar);
+    Ok(())
+}
+
+/// The data repo's `solve/` branches and their tips, as `(branch, tip)`.
+fn remote_solve_heads() -> Result<Vec<(String, String)>, String> {
+    let out = sh("git", &["ls-remote", "--heads", &format!("git@github.com:{DATA_REPO}.git")], None)?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let (tip, name) = l.split_once('\t')?;
+            let branch = name.strip_prefix("refs/heads/")?;
+            branch.starts_with("solve/").then(|| (branch.to_string(), tip.to_string()))
+        })
+        .collect())
 }
 
 fn suite_has_cases(dir: &Path) -> bool {
