@@ -24,6 +24,7 @@ pub mod retry;
 pub mod runner;
 pub mod stream;
 pub mod tower;
+pub mod transcript;
 pub mod usage;
 
 pub use build::{

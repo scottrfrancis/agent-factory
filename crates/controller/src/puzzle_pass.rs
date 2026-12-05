@@ -1091,6 +1091,10 @@ impl Part<'_> {
         }
         fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
         copy_crate(&seat.ws, &dest)?;
+        // The run's stream, rendered as the numbered transcript (docs/plan.md#record).
+        let stream = fs::read_to_string(seat.run_dir.join(controller::runner::STREAM_FILE)).unwrap_or_default();
+        fs::write(dest.join(controller::transcript::TRANSCRIPT_FILE), controller::transcript::render(&stream))
+            .map_err(|e| e.to_string())?;
 
         let run_id = format!("{}-{rig}-r{}", self.slug(), seat.run);
         let runs_rel = format!("2026/runs/{run_id}");
