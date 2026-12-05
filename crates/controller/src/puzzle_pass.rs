@@ -83,7 +83,7 @@ fn list_puzzle_issues() -> Result<Vec<Listed>, String> {
 }
 
 /// `config/rigs.toml` from the working directory, or from `$AF_HOME/config`.
-fn load_rigs(cfg: &Config) -> Result<RigConfig, String> {
+pub(crate) fn load_rigs(cfg: &Config) -> Result<RigConfig, String> {
     let candidates = [PathBuf::from("config/rigs.toml"), cfg.home.join("config/rigs.toml")];
     let path = candidates.iter().find(|p| p.is_file()).ok_or("no config/rigs.toml")?;
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -91,7 +91,7 @@ fn load_rigs(cfg: &Config) -> Result<RigConfig, String> {
 }
 
 /// The env-file name of a rig's proxy key.
-fn key_name(rig: &str) -> String {
+pub(crate) fn key_name(rig: &str) -> String {
     format!("LITELLM_KEY_{}", rig.to_uppercase().replace('-', "_"))
 }
 

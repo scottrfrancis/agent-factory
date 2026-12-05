@@ -1,0 +1,297 @@
+//! The Control Tower's floor (docs/plan.md#control-tower): the stations, each with a state code
+//! and a label built only from its fixed template, the model backends and the label builders.
+//!
+//! A label is checked against its station's templates, each hole of which holds a value of one
+//! of this crate's patterns, so no free text reaches the floor. A label whose value fails its
+//! pattern is replaced by the station's name alone.
+
+use crate::activity;
+use crate::status::{JOB_OUTCOMES, is_id, is_item, is_verdict_word};
+use crate::thread::is_rig_name;
+
+/// The model backends: the Anthropic API through the proxy, oMLX on Studio and vLLM on dev-ai.
+pub const BACKENDS: &[&str] = &["anthropic", "studio-omlx", "devai-vllm"];
+
+/// The floor's fixed stations. Each rig and each backend is a station too, by its name.
+pub const STATIONS: &[&str] =
+    &["aoc_in", "intake", "thread", "controller", "validator", "check", "result", "proxy", "gate", "submit", "aoc_out"];
+
+/// A station's state codes: 0 idle, 1 working, 2 waiting, 3 failed, 4 stopped.
+pub const STATION_STATES: &[&str] = &["idle", "working", "waiting", "failed", "stopped"];
+
+/// The longest label the floor holds.
+const MAX_LABEL: usize = 200;
+
+/// The backend a model runs on: `claude-*` models on `anthropic`, `coder` on `studio-omlx` and
+/// `workhorse` on `devai-vllm`.
+pub fn backend_for_model(model: &str) -> Option<&'static str> {
+    match model {
+        "coder" => Some("studio-omlx"),
+        "workhorse" => Some("devai-vllm"),
+        m if m.strip_prefix("claude-").is_some_and(|rest| !rest.is_empty()) && is_id(m) => Some("anthropic"),
+        _ => None,
+    }
+}
+
+/// How many runs, each `(model, activity word)`, wait on `backend`: those whose activity is
+/// `model` and whose model runs there.
+pub fn backend_waiting(runs: &[(&str, &str)], backend: &str) -> u64 {
+    runs.iter().filter(|(m, a)| *a == "model" && backend_for_model(m) == Some(backend)).count() as u64
+}
+
+/// Is `s` a station of the floor: a fixed station, a backend or a rig's name?
+pub fn is_station(s: &str) -> bool {
+    STATIONS.contains(&s) || BACKENDS.contains(&s) || is_rig_name(s)
+}
+
+/// Is `s` a line of the floor that carries tokens per minute: a rig's or a backend's?
+pub fn is_line(s: &str) -> bool {
+    BACKENDS.contains(&s) || is_rig_name(s)
+}
+
+/// A station's templates, holes in braces, the first one's head being the station's name.
+fn templates(station: &str) -> Vec<String> {
+    let fixed: &[&str] = match station {
+        "aoc_in" => &["AoC 2026 · day {day} unlocked {time}"],
+        "intake" => &["Intake · hasami · last run {time}, {outcome}"],
+        "thread" => &["Issue thread · {count} open"],
+        "controller" => &["Controller · dev · idle", "Controller · dev · {item}", "Controller · dev · {item}, rerun {count}"],
+        "validator" => &["Validator · {activity}", "Validator · {activity} · {count} tests"],
+        "check" => &[
+            "Suite check · last: {rig} passed {count} of {count}",
+            "Suite check · last: {rig} failed",
+            "Suite check · last: failed",
+        ],
+        "result" => &["Result comment · {count} pending"],
+        "proxy" => &["LiteLLM proxy · {count} runs · ${money} of ${money}"],
+        "gate" => &["Gate · hasami · {activity}", "Gate · hasami · {activity} · {item}"],
+        "submit" => &["Submit · last: {verdict}, {time}"],
+        "aoc_out" => &["AoC verdicts · {count} stars"],
+        "anthropic" => &["anthropic · {count} waiting"],
+        "studio-omlx" => &["studio-omlx · {updown} · {count} waiting"],
+        "devai-vllm" => &[
+            "devai-vllm · {updown} · {count} waiting",
+            "devai-vllm · {updown} · {count} waiting · {count} running · {count} queued · cache {percent}%",
+        ],
+        _ => &[],
+    };
+    if !fixed.is_empty() {
+        return fixed.iter().map(|t| t.to_string()).collect();
+    }
+    if is_rig_name(station) {
+        let head = format!("{station} · {{harness}} · {{model}} · {{activity}}");
+        let run = format!("{head} · {{count}} turns · {{count}}k tok · {{count}} min");
+        return vec![head, run];
+    }
+    Vec::new()
+}
+
+/// The station's name as the floor shows it alone, such as `Controller` or `rig-a`.
+pub fn station_name(station: &str) -> Option<String> {
+    let t = templates(station);
+    let first = t.first()?;
+    Some(first.split(" · ").next().unwrap_or(first).to_string())
+}
+
+/// Is `label` one of `station`'s templates with every hole's value passing its pattern, or the
+/// station's name alone?
+pub fn is_station_label(station: &str, label: &str) -> bool {
+    if label.len() > MAX_LABEL || label.is_empty() {
+        return false;
+    }
+    if station_name(station).as_deref() == Some(label) {
+        return true;
+    }
+    templates(station).iter().any(|t| matches(&tokens(t), label))
+}
+
+/// `label` if it fits `station`'s templates, else the station's name alone.
+fn checked(station: &str, label: String) -> String {
+    if is_station_label(station, &label) { label } else { station_name(station).unwrap_or_default() }
+}
+
+/// The controller's label: `Controller · dev · {item}`, with `, rerun {n}` after a wrong answer,
+/// or `Controller · dev · idle`.
+pub fn floor_label_controller(item: Option<&str>, rerun: u32) -> String {
+    let label = match item {
+        None => "Controller · dev · idle".to_string(),
+        Some(i) if rerun > 0 => format!("Controller · dev · {i}, rerun {rerun}"),
+        Some(i) => format!("Controller · dev · {i}"),
+    };
+    checked("controller", label)
+}
+
+/// A rig's label: `{rig} · {harness} · {model} · {activity}`, with
+/// ` · {turns} turns · {tokens}k tok · {minutes} min` during a run, `run` being
+/// `(turns, tokens, minutes)`.
+pub fn floor_label_rig(rig: &str, harness: &str, model: &str, activity: &str, run: Option<(u64, u64, u64)>) -> String {
+    if !is_rig_name(rig) || STATIONS.contains(&rig) || BACKENDS.contains(&rig) {
+        return String::new();
+    }
+    let mut label = format!("{rig} · {harness} · {model} · {activity}");
+    if let Some((turns, tokens, minutes)) = run {
+        label.push_str(&format!(" · {turns} turns · {}k tok · {minutes} min", tokens / 1000));
+    }
+    checked(rig, label)
+}
+
+/// A backend's label: `{backend} · {up or down} · {count} waiting`, without `up or down` for
+/// `anthropic`, and for `devai-vllm` with ` · {running} running · {queued} queued · cache
+/// {percent}%` when vLLM's page gave them, `vllm` being `(running, queued, cache fraction)`.
+pub fn floor_label_backend(backend: &str, up: Option<bool>, waiting: u64, vllm: Option<(u64, u64, f64)>) -> String {
+    if !BACKENDS.contains(&backend) {
+        return String::new();
+    }
+    let mut label = backend.to_string();
+    if backend != "anthropic" {
+        match up {
+            Some(true) => label.push_str(" · up"),
+            Some(false) => label.push_str(" · down"),
+            None => return backend.to_string(),
+        }
+    }
+    label.push_str(&format!(" · {waiting} waiting"));
+    if let (Some((running, queued, cache)), "devai-vllm") = (vllm, backend) {
+        if cache.is_finite() {
+            let percent = (cache * 100.0).round().clamp(0.0, 100.0) as u64;
+            label.push_str(&format!(" · {running} running · {queued} queued · cache {percent}%"));
+        }
+    }
+    checked(backend, label)
+}
+
+/// The gate's label: `Gate · hasami · {activity}`, with ` · {item}`.
+pub fn floor_label_gate(activity: &str, item: Option<&str>) -> String {
+    let label = match item {
+        Some(i) => format!("Gate · hasami · {activity} · {i}"),
+        None => format!("Gate · hasami · {activity}"),
+    };
+    checked("gate", label)
+}
+
+/// The validator's label: `Validator · {activity}`, with ` · {count} tests` once a suite exists.
+pub fn floor_label_validator(activity: &str, tests: Option<u64>) -> String {
+    let label = match tests {
+        Some(n) => format!("Validator · {activity} · {n} tests"),
+        None => format!("Validator · {activity}"),
+    };
+    checked("validator", label)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Token {
+    Lit(String),
+    Hole(String),
+}
+
+fn tokens(template: &str) -> Vec<Token> {
+    let mut out = Vec::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        if open > 0 {
+            out.push(Token::Lit(rest[..open].to_string()));
+        }
+        let close = rest[open..].find('}').map_or(rest.len(), |c| open + c);
+        out.push(Token::Hole(rest[open + 1..close].to_string()));
+        rest = rest.get(close + 1..).unwrap_or("");
+    }
+    if !rest.is_empty() {
+        out.push(Token::Lit(rest.to_string()));
+    }
+    out
+}
+
+fn matches(tokens: &[Token], s: &str) -> bool {
+    match tokens.split_first() {
+        None => s.is_empty(),
+        Some((Token::Lit(l), rest)) => s.strip_prefix(l.as_str()).is_some_and(|r| matches(rest, r)),
+        Some((Token::Hole(kind), rest)) => {
+            (1..=s.len()).filter(|&end| s.is_char_boundary(end)).any(|end| hole_holds(kind, &s[..end]) && matches(rest, &s[end..]))
+        }
+    }
+}
+
+fn hole_holds(kind: &str, v: &str) -> bool {
+    match kind {
+        "day" => is_count(v) && v.parse::<u8>().is_ok_and(|d| (1..=25).contains(&d)),
+        "time" => is_time(v),
+        "outcome" => JOB_OUTCOMES.contains(&v),
+        "count" => is_count(v),
+        "percent" => is_count(v) && v.parse::<u8>().is_ok_and(|p| p <= 100),
+        "money" => is_money(v),
+        "item" => is_item(v),
+        "activity" => activity::code(v).is_some(),
+        "rig" => is_rig_name(v),
+        "harness" | "model" => is_id(v),
+        "verdict" => is_verdict_word(v),
+        "updown" => matches!(v, "up" | "down"),
+        _ => false,
+    }
+}
+
+/// A count: up to seven digits, without a leading zero.
+fn is_count(v: &str) -> bool {
+    (1..=7).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit()) && (v == "0" || !v.starts_with('0'))
+}
+
+/// Money: a count with up to two decimals.
+fn is_money(v: &str) -> bool {
+    match v.split_once('.') {
+        None => is_count(v),
+        Some((i, f)) => is_count(i) && (1..=2).contains(&f.len()) && f.bytes().all(|b| b.is_ascii_digit()),
+    }
+}
+
+/// A time: `HH:MM`, or `YYYY-MM-DD HH:MM`.
+fn is_time(v: &str) -> bool {
+    let hm = |s: &str| {
+        let b = s.as_bytes();
+        b.len() == 5
+            && b[2] == b':'
+            && s[..2].parse::<u8>().is_ok_and(|h| h < 24)
+            && s[3..].parse::<u8>().is_ok_and(|m| m < 60)
+            && s.bytes().enumerate().all(|(i, c)| i == 2 || c.is_ascii_digit())
+    };
+    match v.split_once(' ') {
+        None => hm(v),
+        Some((d, t)) => crate::status::is_date(d) && hm(t),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_fixed_station_accepts_its_name_alone() {
+        for s in STATIONS.iter().chain(BACKENDS) {
+            let name = station_name(s).unwrap();
+            assert!(is_station_label(s, &name), "{s}");
+        }
+    }
+
+    #[test]
+    fn templates_check_their_holes() {
+        assert!(is_station_label("aoc_in", "AoC 2026 · day 5 unlocked 21:00"));
+        assert!(!is_station_label("aoc_in", "AoC 2026 · day 26 unlocked 21:00"));
+        assert!(is_station_label("intake", "Intake · hasami · last run 2026-12-05 21:00, ok"));
+        assert!(!is_station_label("intake", "Intake · hasami · last run 48151623420, ok"));
+        assert!(is_station_label("submit", "Submit · last: too-high, 21:03"));
+        assert!(is_station_label("aoc_out", "AoC verdicts · 9 stars"));
+        assert!(!is_station_label("aoc_out", "AoC verdicts · 48151623420 stars"));
+        assert!(is_station_label("check", "Suite check · last: rig-a passed 12 of 12"));
+        assert!(is_station_label("validator", "Validator · writing suite · 12 tests"));
+        assert!(is_station_label("gate", "Gate · hasami · rebuilding · day-05-part-1"));
+        assert!(!is_station_label("gate", "Gate · hasami · napping"));
+        assert!(!is_station_label("proxy", "LiteLLM proxy · 1 runs · $1.234 of $100"));
+    }
+
+    #[test]
+    fn labels_fall_back_to_the_station_name() {
+        assert_eq!(floor_label_gate("idle", None), "Gate · hasami · idle");
+        assert_eq!(floor_label_gate("napping", None), "Gate");
+        assert_eq!(floor_label_validator("writing suite", Some(4)), "Validator · writing suite · 4 tests");
+        assert_eq!(floor_label_backend("studio-omlx", None, 0, None), "studio-omlx");
+        assert_eq!(floor_label_backend("devai-vllm", Some(true), 0, Some((0, 0, f64::NAN))), "devai-vllm · up · 0 waiting");
+    }
+}

@@ -91,7 +91,7 @@ fn build_pass(env: &Env, checked: &mut Option<(Checked, String)>) -> Result<Stri
     if poller::stop_requested(&env.af) {
         return Ok("stopped".into());
     }
-    let issues = list_issues(FACTORY_REPO, "build")?;
+    let issues = list_issues(FACTORY_REPO, "build", "open")?;
     for issue in issues {
         let Ok(body) = BuildIssue::parse(&issue.author, &issue.body) else { continue };
         let Some(result) = pending_result(&issue.comments) else { continue };
@@ -118,6 +118,7 @@ fn run_puzzle() -> Result<String, Error> {
     let mut checked = None;
     let result = puzzle_pass(&env, &mut checked);
     show(&env.af, "af-gate-puzzle", &result, checked, started);
+    show_nights(&env.af);
     result
 }
 
@@ -126,7 +127,7 @@ fn puzzle_pass(env: &Env, checked: &mut Option<(Checked, String)>) -> Result<Str
     if poller::stop_requested(&env.af) {
         return Ok("stopped".into());
     }
-    let issues = list_issues(DATA_REPO, "puzzle")?;
+    let issues = list_issues(DATA_REPO, "puzzle", "open")?;
     for issue in issues {
         let Ok((body, dry)) = PuzzleIssue::parse_marked(&issue.author, &issue.body) else { continue };
         let Some(result) = pending_result(&issue.comments) else { continue };
@@ -205,6 +206,19 @@ fn show(af: &Path, job: &str, result: &Result<String, Error>, checked: Option<(C
     report(af, now, job, result.is_ok(), verdict, started.elapsed().as_secs_f64());
 }
 
+/// Rewrites `nights` in `~/af/status/` from every live puzzle issue's verdicts, best effort.
+fn show_nights(af: &Path) {
+    let Ok(issues) = list_issues(DATA_REPO, "puzzle", "all") else { return };
+    let days: Vec<(u8, &[ThreadComment])> = issues
+        .iter()
+        .filter_map(|i| match PuzzleIssue::parse_marked(&i.author, &i.body) {
+            Ok((body, false)) => Some((body.day, i.comments.as_slice())),
+            _ => None,
+        })
+        .collect();
+    aoc_gate::status::report_nights(af, aoc_gate::status::nights_from_threads(&days));
+}
+
 /// A verdict word from the fixed list, or `stopped` or `idle`.
 fn word(verdict: Option<&str>, stopped: bool) -> String {
     match verdict {
@@ -225,11 +239,11 @@ struct Issue {
     comments: Vec<ThreadComment>,
 }
 
-fn list_issues(repo: &str, label: &str) -> Result<Vec<Issue>, Error> {
+fn list_issues(repo: &str, label: &str, state: &str) -> Result<Vec<Issue>, Error> {
     let text = cmd(
         "gh",
         &[
-            "issue", "list", "--repo", repo, "--label", label, "--state", "open", "--limit", "200", "--json",
+            "issue", "list", "--repo", repo, "--label", label, "--state", state, "--limit", "200", "--json",
             "number,title,body,author,comments",
         ],
         None,

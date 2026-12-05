@@ -16,6 +16,7 @@ pub mod error;
 pub mod github;
 pub mod mutation;
 pub mod part;
+pub mod probe;
 pub mod puzzle;
 pub mod runner;
 pub mod stream;
