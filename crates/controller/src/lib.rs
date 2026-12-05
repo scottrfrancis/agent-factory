@@ -18,6 +18,7 @@ pub mod mutation;
 pub mod part;
 pub mod probe;
 pub mod puzzle;
+pub mod retry;
 pub mod runner;
 pub mod stream;
 pub mod tower;
@@ -30,6 +31,9 @@ pub use error::Error;
 pub use github::{Github, Posted, post_result};
 pub use mutation::post_then_mutate;
 pub use part::{MAX_RUNS, PartPlan, PartState, PartThread, RunState, SolverPlan, plan_part, solve_branch};
+pub use retry::{
+    COMMENT_RETRY_DELAY, GitRemote, Pushed, Remote, post_result_with_retry, push_branch, push_command, retry_allowed,
+};
 pub use puzzle::{apply_verdict, puzzle_result, run_suite_in_container};
 pub use runner::{
     DockerRunner, Limits, RunResult, RunSpec, RunStatus, Runner, check_limits,

@@ -1,6 +1,8 @@
 //! The controller's side of the issue thread on GitHub.
 
+use std::fs::OpenOptions;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use factory_core::{ResultComment, SCOTT_ACCOUNT};
@@ -46,11 +48,31 @@ pub fn post_result<G: Github + ?Sized>(gh: &G, issue: u64, comment: &ResultComme
 pub struct GhCli {
     /// `owner/name`.
     pub repo: String,
+    /// The executable to run, `gh` unless a test names another.
+    program: PathBuf,
+    /// Where a failed call's standard error is appended, if anywhere.
+    log: Option<PathBuf>,
 }
 
 impl GhCli {
+    pub fn new(repo: &str) -> Self {
+        GhCli { repo: repo.into(), program: PathBuf::from("gh"), log: None }
+    }
+
+    /// Runs `program` in place of `gh`.
+    pub fn with_program(mut self, program: impl Into<PathBuf>) -> Self {
+        self.program = program.into();
+        self
+    }
+
+    /// Appends a failed call's standard error to `path`.
+    pub fn with_log(mut self, path: impl Into<PathBuf>) -> Self {
+        self.log = Some(path.into());
+        self
+    }
+
     fn gh(&self, args: &[&str], stdin: Option<&str>) -> Result<String, Error> {
-        let mut child = Command::new("gh")
+        let mut child = Command::new(&self.program)
             .args(args)
             .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
@@ -59,14 +81,34 @@ impl GhCli {
             .map_err(|e| Error::Github(format!("gh: {e}")))?;
         if let Some(text) = stdin {
             let mut pipe = child.stdin.take().expect("stdin is piped");
-            pipe.write_all(text.as_bytes()).map_err(|e| Error::Github(format!("gh stdin: {e}")))?;
+            // A program that exits without reading its input closes the pipe;
+            // its exit status and standard error tell the story, so a write
+            // error here is not the error to report.
+            let _ = pipe.write_all(text.as_bytes());
         }
         let out = child.wait_with_output().map_err(|e| Error::Github(format!("gh: {e}")))?;
         if !out.status.success() {
-            return Err(Error::Github(format!("gh {} exited {}", args.first().unwrap_or(&""), out.status)));
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let stderr = stderr.trim_end();
+            let what = format!("gh {} exited {}", args.first().unwrap_or(&""), out.status);
+            if let Some(log) = &self.log {
+                append_log(log, &what, stderr);
+            }
+            return Err(Error::Github(if stderr.is_empty() { what } else { format!("{what}: {stderr}") }));
         }
         String::from_utf8(out.stdout).map_err(|_| Error::Github("gh printed invalid UTF-8".into()))
     }
+}
+
+/// Appends a failed call and its standard error to the log, keeping what the
+/// log already holds. A log that cannot be written does not hide the error,
+/// which the caller still returns.
+fn append_log(path: &Path, what: &str, stderr: &str) {
+    let mut text = format!("{what}\n");
+    for line in stderr.lines() {
+        text.push_str(&format!("  {line}\n"));
+    }
+    let _ = OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(text.as_bytes()));
 }
 
 /// Reads one comment per line, as `--jq '.[] | {id, author: .user.login, body}'` prints them.

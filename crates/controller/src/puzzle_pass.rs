@@ -22,7 +22,7 @@ use acceptance::Suite;
 use controller::github::GhCli;
 use controller::{
     DockerRunner, Github, Limits, PartPlan, PartState, PartThread, Posted, RunResult, RunSpec, RunStatus, Runner,
-    SolverPlan, may_start_run, plan_part, post_result, puzzle_result, run_suite_in_container, solve_branch,
+    SolverPlan, may_start_run, plan_part, post_result_with_retry, puzzle_result, run_suite_in_container, solve_branch,
 };
 use factory_core::{PuzzleIssue, Rig, RigConfig};
 use serde_json::{Value, json};
@@ -165,7 +165,7 @@ impl Part<'_> {
 
     fn go(&self) -> Result<(), String> {
         let cfg = self.cfg;
-        let gh = GhCli { repo: DATA_REPO.into() };
+        let gh = GhCli::new(DATA_REPO).with_log(cfg.home.join("logs/controller.log"));
         let comments = gh.comments(self.number).map_err(|e| e.to_string())?;
         let thread = PartThread::read(self.issue.part, &comments);
         let bounds = thread.bounds();
@@ -441,7 +441,7 @@ impl Part<'_> {
         let commit = self.push(seat, data, base, &branch, &answer, run)?;
         let comment = puzzle_result(&report, &seat.rig.name, self.issue.part, &branch, base, &commit, &answer)
             .ok_or("the result comment does not round-trip")?;
-        let posted = post_result(gh, self.number, &comment).map_err(|e| e.to_string())?;
+        let posted = post_result_with_retry(gh, self.number, &comment, &mut std::thread::sleep).map_err(|e| e.to_string())?;
         out.verdict = match posted {
             Posted::New => format!("passed the suite; commented {commit} on {branch}"),
             Posted::AlreadyThere => format!("passed the suite; {commit} already commented"),
