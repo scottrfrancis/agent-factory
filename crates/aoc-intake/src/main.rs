@@ -1,11 +1,16 @@
 //! The `aoc-intake` helper. It takes no free arguments: with none it runs
-//! part 1 for the day the clock gives, and with `part2` it runs part 2 for
-//! that day. Two fixed forms name a past puzzle for a dry run
-//! (docs/plan.md#dry-run): `dryrun YYYY DD` opens part 1 and `dryrun-part2
-//! YYYY DD`, the gate's path, opens part 2, both from material committed
-//! in the data repo; they send nothing to AoC and need no session. It wires the real AoC client (through `curl`), the data repo
-//! (through `git` and `gh`) and the system clock into the library, and
-//! prints one validated word: the outcome, or `logged-out` or `failed`.
+//! part 1 for the day the clock gives. `part2 DD` is the gate's path once AoC
+//! accepts part 1 of day `DD`; it opens that day's part 2, for any day from
+//! 1 to the current unlock day. `backfill DD` opens part 1 of a day that
+//! unlocked earlier, with the `backfill` label; Scott or the operator runs it
+//! by hand, one day at a time. Two fixed forms name a past puzzle for a dry
+//! run (docs/plan.md#dry-run): `dryrun YYYY DD` opens part 1 and
+//! `dryrun-part2 YYYY DD`, the gate's path, opens part 2, both from material
+//! committed in the data repo; they send nothing to AoC and need no session.
+//! `DD` is `1` to `25`, with or without a leading zero. It wires the real AoC
+//! client (through `curl`), the data repo (through `git` and `gh`) and the
+//! system clock into the library, and prints one validated word: the
+//! outcome, or `logged-out` or `failed`.
 //!
 //! Environment, from `~/.config/agent-factory/env`: `AOC_SESSION`,
 //! `AOC_USER_AGENT`, `AOC_DATA_DIR` (a checkout of the data repo), and
@@ -19,15 +24,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aoc_client::{Client, Curl, Fetch, Request, Response};
 use aoc_intake::{
-    Config, DATA_REPO, DRYRUN_YEARS, DryRunRepo, Error, Outcome, Repo, run_dryrun, run_dryrun_part2, run_part1, run_part2,
-    unlock_day,
+    Config, DATA_REPO, DRYRUN_YEARS, DryRunRepo, Error, Outcome, Repo, run_backfill, run_dryrun,
+    run_dryrun_part2, run_part1, run_part2_on,
 };
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = match args.as_slice() {
         [] => Mode::Part1,
-        [a] if a == "part2" => Mode::Part2,
+        [a, d] if a == "part2" || a == "backfill" => match day_arg(d) {
+            Some(day) if a == "part2" => Mode::Part2 { day },
+            Some(day) => Mode::Backfill { day },
+            None => {
+                println!("usage");
+                return ExitCode::from(2);
+            }
+        },
         [a, y, d] if a == "dryrun" || a == "dryrun-part2" => match (year_arg(y), day_arg(d)) {
             (Some(year), Some(day)) if a == "dryrun" => Mode::DryRun { year, day },
             (Some(year), Some(day)) => Mode::DryRunPart2 { year, day },
@@ -71,7 +83,8 @@ fn word(outcome: Outcome) -> &'static str {
 /// What one run does.
 enum Mode {
     Part1,
-    Part2,
+    Part2 { day: u8 },
+    Backfill { day: u8 },
     DryRun { year: u16, day: u8 },
     DryRunPart2 { year: u16, day: u8 },
 }
@@ -84,7 +97,7 @@ fn year_arg(s: &str) -> Option<u16> {
     s.parse().ok().filter(|y| DRYRUN_YEARS.contains(y))
 }
 
-/// A dry run's day: `1` to `25`, with or without a leading zero.
+/// A day: `1` to `25`, with or without a leading zero.
 fn day_arg(s: &str) -> Option<u8> {
     if !matches!(s.len(), 1 | 2) || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -122,13 +135,10 @@ fn run(mode: Mode) -> Result<Outcome, Error> {
         .duration_since(UNIX_EPOCH)
         .map_err(|_| setup("the clock is before 1970"))?
         .as_secs() as i64;
-    if matches!(mode, Mode::Part2) {
-        match unlock_day(now) {
-            Some(day) => run_part2(&client, &repo, &config, day),
-            None => Ok(Outcome::BeforeUnlock),
-        }
-    } else {
-        run_part1(&client, &repo, &config, now)
+    match mode {
+        Mode::Part2 { day } => run_part2_on(&client, &repo, &config, day, now),
+        Mode::Backfill { day } => run_backfill(&client, &repo, &config, day, now),
+        _ => run_part1(&client, &repo, &config, now),
     }
 }
 
@@ -189,17 +199,23 @@ impl GhRepo {
     /// exists, open or closed. The input path tells a live issue from a dry
     /// run's issue for the same day and part, which carry the same labels.
     fn puzzle_issue_exists(&self, day: u8, part: u8, input: &str) -> Result<bool, Error> {
+        self.puzzle_issue_with(day, part, input, None)
+    }
+
+    /// As [`GhRepo::puzzle_issue_exists`], for an issue that also carries `label` when one is named.
+    fn puzzle_issue_with(&self, day: u8, part: u8, input: &str, label: Option<&str>) -> Result<bool, Error> {
         let day_label = format!("day-{day:02}");
         let part_label = format!("part-{part}");
         let filter = format!("[.[] | select(.body | contains(\"\\ninput: {input}\\n\"))] | length");
-        let count = gh(
-            &[
-                "issue", "list", "--repo", DATA_REPO, "--state", "all", "--label", "puzzle",
-                "--label", &day_label, "--label", &part_label, "--limit", "200", "--json", "body",
-                "--jq", &filter,
-            ],
-            None,
-        )?;
+        let mut args = vec![
+            "issue", "list", "--repo", DATA_REPO, "--state", "all", "--label", "puzzle", "--label", &day_label,
+            "--label", &part_label,
+        ];
+        if let Some(label) = label {
+            args.extend(["--label", label]);
+        }
+        args.extend(["--limit", "200", "--json", "body", "--jq", &filter]);
+        let count = gh(&args, None)?;
         count
             .parse::<u32>()
             .map(|n| n > 0)
@@ -233,6 +249,10 @@ impl DryRunRepo for GhRepo {
 impl Repo for GhRepo {
     fn issue_exists(&self, day: u8, part: u8) -> Result<bool, Error> {
         self.puzzle_issue_exists(day, part, &aoc_intake::input_path(day))
+    }
+
+    fn has_label(&self, day: u8, part: u8, label: &str) -> Result<bool, Error> {
+        self.puzzle_issue_with(day, part, &aoc_intake::input_path(day), Some(label))
     }
 
     fn commit_input(&self, path: &str, contents: &str) -> Result<String, Error> {

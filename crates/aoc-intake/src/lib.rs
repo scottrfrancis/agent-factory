@@ -12,6 +12,11 @@
 //! Strategy, so the binary wires `git` and `gh` while the tests use a fake.
 //! A `STOP` file makes every path do nothing (jidoka).
 //!
+//! [`run_part2_on`] is the gate's part 2 path with the day of the part 1
+//! issue it answered, checked against the clock, and [`run_backfill`] opens
+//! part 1 of a day that unlocked before the factory was armed, with the
+//! `backfill` label. A backfill day's part 2 issue carries the label too.
+//!
 //! [`run_dryrun`] and [`run_dryrun_part2`] open a dry run's issues from
 //! committed material and send nothing to AoC (docs/plan.md#dry-run).
 
@@ -54,6 +59,8 @@ pub enum Error {
     EmptyInput,
     #[error("day {0} is not 1 to 25")]
     InvalidDay(u8),
+    #[error("day {0} is not open to this path at this time")]
+    DayRefused(u8),
     #[error("year {0} is not a past Advent of Code")]
     InvalidYear(u16),
     #[error("the issue body is {0} characters, over the cap")]
@@ -87,6 +94,10 @@ pub trait Repo {
     /// Commits `contents` at `path` and returns the 40-hex commit that holds
     /// it, the same commit when the contents are unchanged.
     fn commit_input(&self, path: &str, contents: &str) -> Result<String, Error>;
+    /// True when the puzzle issue for (`day`, `part`) carries `label`.
+    fn has_label(&self, _day: u8, _part: u8, _label: &str) -> Result<bool, Error> {
+        Ok(false)
+    }
     fn open_issue(&self, title: &str, body: &str, labels: &[String]) -> Result<(), Error>;
 }
 
@@ -120,7 +131,7 @@ pub fn run_part1<F: Fetch, R: Repo>(
     let Some(day) = unlock_day(now) else {
         return Ok(Outcome::BeforeUnlock);
     };
-    run(client, repo, config, day, 1)
+    run(client, repo, config, day, 1, false)
 }
 
 /// Part 2, run by the gate once AoC accepts part 1.
@@ -136,7 +147,56 @@ pub fn run_part2<F: Fetch, R: Repo>(
     if !(1..=25).contains(&day) {
         return Err(Error::InvalidDay(day));
     }
-    run(client, repo, config, day, 2)
+    run(client, repo, config, day, 2, false)
+}
+
+/// The label of a part opened by [`run_backfill`], and of its part 2.
+pub const BACKFILL_LABEL: &str = "backfill";
+
+/// Part 2 for `day`, the day of the part 1 issue the gate answered, at
+/// `now` (Unix seconds). It accepts a day from 1 to the current unlock day
+/// and refuses any other before it sends a request. The part 2 issue
+/// carries the `backfill` label when the day's part 1 issue does.
+pub fn run_part2_on<F: Fetch, R: Repo>(
+    client: &Client<F>,
+    repo: &R,
+    config: &Config,
+    day: u8,
+    now: i64,
+) -> Result<Outcome, Error> {
+    if config.stopped() {
+        return Ok(Outcome::Stopped);
+    }
+    match unlock_day(now) {
+        Some(current) if (1..=current).contains(&day) => {}
+        _ => return Err(Error::DayRefused(day)),
+    }
+    if repo.issue_exists(day, 2)? {
+        return Ok(Outcome::AlreadyExists);
+    }
+    let backfill = repo.has_label(day, 1, BACKFILL_LABEL)?;
+    open(client, repo, config, day, 2, backfill)
+}
+
+/// Part 1 of a `day` that unlocked before the factory was armed, run by
+/// hand. It accepts a day from 1 to the day before the current unlock day
+/// and refuses any other before it sends a request. The issue carries the
+/// `backfill` label as well as the usual ones.
+pub fn run_backfill<F: Fetch, R: Repo>(
+    client: &Client<F>,
+    repo: &R,
+    config: &Config,
+    day: u8,
+    now: i64,
+) -> Result<Outcome, Error> {
+    if config.stopped() {
+        return Ok(Outcome::Stopped);
+    }
+    match unlock_day(now) {
+        Some(current) if (1..current).contains(&day) => {}
+        _ => return Err(Error::DayRefused(day)),
+    }
+    run(client, repo, config, day, 1, true)
 }
 
 /// The path of the day's input, in the data repo and in the cache.
@@ -162,10 +222,24 @@ fn run<F: Fetch, R: Repo>(
     config: &Config,
     day: u8,
     part: u8,
+    backfill: bool,
 ) -> Result<Outcome, Error> {
     if repo.issue_exists(day, part)? {
         return Ok(Outcome::AlreadyExists);
     }
+    open(client, repo, config, day, part, backfill)
+}
+
+/// Reads the page and input from the cache or fetches them, commits the
+/// input and opens the issue, once the caller knows the issue is missing.
+fn open<F: Fetch, R: Repo>(
+    client: &Client<F>,
+    repo: &R,
+    config: &Config,
+    day: u8,
+    part: u8,
+    backfill: bool,
+) -> Result<Outcome, Error> {
     let cache = Cache::new(&config.cache_dir, day);
 
     let statement = match cache.page(part)?.and_then(|p| page::statement(&p, part)) {
@@ -210,7 +284,11 @@ fn run<F: Fetch, R: Repo>(
     PuzzleIssue::parse(factory_core::HASAMI_ACCOUNT, &body).map_err(Error::Format)?;
 
     let title = format!("Day {day}, part {part}");
-    repo.open_issue(&title, &body, &labels(day, part))?;
+    let mut labels = labels(day, part);
+    if backfill {
+        labels.push(BACKFILL_LABEL.to_string());
+    }
+    repo.open_issue(&title, &body, &labels)?;
     Ok(Outcome::Opened)
 }
 
