@@ -55,6 +55,9 @@ const METRICS: &[&str] = &[
     "af_run_turns", "af_run_tool_calls", "af_run_tokens", "af_rig_parts", "af_rig_cost_usd",
     "af_rig_wrong_submissions", "af_key_spend_usd", "af_key_budget_usd", "af_month_spend_usd",
     "af_month_cap_usd", "af_stars", "af_job_last_run",
+    // B-20 (plan, Control Tower): the activity, item-code, live-run and backend metrics.
+    "af_item_code", "af_activity", "af_live_turns", "af_live_tool_calls", "af_live_tokens",
+    "af_live_seconds", "af_backend_up", "af_backend_waiting",
 ];
 
 const ANSWER: &str = "48151623420";
@@ -203,7 +206,7 @@ fn only_the_plans_metrics_and_labels_appear() {
         assert!(allowed.contains(x.name.as_str()), "unlisted metric {}", x.name);
         for (k, _) in &x.labels {
             assert!(
-                ["host", "kind", "item", "state", "stage", "rig", "harness", "model", "type", "result", "key", "job", "outcome"]
+                ["host", "kind", "item", "state", "stage", "rig", "harness", "model", "type", "result", "key", "job", "outcome", "component", "backend"]
                     .contains(&k.as_str()),
                 "label {k}"
             );
