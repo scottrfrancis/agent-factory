@@ -7,6 +7,9 @@
 //! run (docs/plan.md#dry-run): `dryrun YYYY DD` opens part 1 and
 //! `dryrun-part2 YYYY DD`, the gate's path, opens part 2, both from material
 //! committed in the data repo; they send nothing to AoC and need no session.
+//! `rerun DD P` opens a fresh issue for part `P` (`1` or `2`) of a day AoC
+//! has accepted, from the cache and the gate's ledger, with the `rerun`
+//! label; it sends nothing to AoC and is run by hand, one part at a time.
 //! `DD` is `1` to `25`, with or without a leading zero. It wires the real AoC
 //! client (through `curl`), the data repo (through `git` and `gh`) and the
 //! system clock into the library, and prints one validated word: the
@@ -25,7 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use aoc_client::{Client, Curl, Fetch, Request, Response};
 use aoc_intake::{
     Config, DATA_REPO, DRYRUN_YEARS, DryRunRepo, Error, Outcome, Repo, run_backfill, run_dryrun,
-    run_dryrun_part2, run_part1, run_part2_on,
+    run_dryrun_part2, run_part1, run_part2_on, run_rerun,
 };
 
 fn main() -> ExitCode {
@@ -36,6 +39,13 @@ fn main() -> ExitCode {
             Some(day) if a == "part2" => Mode::Part2 { day },
             Some(day) => Mode::Backfill { day },
             None => {
+                println!("usage");
+                return ExitCode::from(2);
+            }
+        },
+        [a, d, p] if a == "rerun" => match (day_arg(d), part_arg(p)) {
+            (Some(day), Some(part)) => Mode::Rerun { day, part },
+            _ => {
                 println!("usage");
                 return ExitCode::from(2);
             }
@@ -87,6 +97,16 @@ enum Mode {
     Backfill { day: u8 },
     DryRun { year: u16, day: u8 },
     DryRunPart2 { year: u16, day: u8 },
+    Rerun { day: u8, part: u8 },
+}
+
+/// A part: exactly `1` or `2`.
+fn part_arg(s: &str) -> Option<u8> {
+    match s {
+        "1" => Some(1),
+        "2" => Some(2),
+        _ => None,
+    }
 }
 
 /// A dry run's year: four digits, a past Advent of Code.
@@ -127,14 +147,21 @@ fn run(mode: Mode) -> Result<Outcome, Error> {
             _ => run_dryrun_part2(&client, &repo, &config, year, day),
         };
     }
-    let session = env("AOC_SESSION")?;
-    let user_agent = env("AOC_USER_AGENT")?;
-    let repo = GhRepo { checkout: PathBuf::from(env("AOC_DATA_DIR")?) };
-    let client = Client::new(Curl, &session, &user_agent);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| setup("the clock is before 1970"))?
         .as_secs() as i64;
+    if let Mode::Rerun { day, part } = mode {
+        // A rerun works from the cache and the gate's ledger alone, so it
+        // gets the fetcher that refuses every request and needs no session.
+        let repo = GhRepo { checkout: PathBuf::from(env("AOC_DATA_DIR")?) };
+        let client = Client::new(NoFetch, "", "agent-factory-intake rerun");
+        return run_rerun(&client, &repo, &config, day, part, now);
+    }
+    let session = env("AOC_SESSION")?;
+    let user_agent = env("AOC_USER_AGENT")?;
+    let repo = GhRepo { checkout: PathBuf::from(env("AOC_DATA_DIR")?) };
+    let client = Client::new(Curl, &session, &user_agent);
     match mode {
         Mode::Part2 { day } => run_part2_on(&client, &repo, &config, day, now),
         Mode::Backfill { day } => run_backfill(&client, &repo, &config, day, now),

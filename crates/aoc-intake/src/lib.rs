@@ -17,6 +17,10 @@
 //! part 1 of a day that unlocked before the factory was armed, with the
 //! `backfill` label. A backfill day's part 2 issue carries the label too.
 //!
+//! [`run_rerun`] opens a fresh issue for a part AoC has already accepted,
+//! from the cache alone, with the `rerun` label (B-40). It reads the gate's
+//! ledger for the part's `accepted` line and sends no request to AoC.
+//!
 //! [`run_dryrun`] and [`run_dryrun_part2`] open a dry run's issues from
 //! committed material and send nothing to AoC (docs/plan.md#dry-run).
 
@@ -63,6 +67,12 @@ pub enum Error {
     DayRefused(u8),
     #[error("year {0} is not a past Advent of Code")]
     InvalidYear(u16),
+    #[error("part {0} is not 1 or 2")]
+    InvalidPart(u8),
+    #[error("day {0} part {1} has no accepted answer in the gate's ledger")]
+    NotAccepted(u8, u8),
+    #[error("the cache lacks day {0} part {1}'s page or the day's input")]
+    NotCached(u8, u8),
     #[error("the issue body is {0} characters, over the cap")]
     BodyTooLong(usize),
     #[error("the issue body does not parse: {0}")]
@@ -218,6 +228,63 @@ pub fn run_backfill<F: Fetch, R: Repo>(
     run(client, repo, config, day, 1, true)
 }
 
+/// The label of a part opened by [`run_rerun`].
+pub const RERUN_LABEL: &str = "rerun";
+/// The gate's ledger, in its state directory beside `STOP`.
+pub const LEDGER_FILE: &str = "ledger.txt";
+
+/// A rerun of `part` of `day`, a part AoC has already accepted, run by hand
+/// at `now` (Unix seconds). It refuses a part other than 1 or 2, a day
+/// outside 1 to the current unlock day, a part with no `accepted` line in
+/// the gate's ledger, and a part whose page or input the cache lacks, all
+/// before it commits or opens anything. It never fetches and never asks
+/// whether an issue exists: each rerun opens a fresh issue with the `rerun`
+/// label as well as the usual ones.
+pub fn run_rerun<F: Fetch, R: Repo>(
+    _client: &Client<F>,
+    repo: &R,
+    config: &Config,
+    day: u8,
+    part: u8,
+    now: i64,
+) -> Result<Outcome, Error> {
+    if config.stopped() {
+        return Ok(Outcome::Stopped);
+    }
+    if !matches!(part, 1 | 2) {
+        return Err(Error::InvalidPart(part));
+    }
+    match unlock_day(now) {
+        Some(current) if (1..=current).contains(&day) => {}
+        _ => return Err(Error::DayRefused(day)),
+    }
+    if !ledger_accepted(config, day, part)? {
+        return Err(Error::NotAccepted(day, part));
+    }
+    let cache = Cache::new(&config.cache_dir, day);
+    let statement = cache.page(part)?.and_then(|p| page::statement(&p, part));
+    let input = cache.input()?.filter(|i| !i.is_empty());
+    let (Some(statement), Some(input)) = (statement, input) else {
+        return Err(Error::NotCached(day, part));
+    };
+    publish(repo, day, part, &statement, &input, &[RERUN_LABEL])
+}
+
+/// True when the gate's ledger holds a line that starts `accepted <day> <part>`.
+fn ledger_accepted(config: &Config, day: u8, part: u8) -> Result<bool, Error> {
+    let path = config.stop_dir.join(LEDGER_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(Error::Cache(format!("{}: {e}", path.display()))),
+    };
+    let (day, part) = (day.to_string(), part.to_string());
+    Ok(text.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words.next() == Some("accepted") && words.next() == Some(day.as_str()) && words.next() == Some(part.as_str())
+    }))
+}
+
 /// The path of the day's input, in the data repo and in the cache.
 pub fn input_path(day: u8) -> String {
     format!("2026/day-{day:02}/input.txt")
@@ -283,8 +350,22 @@ fn open<F: Fetch, R: Repo>(
         }
     };
 
+    let extra: &[&str] = if backfill { &[BACKFILL_LABEL] } else { &[] };
+    publish(repo, day, part, &statement, &input, extra)
+}
+
+/// Commits the input, renders and checks the issue body, creates any label
+/// the repo lacks and opens the issue with the usual labels and `extra`.
+fn publish<R: Repo>(
+    repo: &R,
+    day: u8,
+    part: u8,
+    statement: &str,
+    input: &str,
+    extra: &[&str],
+) -> Result<Outcome, Error> {
     let path = input_path(day);
-    let commit = repo.commit_input(&path, &input)?;
+    let commit = repo.commit_input(&path, input)?;
     if !is_commit(&commit) {
         return Err(Error::Repo(format!("not a 40-hex commit: {commit:?}")));
     }
@@ -304,9 +385,7 @@ fn open<F: Fetch, R: Repo>(
 
     let title = format!("Day {day}, part {part}");
     let mut labels = labels(day, part);
-    if backfill {
-        labels.push(BACKFILL_LABEL.to_string());
-    }
+    labels.extend(extra.iter().map(|l| l.to_string()));
     ensure_labels(repo, &labels)?;
     repo.open_issue(&title, &body, &labels)?;
     Ok(Outcome::Opened)
