@@ -551,7 +551,9 @@ const PROXY_ON_HOST: &str = "http://127.0.0.1:4400";
 /// stopped), the floor, the backend probes and each key's spend. Best effort: a failed probe
 /// shows as a backend that is down, or as a key left out.
 fn tower_pass(cfg: &Config) {
-    use controller::probe::{bearer, models_url, parse_key_info, parse_vllm_metrics, probe, vllm_metrics_url};
+    use controller::probe::{
+        bearer, models_url, ollama_version_url, parse_key_info, parse_vllm_metrics, probe, vllm_metrics_url,
+    };
     let mut seats: Vec<(String, String, String)> = puzzle_pass::load_rigs(cfg)
         .map(|c| c.rigs.into_iter().map(|r| (r.name, r.harness, r.model)).collect())
         .unwrap_or_default();
@@ -572,6 +574,9 @@ fn tower_pass(cfg: &Config) {
         let r = probe(&vllm_metrics_url(base), &[]);
         p.vllm_up = Some(r.as_ref().is_some_and(|r| r.up()));
         p.vllm = r.filter(|r| r.up()).and_then(|r| parse_vllm_metrics(&r.body));
+    }
+    if let Some(base) = cfg.env.get("OLLAMA_BASE_URL").filter(|v| !v.is_empty()) {
+        p.ollama_up = Some(probe(&ollama_version_url(base), &[]).is_some_and(|r| r.up()));
     }
     for name in std::iter::once("validator").chain(names.iter().copied()) {
         let Ok(key) = cfg.key(&puzzle_pass::key_name(name)) else { continue };

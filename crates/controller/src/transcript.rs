@@ -1,16 +1,20 @@
 //! A run's stream rendered as `TRANSCRIPT.md` (docs/plan.md#record).
 //!
 //! The renderer reads the same event streams as [`crate::stream`]: Claude
-//! Code's `stream-json` and pi's `json` mode. Each entry is numbered `T1`,
+//! Code's `stream-json`, pi's `json` mode and Codex's `exec --json` items, in order.
+//! A Codex `error` item, such as its warning that it has no metadata for a model, is kept as
+//! a warning. Each entry is numbered `T1`,
 //! `T2` and on, so a decision record can point at it: the rig's text, its
 //! thinking (an empty thinking block, as Claude Code records it, appears as
 //! withheld), each tool call on one line with its tool and a short argument,
 //! and each tool result cut to its first [`RESULT_LINES`] lines. Every body
 //! line is quoted with `> `, so no line of a body can open an entry.
 
+use std::collections::HashSet;
+
 use serde_json::{Map, Value};
 
-use crate::stream::text_of;
+use crate::stream::{is_codex_tool, text_of};
 
 /// The file the controller writes at the root of the rig's crate.
 pub const TRANSCRIPT_FILE: &str = "TRANSCRIPT.md";
@@ -27,15 +31,18 @@ enum Entry {
     Thinking(String),
     Call { tool: String, arg: String },
     Result { text: String, error: bool },
+    Warning(String),
 }
 
 /// Renders a whole recorded stream. Lines that are not JSON events, and
 /// events that carry no entry, add nothing.
 pub fn render(stream: &str) -> String {
     let mut entries = Vec::new();
+    let mut codex_started = HashSet::new();
     for line in stream.lines() {
         let Ok(Value::Object(event)) = serde_json::from_str::<Value>(line.trim()) else { continue };
         collect(&event, &mut entries);
+        codex(&event, &mut codex_started, &mut entries);
     }
     let mut out = String::from("# Transcript\n");
     for (i, e) in entries.iter().enumerate() {
@@ -104,6 +111,90 @@ fn collect(event: &Map<String, Value>, out: &mut Vec<Entry>) {
     }
 }
 
+/// Codex's events: a tool item's call at its start (or at its completion, if it never
+/// started), a command's output at its completion, and the rig's messages, thinking and
+/// Codex's warnings at theirs. Stream-level errors and failed turns are warnings too.
+fn codex(event: &Map<String, Value>, started: &mut HashSet<String>, out: &mut Vec<Entry>) {
+    let kind = str_of(event.get("type")).unwrap_or_default();
+    match kind {
+        "error" => out.push(Entry::Warning(str_of(event.get("message")).unwrap_or_default().to_string())),
+        "turn.failed" => {
+            let msg = event.get("error").and_then(|e| str_of(e.get("message"))).unwrap_or_default();
+            out.push(Entry::Warning(format!("turn failed: {msg}")));
+        }
+        "item.started" | "item.completed" => {
+            let Some(item) = event.get("item") else { return };
+            let completed = kind == "item.completed";
+            let id = str_of(item.get("id")).unwrap_or_default().to_string();
+            let item_type = str_of(item.get("type")).unwrap_or_default();
+            if is_codex_tool(item) {
+                if id.is_empty() || started.insert(id) {
+                    out.push(codex_call(item));
+                }
+                if completed {
+                    codex_result(item, out);
+                }
+                return;
+            }
+            if !completed {
+                return;
+            }
+            match item_type {
+                "agent_message" => text(item, out),
+                "reasoning" => out.push(Entry::Thinking(str_of(item.get("text")).unwrap_or_default().to_string())),
+                "error" => out.push(Entry::Warning(str_of(item.get("message")).unwrap_or_default().to_string())),
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A Codex tool item as a call: a command with its command line, a file change with its paths,
+/// and another tool with its name and arguments.
+fn codex_call(item: &Value) -> Entry {
+    match str_of(item.get("type")).unwrap_or("tool") {
+        "command_execution" => Entry::Call { tool: "shell".into(), arg: short_arg(Some(item)) },
+        "file_change" => {
+            let paths: Vec<String> = item
+                .get("changes")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|c| format!("{} {}", str_of(c.get("kind")).unwrap_or("update"), str_of(c.get("path")).unwrap_or_default()))
+                .collect();
+            Entry::Call { tool: "file_change".into(), arg: short_arg(Some(&Value::String(paths.join(", ")))) }
+        }
+        "mcp_tool_call" => {
+            let name = [str_of(item.get("server")), str_of(item.get("tool"))].into_iter().flatten().collect::<Vec<_>>().join("/");
+            Entry::Call { tool: if name.is_empty() { "mcp_tool_call".into() } else { name }, arg: short_arg(item.get("arguments")) }
+        }
+        other => Entry::Call { tool: other.to_string(), arg: short_arg(item.get("query").or(item.get("arguments"))) },
+    }
+}
+
+/// A completed Codex tool item's result: a command's output and exit code, a failed file
+/// change, or an MCP tool's result or error.
+fn codex_result(item: &Value, out: &mut Vec<Entry>) {
+    let failed = str_of(item.get("status")) == Some("failed");
+    match str_of(item.get("type")).unwrap_or_default() {
+        "command_execution" => {
+            let code = item.get("exit_code").and_then(Value::as_i64);
+            out.push(Entry::Result {
+                text: str_of(item.get("aggregated_output")).unwrap_or_default().to_string(),
+                error: failed || code.is_some_and(|c| c != 0),
+            });
+        }
+        "mcp_tool_call" => {
+            let err = item.get("error").and_then(|e| str_of(e.get("message")).or(e.as_str()));
+            let text = err.map(str::to_string).unwrap_or_else(|| text_of(item.get("result")));
+            out.push(Entry::Result { text, error: failed || err.is_some() });
+        }
+        _ if failed => out.push(Entry::Result { text: "failed".into(), error: true }),
+        _ => {}
+    }
+}
+
 fn str_of(v: Option<&Value>) -> Option<&str> {
     v.and_then(Value::as_str)
 }
@@ -165,6 +256,7 @@ fn format_entry(n: usize, e: &Entry) -> String {
         Entry::Text(t) => format!("**T{n}** text\n\n{}", quote(t)),
         Entry::Thinking(t) if t.trim().is_empty() => format!("**T{n}** thinking: withheld by the harness\n"),
         Entry::Thinking(t) => format!("**T{n}** thinking\n\n{}", quote(t)),
+        Entry::Warning(t) => format!("**T{n}** warning\n\n{}", quote(t)),
         Entry::Call { tool, arg } => format!("**T{n}** tool call: {} {}\n", code_span(tool), code_span(arg)),
         Entry::Result { text, error } => {
             let lines: Vec<&str> = text.lines().collect();

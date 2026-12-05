@@ -1,7 +1,7 @@
 //! The backend probes and key spend for the Control Tower (docs/plan.md#control-tower).
 //!
 //! On every pass the controller sends `GET /v1/models` to `studio-omlx`, reads vLLM's own
-//! `/metrics` page on `devai-vllm`, and reads each rig key's spend and budget from the proxy's
+//! `/metrics` page on `devai-vllm`, sends `GET /api/version` to dev-ai's Ollama, `devai-ollama`, and reads each rig key's spend and budget from the proxy's
 //! `/key/info`. Each call is `curl` with a three-second timeout, and a key goes in a header read
 //! from stdin (`-H @-`), never on a command line. Nothing probes the Anthropic API, since every
 //! call to it is billed.
@@ -125,6 +125,14 @@ pub fn models_url(base: &str) -> String {
 pub fn vllm_metrics_url(base: &str) -> String {
     let base = base.trim_end_matches('/');
     format!("{}/metrics", base.strip_suffix("/v1").unwrap_or(base))
+}
+
+/// Ollama's version endpoint, `/api/version` at the server's root, from its address with or
+/// without the OpenAI-style `/v1`.
+pub fn ollama_version_url(base: &str) -> String {
+    let base = base.trim_end_matches('/');
+    let root = base.strip_suffix("/v1").unwrap_or(base).trim_end_matches('/');
+    format!("{root}/api/version")
 }
 
 /// The header that carries a key.

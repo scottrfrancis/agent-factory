@@ -164,7 +164,8 @@ impl DockerRunner {
     }
 }
 
-/// The two variables a rig's harness reads to reach the proxy.
+/// The two variables a rig's harness reads to reach the proxy. Codex on the `litellm` provider
+/// reads `LITELLM_API_KEY`, as images/puzzle/codex-config.toml names it.
 fn proxy_vars(rig: &Rig) -> (&'static str, &'static str) {
     if rig.harness == "claude-code" || rig.provider == "anthropic" {
         ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL")
@@ -184,6 +185,9 @@ fn harness_args(rig: &Rig) -> Result<Vec<String>, Error> {
             "--dangerously-skip-permissions", "--bare",
         ],
         "pi" => vec!["pi", "-p", "--mode", "json", "--provider", &rig.provider, "--model", &rig.model],
+        // Codex reads the proxy, its only provider, from images/puzzle/codex-config.toml, and the
+        // prompt from stdin (`-`); `--json` writes its events as JSONL.
+        "codex" => vec!["codex", "exec", "--json", "--model", &rig.model, "--skip-git-repo-check", "-"],
         other => return Err(Error::UnknownHarness(other.to_string())),
     };
     Ok(args.into_iter().map(String::from).collect())
@@ -306,7 +310,7 @@ mod tests {
         let spec = RunSpec {
             name: "n".into(),
             image: "i".into(),
-            rig: rig("codex", "openai"),
+            rig: rig("opencode", "openai"),
             workspace: "/w".into(),
             puzzle_dir: None,
             network: "af-rigs".into(),

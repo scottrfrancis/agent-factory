@@ -1,7 +1,8 @@
 //! Counters read from a harness's streaming output.
 //!
-//! Claude Code with `--output-format stream-json --verbose` and pi with
-//! `--mode json` each write one JSON object per line. The counters feed the
+//! Claude Code with `--output-format stream-json --verbose`, pi with
+//! `--mode json` and Codex with `exec --json` each write one JSON object per
+//! line. The counters feed the
 //! record and the Control Tower (docs/plan.md#record).
 
 use std::collections::{HashMap, HashSet};
@@ -11,9 +12,10 @@ use serde_json::{Map, Value};
 /// What a run has done so far, counted from its event stream.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Counters {
-    /// Claude Code's `assistant` events, or pi's `turn_start` events.
+    /// Claude Code's `assistant` events, pi's `turn_start` events, or Codex's `turn.started`.
     pub turns: u64,
-    /// Claude Code's `tool_use` content blocks, or pi's `tool_execution_start` events.
+    /// Claude Code's `tool_use` content blocks, pi's `tool_execution_start` events, or
+    /// Codex's `item.started` events whose item is a tool (see [`is_codex_tool`]).
     pub tool_calls: u64,
     /// Shell tool calls whose command contains `cargo test`.
     pub test_runs: u64,
@@ -24,6 +26,8 @@ pub struct Counters {
     /// Tokens of every type the model reported (input, cache writes, cache
     /// reads and output), counted once per message. pi's usage counts from
     /// assistant `message_end` events only, since `turn_end` repeats it.
+    /// Codex's from each `turn.completed`: `input_tokens` and `output_tokens`, which
+    /// already hold the cached input and the reasoning output.
     pub tokens: u64,
     /// Whether a `cargo test` reported a failure or a compile error before
     /// the first `cargo test` that reported `test result: ok`: the run went
@@ -64,6 +68,18 @@ pub struct StreamReader {
     saw_green: bool,
     /// A file tool has written `PLAN.md` or a `.rs` file, so `plan_first` is settled.
     write_settled: bool,
+    /// Codex items already seen started, so a completed item counts as a call only once.
+    codex_items: HashSet<String>,
+}
+
+/// Codex item types that are not tool calls: the rig's text, its thinking, its to-do list and
+/// Codex's own warnings. Every other item (`command_execution`, `file_change`,
+/// `mcp_tool_call`, `web_search` and any later tool) is a tool call.
+const CODEX_NON_TOOLS: [&str; 4] = ["agent_message", "reasoning", "todo_list", "error"];
+
+/// Is this Codex item a tool call?
+pub(crate) fn is_codex_tool(item: &Value) -> bool {
+    item.get("type").and_then(Value::as_str).is_some_and(|t| !CODEX_NON_TOOLS.contains(&t))
 }
 
 /// The file tools that write or edit a file: Claude Code's and pi's.
@@ -108,6 +124,25 @@ impl StreamReader {
                     self.anonymous_tokens += pi_tokens(m);
                 }
             }
+            "turn.started" => self.counters.turns += 1,
+            "turn.completed" => {
+                if let Some(u) = event.get("usage") {
+                    self.anonymous_tokens += ["input_tokens", "output_tokens"]
+                        .iter()
+                        .filter_map(|k| u.get(k).and_then(Value::as_u64))
+                        .sum::<u64>();
+                }
+            }
+            "item.started" => {
+                if let Some(item) = event.get("item") {
+                    self.codex_item(item, false);
+                }
+            }
+            "item.completed" => {
+                if let Some(item) = event.get("item") {
+                    self.codex_item(item, true);
+                }
+            }
             _ => {}
         }
         self.counters.tokens = self.usage.values().sum::<u64>() + self.anonymous_tokens;
@@ -128,6 +163,69 @@ impl StreamReader {
             self.counters.plan_first = true;
         } else if name.ends_with(".rs") {
             self.write_settled = true;
+        }
+    }
+
+    /// Settles `plan_first` from the paths a write touches, in order.
+    fn paths_written<'a>(&mut self, paths: impl IntoIterator<Item = &'a str>) {
+        for path in paths {
+            if self.write_settled {
+                return;
+            }
+            self.file_write(Some("write"), Some(&serde_json::json!({ "path": path })));
+        }
+    }
+
+    /// A Codex item, at its start or its completion. A tool item counts as a call once, at
+    /// whichever of the two comes first; a command's completion carries its output and exit
+    /// code for `red_first` and the failed builds.
+    fn codex_item(&mut self, item: &Value, completed: bool) {
+        if !is_codex_tool(item) {
+            return;
+        }
+        let id = item.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let first = id.is_empty() || self.codex_items.insert(id.clone());
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
+        let command = item.get("command").and_then(Value::as_str).unwrap_or_default();
+        if first {
+            self.counters.tool_calls += 1;
+            match kind {
+                "command_execution" => {
+                    if command.contains("cargo test") {
+                        self.counters.test_runs += 1;
+                    }
+                    self.bash.insert(id.clone(), command.to_string());
+                    let written = command_writes(command);
+                    self.paths_written(written.iter().map(String::as_str));
+                }
+                "file_change" => {
+                    let paths: Vec<String> = item
+                        .get("changes")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter(|c| c.get("kind").and_then(Value::as_str) != Some("delete"))
+                        .filter_map(|c| c.get("path").and_then(Value::as_str).map(str::to_string))
+                        .collect();
+                    self.paths_written(paths.iter().map(String::as_str));
+                }
+                _ => {}
+            }
+        }
+        if !completed || kind != "command_execution" {
+            return;
+        }
+        let Some(code) = item.get("exit_code").and_then(Value::as_i64) else { return };
+        let failed = code != 0;
+        let output = item.get("aggregated_output").and_then(Value::as_str).unwrap_or_default();
+        if id.is_empty() {
+            // No id to tie the result to its command: read it from the item itself.
+            self.bash.insert(String::new(), command.to_string());
+        }
+        self.test_outcome(&id, failed, output);
+        let is_build = self.bash.get(&id).is_some_and(|c| c.contains("cargo build"));
+        if failed && is_build && self.results.insert(id.clone()) {
+            self.counters.failed_builds += 1;
         }
     }
 
@@ -219,6 +317,117 @@ impl StreamReader {
             None => self.anonymous_tokens += n,
         }
     }
+}
+
+/// The files a shell command writes with a redirect (`>`, `>>`) or `tee`, in order. The
+/// bodies of here-documents are skipped, so a `>` inside written text is not a write.
+pub(crate) fn command_writes(command: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut heredoc: Option<String> = None;
+    for line in command.lines() {
+        if let Some(end) = &heredoc {
+            let l = line.trim().trim_end_matches(['"', '\'']);
+            if l == end {
+                heredoc = None;
+            }
+            continue;
+        }
+        let tokens = shell_words(line);
+        let mut i = 0;
+        while i < tokens.len() {
+            let t = tokens[i].as_str();
+            if let Some(rest) = t.strip_prefix("<<") {
+                if !rest.is_empty() {
+                    heredoc = Some(rest.to_string());
+                }
+            } else if t.starts_with('>') || (t.len() > 1 && t.as_bytes()[0].is_ascii_digit() && t[1..].starts_with('>')) {
+                let target = t.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches('>').trim_start_matches('|');
+                let target = if target.is_empty() {
+                    i += 1;
+                    tokens.get(i).map(String::as_str).unwrap_or_default()
+                } else {
+                    target
+                };
+                if !target.is_empty() && !target.starts_with('&') && target != "/dev/null" {
+                    out.push(target.to_string());
+                }
+            } else if t == "tee" || t.ends_with("/tee") {
+                for a in tokens[i + 1..].iter() {
+                    if matches!(a.as_str(), "|" | ";" | "&&" | "||") {
+                        break;
+                    }
+                    if !a.starts_with('-') {
+                        out.push(a.clone());
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// A line split into words at whitespace, with quote marks dropped (so a command wrapped in
+/// `bash -lc '...'` reads as its inner words) and the operators `>`, `>>`, `|`, `;` and
+/// `<<` kept as words of their own where they touch another word. A here-document's
+/// delimiter joins its `<<`.
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut chars = line.chars().filter(|c| !matches!(c, '"' | '\'')).peekable();
+    let flush = |cur: &mut String, words: &mut Vec<String>| {
+        if !cur.is_empty() {
+            words.push(std::mem::take(cur));
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => flush(&mut cur, &mut words),
+            ';' | '|' => {
+                flush(&mut cur, &mut words);
+                let mut op = c.to_string();
+                if chars.peek() == Some(&c) {
+                    op.push(c);
+                    chars.next();
+                }
+                words.push(op);
+            }
+            '>' => {
+                // Keep a file descriptor (`2>`) with its operator.
+                if !cur.chars().all(|d| d.is_ascii_digit()) {
+                    flush(&mut cur, &mut words);
+                }
+                cur.push('>');
+                if chars.peek() == Some(&'>') {
+                    cur.push('>');
+                    chars.next();
+                }
+                flush(&mut cur, &mut words);
+            }
+            '<' if chars.peek() == Some(&'<') => {
+                flush(&mut cur, &mut words);
+                chars.next();
+                cur.push_str("<<");
+                if chars.peek() == Some(&'-') {
+                    chars.next();
+                }
+                while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                    chars.next();
+                }
+                while let Some(&d) = chars.peek() {
+                    if d.is_whitespace() || matches!(d, ';' | '|' | '>' | '&' | ')') {
+                        break;
+                    }
+                    cur.push(d);
+                    chars.next();
+                }
+                flush(&mut cur, &mut words);
+            }
+            c => cur.push(c),
+        }
+    }
+    flush(&mut cur, &mut words);
+    words
 }
 
 /// Tokens of every type in a pi assistant message's `usage`.
@@ -377,6 +586,22 @@ mod tests {
         assert!(!Counters::from_stream(&write("a", "Read", "/work/PLAN.md")).plan_first, "reading is not writing");
         assert!(!Counters::from_stream(&write("a", "Write", "/work/OLDPLAN.md")).plan_first);
         assert!(!Counters::from_stream("").plan_first);
+    }
+
+    #[test]
+    fn a_command_writes_the_files_it_redirects_to_or_tees() {
+        assert_eq!(command_writes("cat > PLAN.md <<'EOF'\n> quoted.rs\nEOF"), ["PLAN.md"]);
+        assert_eq!(command_writes("bash -lc 'printf x >>src/main.rs 2>&1'"), ["src/main.rs"]);
+        assert_eq!(command_writes("echo hi | tee -a PLAN.md notes.txt"), ["PLAN.md", "notes.txt"]);
+        assert_eq!(command_writes("cargo test 2>/dev/null >&2"), Vec::<String>::new());
+        assert_eq!(command_writes("cat <<EOF > a.rs\nx > b.rs\nEOF\necho > c.txt"), ["a.rs", "c.txt"]);
+    }
+
+    #[test]
+    fn a_codex_command_seen_only_at_its_completion_counts_once() {
+        let done = r#"{"type":"item.completed","item":{"id":"x","type":"command_execution","command":"cargo build","aggregated_output":"error","exit_code":101}}"#;
+        let c = Counters::from_stream(&format!("{done}\n{done}"));
+        assert_eq!((c.tool_calls, c.failed_builds), (1, 1));
     }
 
     #[test]
