@@ -1,6 +1,9 @@
 //! The `aoc-intake` helper. It takes no free arguments: with none it runs
 //! part 1 for the day the clock gives, and with `part2` it runs part 2 for
-//! that day. It wires the real AoC client (through `curl`), the data repo
+//! that day. Two fixed forms name a past puzzle for a dry run
+//! (docs/plan.md#dry-run): `dryrun YYYY DD` opens part 1 and `dryrun-part2
+//! YYYY DD`, the gate's path, opens part 2, both from material committed
+//! in the data repo; they send nothing to AoC and need no session. It wires the real AoC client (through `curl`), the data repo
 //! (through `git` and `gh`) and the system clock into the library, and
 //! prints one validated word: the outcome, or `logged-out` or `failed`.
 //!
@@ -14,20 +17,31 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aoc_client::{Client, Curl};
-use aoc_intake::{Config, DATA_REPO, Error, Outcome, Repo, run_part1, run_part2, unlock_day};
+use aoc_client::{Client, Curl, Fetch, Request, Response};
+use aoc_intake::{
+    Config, DATA_REPO, DRYRUN_YEARS, DryRunRepo, Error, Outcome, Repo, run_dryrun, run_dryrun_part2, run_part1, run_part2,
+    unlock_day,
+};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let part2 = match args.as_slice() {
-        [] => false,
-        [a] if a == "part2" => true,
+    let mode = match args.as_slice() {
+        [] => Mode::Part1,
+        [a] if a == "part2" => Mode::Part2,
+        [a, y, d] if a == "dryrun" || a == "dryrun-part2" => match (year_arg(y), day_arg(d)) {
+            (Some(year), Some(day)) if a == "dryrun" => Mode::DryRun { year, day },
+            (Some(year), Some(day)) => Mode::DryRunPart2 { year, day },
+            _ => {
+                println!("usage");
+                return ExitCode::from(2);
+            }
+        },
         _ => {
             println!("usage");
             return ExitCode::from(2);
         }
     };
-    match run(part2) {
+    match run(mode) {
         Ok(outcome) => {
             println!("{}", word(outcome));
             ExitCode::SUCCESS
@@ -54,10 +68,52 @@ fn word(outcome: Outcome) -> &'static str {
     }
 }
 
-fn run(part2: bool) -> Result<Outcome, Error> {
+/// What one run does.
+enum Mode {
+    Part1,
+    Part2,
+    DryRun { year: u16, day: u8 },
+    DryRunPart2 { year: u16, day: u8 },
+}
+
+/// A dry run's year: four digits, a past Advent of Code.
+fn year_arg(s: &str) -> Option<u16> {
+    if s.len() != 4 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok().filter(|y| DRYRUN_YEARS.contains(y))
+}
+
+/// A dry run's day: `1` to `25`, with or without a leading zero.
+fn day_arg(s: &str) -> Option<u8> {
+    if !matches!(s.len(), 1 | 2) || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok().filter(|d| (1..=25).contains(d))
+}
+
+/// The dry run's fetcher: it refuses every request, so a dry run cannot
+/// reach AoC even by mistake, and it needs no session cookie.
+struct NoFetch;
+
+impl Fetch for NoFetch {
+    fn send(&self, _request: &Request) -> Result<Response, aoc_client::Error> {
+        Err(aoc_client::Error::Transport("a dry run sends no request".to_string()))
+    }
+}
+
+fn run(mode: Mode) -> Result<Outcome, Error> {
     let home = std::env::var("HOME").map_err(|_| setup("HOME is not set"))?;
     let af = std::env::var("AF_HOME").map_or_else(|_| Path::new(&home).join("af"), PathBuf::from);
     let config = Config::new(af.join("cache").join("aoc"), af.clone());
+    if let Mode::DryRun { year, day } | Mode::DryRunPart2 { year, day } = mode {
+        let repo = GhRepo { checkout: PathBuf::from(env("AOC_DATA_DIR")?) };
+        let client = Client::new(NoFetch, "", "agent-factory-intake dry run");
+        return match mode {
+            Mode::DryRun { .. } => run_dryrun(&client, &repo, &config, year, day),
+            _ => run_dryrun_part2(&client, &repo, &config, year, day),
+        };
+    }
     let session = env("AOC_SESSION")?;
     let user_agent = env("AOC_USER_AGENT")?;
     let repo = GhRepo { checkout: PathBuf::from(env("AOC_DATA_DIR")?) };
@@ -66,7 +122,7 @@ fn run(part2: bool) -> Result<Outcome, Error> {
         .duration_since(UNIX_EPOCH)
         .map_err(|_| setup("the clock is before 1970"))?
         .as_secs() as i64;
-    if part2 {
+    if matches!(mode, Mode::Part2) {
         match unlock_day(now) {
             Some(day) => run_part2(&client, &repo, &config, day),
             None => Ok(Outcome::BeforeUnlock),
@@ -128,15 +184,19 @@ fn gh(args: &[&str], stdin: Option<&str>) -> Result<String, Error> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-impl Repo for GhRepo {
-    fn issue_exists(&self, day: u8, part: u8) -> Result<bool, Error> {
+impl GhRepo {
+    /// True when a puzzle issue for (`day`, `part`) whose block names `input`
+    /// exists, open or closed. The input path tells a live issue from a dry
+    /// run's issue for the same day and part, which carry the same labels.
+    fn puzzle_issue_exists(&self, day: u8, part: u8, input: &str) -> Result<bool, Error> {
         let day_label = format!("day-{day:02}");
         let part_label = format!("part-{part}");
+        let filter = format!("[.[] | select(.body | contains(\"\\ninput: {input}\\n\"))] | length");
         let count = gh(
             &[
                 "issue", "list", "--repo", DATA_REPO, "--state", "all", "--label", "puzzle",
-                "--label", &day_label, "--label", &part_label, "--json", "number", "--jq",
-                "length",
+                "--label", &day_label, "--label", &part_label, "--limit", "200", "--json", "body",
+                "--jq", &filter,
             ],
             None,
         )?;
@@ -144,6 +204,35 @@ impl Repo for GhRepo {
             .parse::<u32>()
             .map(|n| n > 0)
             .map_err(|_| Error::Repo("gh issue list gave no count".to_string()))
+    }
+}
+
+impl DryRunRepo for GhRepo {
+    fn read_file(&self, path: &str) -> Result<String, Error> {
+        self.git(&["pull", "--ff-only", "--quiet"])?;
+        std::fs::read_to_string(self.checkout.join(path)).map_err(|e| Error::Repo(format!("{path}: {e}")))
+    }
+
+    fn issue_exists(&self, year: u16, day: u8, part: u8) -> Result<bool, Error> {
+        self.puzzle_issue_exists(day, part, &aoc_intake::dryrun_input_path(year, day))
+    }
+
+    fn file_commit(&self, path: &str) -> Result<String, Error> {
+        let commit = self.git(&["log", "-1", "--format=%H", "--", path])?;
+        if commit.is_empty() {
+            return Err(Error::Repo(format!("{path} is not committed")));
+        }
+        Ok(commit)
+    }
+
+    fn open_issue(&self, title: &str, body: &str, labels: &[String]) -> Result<(), Error> {
+        Repo::open_issue(self, title, body, labels)
+    }
+}
+
+impl Repo for GhRepo {
+    fn issue_exists(&self, day: u8, part: u8) -> Result<bool, Error> {
+        self.puzzle_issue_exists(day, part, &aoc_intake::input_path(day))
     }
 
     fn commit_input(&self, path: &str, contents: &str) -> Result<String, Error> {

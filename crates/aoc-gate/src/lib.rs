@@ -14,8 +14,12 @@
 //! the issue thread, and it fails closed. Its state, in one directory, holds
 //! the `STOP` file (jidoka), the ledger that keeps it idempotent and the
 //! record `gate.jsonl`.
+//!
+//! A dry run ([`Gate::check_dry_run`]) replays a past puzzle: the same rebuild
+//! and run, then a comparison with the known answer in place of a submission.
 
 mod build;
+mod dryrun;
 mod puzzle;
 mod state;
 pub mod status;
@@ -24,6 +28,7 @@ mod thread;
 use std::path::PathBuf;
 use std::time::Duration;
 
+pub use dryrun::{DryRunIntake, judge, known_answer};
 pub use build::{critical, crates_changed, out_of_scope, parse_missed};
 pub use state::{LEDGER_FILE, RECORD_FILE, STOP_FILE};
 pub use thread::{ThreadComment, other_candidates, pending_result};
@@ -104,6 +109,16 @@ pub struct PuzzleJob {
     pub input: String,
     pub limit: Duration,
     pub others: Vec<Other>,
+}
+
+/// One dry-run result to check (docs/plan.md#dry-run): the puzzle job, the
+/// past year it replays, and the known answer for its part from
+/// `answers.json`, which no rig reads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DryRunJob {
+    pub job: PuzzleJob,
+    pub year: u16,
+    pub known: String,
 }
 
 /// Whether another rig's binary printed the accepted answer.

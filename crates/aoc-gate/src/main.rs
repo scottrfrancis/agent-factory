@@ -6,6 +6,9 @@
 //! one validated word: the verdict, `idle`, `stopped` or `failed`. After each
 //! pass it rewrites `~/af/status/` for the Control Tower: the line, the job's
 //! last run, and the checked item's state from the verdict word.
+//! A dry-run issue (docs/plan.md#dry-run) is judged against the known answer
+//! in the data repo's `answers.json`, sends nothing to AoC, runs
+//! `aoc-intake dryrun-part2 YYYY DD` after part 1, and leaves the calendar alone.
 //!
 //! Environment, from `~/.config/agent-factory/env`: `GH_TOKEN` (the bot
 //! account), `AOC_SESSION` and `AOC_USER_AGENT` for the puzzle path, and
@@ -19,11 +22,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use aoc_client::{Client, Curl};
+use aoc_client::{Client, Curl, Fetch, Request, Response};
 use aoc_gate::status::{Checked, report};
 use aoc_gate::{
-    BuildChecks, BuildJob, Change, ChangeKind, Checkout, Error, Gate, Github, Intake, Mutant, PuzzleJob, RunOutput,
-    Sandbox, ThreadComment, other_candidates, parse_missed, pending_result,
+    BuildChecks, BuildJob, Change, ChangeKind, Checkout, DryRunIntake, DryRunJob, Error, Gate, Github, Intake, Mutant,
+    PuzzleJob, RunOutput, Sandbox, ThreadComment, known_answer, other_candidates, parse_missed, pending_result,
 };
 use factory_core::{BuildIssue, HASAMI_ACCOUNT, PuzzleIssue, SCOTT_ACCOUNT};
 use serde_json::Value;
@@ -125,10 +128,13 @@ fn puzzle_pass(env: &Env, checked: &mut Option<(Checked, String)>) -> Result<Str
     }
     let issues = list_issues(DATA_REPO, "puzzle")?;
     for issue in issues {
-        let Ok(body) = PuzzleIssue::parse(&issue.author, &issue.body) else { continue };
+        let Ok((body, dry)) = PuzzleIssue::parse_marked(&issue.author, &issue.body) else { continue };
         let Some(result) = pending_result(&issue.comments) else { continue };
         if result.kind != "puzzle" || result.part != Some(body.part) {
             continue;
+        }
+        if dry {
+            return dry_run_pass(env, &gate, &issue, &body, result);
         }
         let input_path = env.af.join("cache/aoc/2026").join(format!("day-{:02}", body.day)).join("input.txt");
         let input = fs::read_to_string(&input_path).map_err(|e| host(&format!("{}: {e}", input_path.display())))?;
@@ -148,6 +154,48 @@ fn puzzle_pass(env: &Env, checked: &mut Option<(Checked, String)>) -> Result<Str
         return Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped));
     }
     Ok("idle".into())
+}
+
+/// A dry-run issue (docs/plan.md#dry-run): the input and the known answers
+/// come from the data repo's `dryrun/YYYY/day-NN/`, and the verdict comes
+/// from the known answer. Nothing goes to AoC, so the client refuses every
+/// request, and the Control Tower's calendar is left to the live parts.
+fn dry_run_pass(
+    env: &Env,
+    gate: &Gate,
+    issue: &Issue,
+    body: &PuzzleIssue,
+    result: factory_core::ResultComment,
+) -> Result<String, Error> {
+    let year: u16 = body
+        .input
+        .split('/')
+        .nth(1)
+        .and_then(|y| y.parse().ok())
+        .ok_or_else(|| host("dry run: no year in the input path"))?;
+    let work = workdir(&env.af, &format!("dryrun-{year}-day-{:02}", body.day))?;
+    git(&work, &["clone", "-q", &format!("https://github.com/{DATA_REPO}.git"), "."])?;
+    let read = |path: &str| fs::read_to_string(work.join(path)).map_err(|e| host(&format!("{path}: {e}")));
+    let input = read(&body.input)?;
+    let answers_path = format!("dryrun/{year}/day-{:02}/answers.json", body.day);
+    let known = known_answer(&read(&answers_path)?, body.part)?;
+    let others = other_candidates(&issue.comments, body.part, &result.rig);
+    let job = PuzzleJob { issue: issue.number, day: body.day, part: body.part, result, input, limit: RUN_LIMIT, others };
+    let sandbox = DockerSandbox { repo: work.clone(), image: env.image.clone(), day: body.day };
+    let client = Client::new(NoFetch, "", "agent-factory-gate dry run");
+    let gh = GhGithub { repo: DATA_REPO };
+    let out = gate.check_dry_run(&client, &sandbox, &gh, &DryIntakeBin, &DryRunJob { job, year, known })?;
+    let _ = fs::remove_dir_all(&work);
+    Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped))
+}
+
+/// The dry run's fetcher: it refuses every request.
+struct NoFetch;
+
+impl Fetch for NoFetch {
+    fn send(&self, _request: &Request) -> Result<Response, aoc_client::Error> {
+        Err(aoc_client::Error::Transport("a dry run sends no request".to_string()))
+    }
 }
 
 /// Writes the pass to `~/af/status/` for the Control Tower, best effort.
@@ -269,6 +317,17 @@ struct GitChecks {
     image: String,
     base: String,
     commit: String,
+}
+
+/// Intake's dry-run part 2 path: `aoc-intake dryrun-part2 YYYY DD`, a fixed
+/// form whose year and day the gate took from a validated issue.
+struct DryIntakeBin;
+
+impl DryRunIntake for DryIntakeBin {
+    fn run_part2(&self, year: u16, day: u8) -> Result<(), Error> {
+        let bin = std::env::var("AOC_INTAKE_BIN").unwrap_or_else(|_| "aoc-intake".to_string());
+        cmd(&bin, &["dryrun-part2", &year.to_string(), &format!("{day:02}")], None, None).map(drop)
+    }
 }
 
 impl GitChecks {

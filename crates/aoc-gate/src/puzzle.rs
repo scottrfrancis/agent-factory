@@ -214,7 +214,7 @@ impl Gate {
 
 /// Builds and runs each other rig's candidate on the gate's input. A rig
 /// whose build or run fails scores as not correct.
-fn score_others(sandbox: &dyn Sandbox, job: &PuzzleJob, answer: &str) -> Vec<Score> {
+pub(crate) fn score_others(sandbox: &dyn Sandbox, job: &PuzzleJob, answer: &str) -> Vec<Score> {
     job.others
         .iter()
         .map(|o| {
@@ -248,7 +248,7 @@ fn validate(job: &PuzzleJob) -> Result<&str, Error> {
     }
 }
 
-fn verdict(job: &PuzzleJob, answer: &str, result: &str, wait_seconds: Option<u64>) -> Verdict {
+pub(crate) fn verdict(job: &PuzzleJob, answer: &str, result: &str, wait_seconds: Option<u64>) -> Verdict {
     Verdict {
         commit: job.result.commit.clone(),
         answer: Some(answer.to_string()),
