@@ -196,6 +196,8 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-17 | The controller program's puzzle pass: puzzle issues, the suite, every rig in `rigs.toml`, results and bounds | [Controller](#controller) | B-16 | |
 | B-18 | The dry run: the dry-run field, intake's `dryrun` mode, and the gate's verdict from known answers | [Dry run](#dry-run) | B-17 | |
 | B-19 | The mutation report moves to the controller on dev: `cargo mutants --in-diff` within a 15-minute limit, and the gate stops running it | [Controller](#controller) | B-18 | |
+| B-20 | The Control Tower's activity metrics: `af_activity` and `af_item_code` on every pass, live run counters, the backend probes and key spend, and `floor`, `items` and `nights` in `status.json` | [Control Tower](#control-tower) | B-19 | |
+| B-21 | The Control Tower's floor, swimlanes, item journeys and where-the-time-went panels in `grafana/aoc-factory.json`, and the `vllm` job in `grafana/prometheus-scrape.yaml`, after the mock-up | [Control Tower](#control-tower) | B-20 | |
 
 B-10 is configuration, so its tests are smoke checks on hasami.
 
@@ -309,25 +311,82 @@ Run directories and JSONL records go to the private data repo, because transcrip
 
 ### Control Tower
 
-The factory's single pane of glass: one Grafana dashboard on mini, `AoC Factory`, fed by metrics and status files that dev and hasami write ([design notes](control-tower.md), blogs note 07). It shows only; it runs nothing.
+The factory's single pane of glass: one Grafana dashboard on mini, `AoC Factory`, fed by metrics and status files that dev and hasami write ([design notes](control-tower.md), blogs note 07). It shows only; it runs nothing. Its layout follows the mock-up in [`control-tower-mockup.json`](control-tower-mockup.json), which Scott approved on 2026-12-04 and whose every value is simulated.
 
-The controller on dev and the gate on hasami each keep two files in `~/af/status/`, rewritten after every change of state by writing a temporary file and renaming it:
+The controller on dev and the gate on hasami each keep two files in `~/af/status/`. Each program rewrites both on every pass, an idle pass included, and after every change of state, by writing a temporary file and renaming it. While a run is in progress the controller also rewrites them as the run's events arrive, at most once every five seconds.
 
 - `metrics`, in Prometheus's text format. The metrics are:
   - `af_line_stopped{host}`, and `af_last_change_seconds{host}` (the Unix time of the last state change);
   - `af_item_state{kind, item, state}`, where `kind` is `build` or `part`, an item is `B-07` or `day-05-part-1`, and a state is one of `waiting`, `fetched`, `suite`, `solving`, `checking`, `gate`, `submitted`, `accepted` or `rejected`;
+  - `af_item_code{kind, item}`, the same state as its position in that list, counting from 0, so a panel can draw an item's states over time;
   - `af_stage_seconds{item, stage}`, for `intake`, `suite`, `solve`, `check`, `gate` and `submit`;
-  - `af_run_active{item, rig, harness, model}`, with `af_run_turns`, `af_run_tool_calls` and `af_run_tokens{type}` for the run in progress, counted from its event stream;
+  - `af_activity{component}`, what a component is doing now, as a code from the activity table below. The controller writes it for `controller`, `validator` and each rig by name, and the gate writes it for `gate`;
+  - `af_run_active{item, rig, harness, model}`, with `af_run_turns`, `af_run_tool_calls` and `af_run_tokens{type}` for the run that last ended;
+  - `af_live_turns{rig}`, `af_live_tool_calls{rig}`, `af_live_tokens{rig}` and `af_live_seconds{rig}` for each run in progress, counted from its event stream as the events arrive;
+  - `af_backend_up{backend}` and `af_backend_waiting{backend}`, described below;
   - `af_rig_parts{rig, result}` (`accepted`, `rejected` or `unsolved`), `af_rig_cost_usd{rig, item}` and `af_rig_wrong_submissions{rig}`;
   - `af_key_spend_usd{key}`, `af_key_budget_usd{key}`, `af_month_spend_usd` and `af_month_cap_usd`;
   - `af_stars` and, from hasami, `af_job_last_run{job, outcome}`.
-- `status.json`, for what is not a number: the queue (each item with its state, dependencies, attempt and last verdict word), and the last 50 events, each built from a fixed template such as `B-07 attempt 1: green` or `day 5 part 1: rig-a passed the suite`.
+- `status.json`, for what is not a number:
+  - the queue, each item with its state, dependencies, attempt and last verdict word;
+  - the last 50 events, each built from a fixed template such as `B-07 attempt 1: green` or `day 5 part 1: rig-a passed the suite`;
+  - `floor`, one flat object for the floor panel: each station's state code and label, and the tokens per minute on each rig's and each backend's line;
+  - `items`, from the controller: the last 30 finished items, each with its seconds in each stage, `waiting` for the rest of its lead time, and its number of wrong answers, rebuilt from the run record on every pass;
+  - `nights`, from the gate: parts accepted and wrong answers for each night, counted from the verdicts in the issue thread.
 
-Every label value and status field comes from `factory-core`'s types and patterns: build ids, day and part, rig names, harness and model ids, verdict and state words, counts, times and money. No file holds an answer, a bound, puzzle text, a title, a comment body, a prompt, model output or a log line.
+The activity table lives in `factory-core`. A code is never reused or renumbered, and a component counts as busy in codes 1 to 9.
 
-A static server on each host publishes `~/af/status/` read-only on port 9466, from a static file server image pinned by digest that runs as a non-root user, mounts nothing else and holds no credentials; its compose file never sets `privileged: true` and adds no capabilities (`config/status-compose.yaml`). mini's Prometheus scrapes `/metrics` on both hosts by IP address, since its containers cannot resolve `.local` names, so node-exporter stays as it is, and Grafana reads `status.json` through the Infinity plugin. The dashboard is provisioned JSON in this repo (`grafana/aoc-factory.json`), with these rows: the line and the run in progress; the advent calendar, a grid of days by part coloured by state; the pipeline, with the time in each stage per part; the rig scoreboard; spend; the bootstrap's build issues; and capacity, meaning dev.local's memory and CPU, and whether oMLX and vLLM answer. A panel shows "stale" when its host's last change is older than two minutes while a run is active. No panel reads a log stream.
+| Code | Activity | Component |
+| --- | --- | --- |
+| 0 | `idle` | all |
+| 1 | `working`: choosing the next item, starting runs, posting comments | controller |
+| 2 | `writing suite` | validator |
+| 3 | `revising suite`, after a wrong answer | validator |
+| 4 | `model`: waiting for or reading a model's reply | rigs |
+| 5 | `tools`: running a tool call | rigs |
+| 6 | `checking`: running the suite or the tests | controller, gate |
+| 7 | `rebuilding` | gate |
+| 8 | `mutating`: the mutation report | controller |
+| 9 | `submitting` | gate |
+| 10 | `cooling down`: honouring a wait AoC asked for | gate |
+| 11 | `failed` | all |
+| 12 | `stopped`: `STOP` exists | all |
 
-The changes on mini are Scott's to approve before they are made: the Infinity plugin, two scrape targets, the provisioned data source and dashboard, and a folder that the anonymous Viewer role cannot open, since mini's Grafana is viewable without signing in.
+A rig's activity is `model` from the start of its run, `tools` from each tool call's start until its result, and `model` again after that, read from the run's event stream in the format of each harness in `rigs.toml`.
+
+On every pass the controller probes the two local model servers, each with a three-second timeout. It sends `GET /v1/models` to `studio-omlx` at `OMLX_BASE_URL`, with the key in a header read from stdin, never on a command line. From `devai-vllm` it reads vLLM's own metrics page, `/metrics` at the address in `VLLM_BASE_URL`, which needs no key, and takes `vllm:num_requests_running`, `vllm:num_requests_waiting` and `vllm:kv_cache_usage_perc` for the `workhorse` model into the floor label. `af_backend_up` is 1 when the server answers 200. Nothing probes the Anthropic API, since every call to it is billed. `af_backend_waiting{backend}` counts the runs in progress whose activity is `model` on that backend. A rig's backend comes from its model in `rigs.toml`: `claude-*` models are `anthropic`, `coder` is `studio-omlx` and `workhorse` is `devai-vllm`, and the validator counts as `anthropic`. The controller also reads each rig key's spend and budget from the proxy's `/key/info` on every pass, with the key in a header from stdin, and writes `af_key_spend_usd` and `af_key_budget_usd`.
+
+Each station on the floor has a state code (0 idle, 1 working, 2 waiting, 3 failed, 4 stopped) and a label built from a fixed template:
+
+| Station | Written by | Label |
+| --- | --- | --- |
+| `aoc_in` | gate | `AoC 2026 · day {day} unlocked {time}` |
+| `intake` | gate | `Intake · hasami · last run {time}, {outcome}` |
+| `thread` | controller | `Issue thread · {count} open` |
+| `controller` | controller | `Controller · dev · {item}`, with `, rerun {n}` after a wrong answer, or `Controller · dev · idle` |
+| `validator` | controller | `Validator · {activity}`, with ` · {count} tests` once a suite exists |
+| each rig | controller | `{Rig} · {harness} · {model} · {activity}`, with ` · {turns} turns · {tokens}k tok · {minutes} min` during a run |
+| `check` | controller | `Suite check · last: {rig} passed {n} of {m}`, or `failed` |
+| `result` | controller | `Result comment · {count} pending` |
+| `proxy` | controller | `LiteLLM proxy · {count} runs · ${spend} of ${cap}` |
+| each backend | controller | `{backend} · {up or down} · {count} waiting`, without `up or down` for `anthropic`, and for `devai-vllm` with ` · {running} running · {queued} queued · cache {percent}%` |
+| `gate` | gate | `Gate · hasami · {activity}`, with ` · {item}` |
+| `submit` | gate | `Submit · last: {verdict word}, {time}` |
+| `aoc_out` | gate | `AoC verdicts · {stars} stars` |
+
+Every label value and status field comes from `factory-core`'s types and patterns: build ids, day and part, rig names, harness and model ids, verdict, state and activity words, counts, times and money. A floor label whose value fails its pattern shows the station's name alone. No file holds an answer, a bound, puzzle text, a title, a comment body, a prompt, model output or a log line.
+
+A static server on each host publishes `~/af/status/` read-only on port 9466, from a static file server image pinned by digest that runs as a non-root user, mounts nothing else and holds no credentials; its compose file never sets `privileged: true` and adds no capabilities (`config/status-compose.yaml`). mini's Prometheus scrapes `/metrics` on both hosts by IP address every 15 seconds, since its containers cannot resolve `.local` names, and keeps 30 days. It also scrapes vLLM's `/metrics` on dev-ai as job `vllm`, and `grafana/prometheus-scrape.yaml` records both jobs. The three vLLM metrics above are the only ones the dashboard reads that no factory program writes. Grafana reads `status.json` through the Infinity plugin. The dashboard is provisioned JSON in this repo (`grafana/aoc-factory.json`), with the mock-up's panels, positions and colours. From the top:
+
+- a strip of key numbers: the line, stars, items in progress, median lead time and flow efficiency over the last ten finished items, wrong answers, and spend against the cap. Flow efficiency is the share of lead time outside `waiting`;
+- the floor, a Canvas panel joining both hosts' `floor` objects: a box per station coloured by its state, and a line per path, with each model line as wide as its tokens per minute and the rejection line from the gate back to the controller in red;
+- swimlanes, a state timeline of `af_activity` per component across the time range, beside a bar per component and backend showing the share of the last hour it was busy, from `af_activity` and `af_backend_waiting`, and for `devai-vllm` from `vllm:num_requests_running`;
+- item journeys, a state timeline of `af_item_code` per item;
+- where the time went, the minutes each finished item in `items` spent in each stage, beside parts accepted and wrong answers per night from `nights`.
+
+Collapsed rows below hold the advent calendar, a grid of days by part coloured by state; the rig scoreboard; spend; the bootstrap's build issues; and capacity, meaning dev.local's memory and CPU and `af_backend_up`. A panel shows "stale" when its host's last change is older than two minutes while a run is active. No panel reads a log stream.
+
+The changes on mini are Scott's to approve before they are made: the Infinity plugin, the `af-status` and `vllm` scrape jobs, the provisioned data source and dashboard, and a folder that the anonymous Viewer role cannot open, since mini's Grafana is viewable without signing in.
 
 Tests cover:
 
@@ -336,7 +395,14 @@ Tests cover:
 - the metrics file parsing as Prometheus text format;
 - an atomic rewrite, so a reader never sees half a file;
 - an event built only from its template;
-- the dashboard JSON querying only metrics the writer defines.
+- an idle pass that writes `af_activity` as `idle` for every component the program owns, and a `floor` object;
+- a run's live counters and activity rewritten from a recorded event stream as its events arrive, no more often than every five seconds, switching between `model` and `tools` at each tool call and its result, for each harness in `rigs.toml`;
+- the activity table's codes, which are unique and match the dashboard's value mappings;
+- a floor label built only from its template, and a station whose value fails its pattern showing its name alone;
+- a backend probe that answers, one that times out and one that refuses, and a key never appearing in a process's arguments;
+- a vLLM metrics page parsed for its three gauges, and one without them, which leaves them out of the label;
+- `items` and `nights` built from the run record and the issue thread, holding no answer or bound;
+- the dashboard JSON querying only metrics and status fields the writers define and the three vLLM metrics, with the mock-up's panels, positions and colours, and `grafana/prometheus-scrape.yaml` holding a job for every metric it reads.
 
 ## AoC protocol, to confirm on the first live night
 
