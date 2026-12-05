@@ -97,7 +97,7 @@ fn classify(raw: Option<&str>) -> (Option<String>, Option<String>) {
 }
 
 /// Splits off YAML front matter: a first line `---` and a closing `---`.
-fn split_front_matter(text: &str) -> (Option<Vec<(String, String)>>, &str) {
+pub(crate) fn split_front_matter(text: &str) -> (Option<Vec<(String, String)>>, &str) {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else {
         return (None, text);

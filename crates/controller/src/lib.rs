@@ -14,6 +14,7 @@
 
 pub mod build;
 pub mod error;
+pub mod explainer;
 pub mod github;
 pub mod mutation;
 pub mod part;
