@@ -14,8 +14,9 @@ use std::path::Path;
 
 use factory_core::activity;
 use factory_core::status::{
-    BACKENDS, Event, FinishedItem, MAX_ITEMS, STAGES, STATES, StatusWriter, backend_for_model, backend_waiting, floor_label_backend, floor_label_controller,
-    floor_label_rig, floor_label_validator,
+    BACKENDS, Event, FinishedItem, MAX_ITEMS, STAGES, STATES, StatusWriter, backend_for_model, backend_waiting,
+    dryrun_part_item, floor_label_backend, floor_label_check, floor_label_controller, floor_label_proxy,
+    floor_label_result, floor_label_rig, floor_label_thread, floor_label_validator, part_item,
 };
 use factory_core::thread::is_build_id;
 use serde_json::Value;
@@ -35,6 +36,7 @@ pub const LIVE_METRICS: &[&str] = &["af_live_turns", "af_live_tool_calls", "af_l
 /// A floor station's state codes.
 const STATION_IDLE: u8 = 0;
 const STATION_WORKING: u8 = 1;
+const STATION_WAITING: u8 = 2;
 const STATION_FAILED: u8 = 3;
 const STATION_STOPPED: u8 = 4;
 
@@ -53,6 +55,7 @@ pub fn idle_pass(home: &Path, rigs: &[&str]) {
     for m in LIVE_METRICS {
         let _ = w.clear_metric(m);
     }
+    let _ = w.clear_metric("af_run_active");
     for b in BACKENDS {
         let _ = w.set_metric("af_backend_waiting", &[("backend", b)], 0.0);
     }
@@ -60,6 +63,49 @@ pub fn idle_pass(home: &Path, rigs: &[&str]) {
     let _ = w.set_station("controller", station, &floor_label_controller(None, 0));
     let word = activity::word(code).unwrap_or("idle");
     let _ = w.set_station("validator", station, &floor_label_validator(word, None));
+    let _ = w.release();
+}
+
+/// Writes the floor of every pass, an idle one included: each rig in `rigs`, as
+/// `(name, harness, model)`, idle (or stopped when `home/STOP` exists), and the thread, suite
+/// check and result stations, each keeping its last label, or showing its name alone before
+/// it has one.
+pub fn floor_pass(home: &Path, rigs: &[(&str, &str, &str)]) {
+    let stopped = home.join("STOP").exists();
+    let station = if stopped { STATION_STOPPED } else { STATION_IDLE };
+    let word = if stopped { "stopped" } else { "idle" };
+    let mut w = StatusWriter::new(&home.join(STATUS_DIR), "dev");
+    w.hold();
+    for (rig, harness, model) in rigs {
+        let _ = w.set_station(rig, station, &floor_label_rig(rig, harness, model, word, None));
+    }
+    for st in ["thread", "check", "result"] {
+        let label = w
+            .station_label(st)
+            .map(String::from)
+            .or_else(|| factory_core::floor::station_name(st))
+            .unwrap_or_default();
+        let state = if stopped { STATION_STOPPED } else if st == "check" && label.ends_with(" failed") { STATION_FAILED } else { STATION_IDLE };
+        let _ = w.set_station(st, state, &label);
+    }
+    let _ = w.release();
+}
+
+/// Writes the thread station, `Issue thread · {open} open`, and the result station,
+/// `Result comment · {pending} pending`, from a puzzle pass's issues.
+pub fn thread_pass(home: &Path, open: u64, pending: u64) {
+    let stopped = home.join("STOP").exists();
+    let mut w = StatusWriter::new(&home.join(STATUS_DIR), "dev");
+    w.hold();
+    let _ = w.set_station("thread", if stopped { STATION_STOPPED } else { STATION_IDLE }, &floor_label_thread(open));
+    let state = if stopped {
+        STATION_STOPPED
+    } else if pending > 0 {
+        STATION_WAITING
+    } else {
+        STATION_IDLE
+    };
+    let _ = w.set_station("result", state, &floor_label_result(pending));
     let _ = w.release();
 }
 
@@ -128,6 +174,7 @@ pub struct Probed {
 /// backend's station on the floor with its waiting count from `af_backend_waiting`, and
 /// `af_key_spend_usd` and `af_key_budget_usd` for each key.
 pub fn backends_pass(home: &Path, p: &Probed) {
+    let stopped = home.join("STOP").exists();
     let mut w = StatusWriter::new(&home.join(STATUS_DIR), "dev");
     w.hold();
     let waiting_of = |w: &StatusWriter, b: &str| -> u64 {
@@ -142,6 +189,7 @@ pub fn backends_pass(home: &Path, p: &Probed) {
         let vllm = if backend == "devai-vllm" { p.vllm.map(|s| (s.running, s.waiting, s.kv_cache_usage)) } else { None };
         let label = floor_label_backend(backend, up, waiting, vllm);
         let state = match up {
+            _ if stopped => STATION_STOPPED,
             Some(false) => STATION_FAILED,
             _ if waiting > 0 => STATION_WORKING,
             _ => STATION_IDLE,
@@ -152,6 +200,17 @@ pub fn backends_pass(home: &Path, p: &Probed) {
         let _ = w.set_metric("af_key_spend_usd", &[("key", key)], *spend);
         let _ = w.set_metric("af_key_budget_usd", &[("key", key)], *budget);
     }
+    // The proxy: the runs in progress and the keys' spend against their budgets.
+    let runs = w.samples("af_run_active").len() as u64;
+    let label = if p.keys.is_empty() {
+        factory_core::floor::station_name("proxy").unwrap_or_default()
+    } else {
+        let spend: f64 = p.keys.iter().map(|(_, s, _)| s).sum();
+        let cap: f64 = p.keys.iter().map(|(_, _, b)| b).sum();
+        floor_label_proxy(runs, spend, cap)
+    };
+    let state = if stopped { STATION_STOPPED } else if runs > 0 { STATION_WORKING } else { STATION_IDLE };
+    let _ = w.set_station("proxy", state, &label);
     let _ = w.release();
 }
 
@@ -213,91 +272,60 @@ impl Live {
     }
 }
 
-/// The Control Tower for one build attempt.
-pub struct BuildTower {
+/// What a build attempt and a part share: the writer, the item, the seats and their runs in
+/// progress.
+struct Core {
     writer: StatusWriter,
-    id: String,
-    attempt: u32,
+    /// `build` or `part`.
+    kind: &'static str,
+    item: String,
     /// Runs in progress, by rig.
     live: BTreeMap<String, Live>,
-    /// Each rig's model, from [`BuildTower::run_started`], for its backend.
-    models: BTreeMap<String, String>,
+    /// Each seat's `(harness, model)`, from `run_started`, for its label and its backend.
+    seats: BTreeMap<String, (String, String)>,
     /// When the files were last rewritten for the live runs.
     last_write: Option<u64>,
 }
 
-impl BuildTower {
-    /// Opens `home/status` for build `id`'s attempt, with the line from `home/STOP`.
-    pub fn open(home: &Path, id: &str, attempt: u32) -> Self {
+impl Core {
+    fn open(home: &Path, kind: &'static str, item: String) -> Self {
         let mut writer = StatusWriter::new(&home.join(STATUS_DIR), "dev");
         let _ = writer.set_line_stopped(home.join("STOP").exists());
-        BuildTower { writer, id: id.to_string(), attempt, live: BTreeMap::new(), models: BTreeMap::new(), last_write: None }
+        Core { writer, kind, item, live: BTreeMap::new(), seats: BTreeMap::new(), last_write: None }
     }
 
-    /// The writer, for a clock fixed in tests.
-    pub fn writer(&mut self) -> &mut StatusWriter {
-        &mut self.writer
-    }
-
-    /// Moves the build to `state`, the only state it shows.
-    pub fn state(&mut self, state: &str) {
+    /// Moves the item to `state`, the only state it shows, and shows it on the controller.
+    fn state(&mut self, state: &str) {
+        let (kind, item) = (self.kind, self.item.clone());
         self.writer.hold();
         for s in STATES {
-            let _ = self.writer.remove_metric("af_item_state", &[("kind", "build"), ("item", &self.id), ("state", s)]);
+            let _ = self.writer.remove_metric("af_item_state", &[("kind", kind), ("item", &item), ("state", s)]);
         }
-        let _ = self.writer.set_station("controller", STATION_WORKING, &floor_label_controller(Some(&self.id), 0));
-        let _ = self.writer.set_metric("af_item_state", &[("kind", "build"), ("item", &self.id), ("state", state)], 1.0);
+        let _ = self.writer.set_station("controller", STATION_WORKING, &floor_label_controller(Some(&item), 0));
+        let _ = self.writer.set_metric("af_item_state", &[("kind", kind), ("item", &item), ("state", state)], 1.0);
         if let Some(code) = STATES.iter().position(|s| *s == state) {
-            let _ = self.writer.set_metric("af_item_code", &[("kind", "build"), ("item", &self.id)], code as f64);
+            let _ = self.writer.set_metric("af_item_code", &[("kind", kind), ("item", &item)], code as f64);
         }
         let _ = self.writer.release();
     }
 
-    /// Marks a rig's run as the one in progress, in `state`.
-    pub fn run_started(&mut self, state: &str, rig: &str, model: &str) {
-        self.state(state);
-        for m in ["af_run_active", "af_run_turns", "af_run_tool_calls", "af_run_tokens"] {
-            let _ = self.writer.clear_metric(m);
-        }
-        self.models.insert(rig.to_string(), model.to_string());
-        let labels = [("item", self.id.as_str()), ("rig", rig), ("harness", HARNESS), ("model", model)];
-        let _ = self.writer.set_metric("af_run_active", &labels, 1.0);
+    fn stage(&mut self, stage: &str, seconds: f64) {
+        let item = self.item.clone();
+        let _ = self.writer.set_metric("af_stage_seconds", &[("item", &item), ("stage", stage)], seconds);
     }
 
-    /// Ends the run in progress: its counters, and the time its stage took.
-    pub fn run_ended(&mut self, stage: &str, seconds: f64, counters: &Counters) {
-        let _ = self.writer.clear_metric("af_run_active");
+    fn run_counters(&mut self, counters: &Counters) {
         let _ = self.writer.set_metric("af_run_turns", &[], counters.turns as f64);
         let _ = self.writer.set_metric("af_run_tool_calls", &[], counters.tool_calls as f64);
         let _ = self.writer.set_metric("af_run_tokens", &[("type", "total")], counters.tokens as f64);
-        self.stage(stage, seconds);
     }
 
-    /// Records how long a stage took.
-    pub fn stage(&mut self, stage: &str, seconds: f64) {
-        let _ = self.writer.set_metric("af_stage_seconds", &[("item", &self.id), ("stage", stage)], seconds);
-    }
-
-    /// Ends the attempt with a word, `green` or `red`, as an event.
-    pub fn attempt(&mut self, word: &str) {
-        let e = Event::BuildAttempt { id: self.id.clone(), attempt: self.attempt, verdict: word.to_string() };
-        let _ = self.writer.push_event(e);
-    }
-
-    /// Sets the line from `home/STOP`.
-    pub fn line(&mut self, stopped: bool) {
-        let _ = self.writer.set_line_stopped(stopped);
-    }
-
-    /// Starts the live counters of `rig`'s run at `now`, in `model`, and writes at once.
-    pub fn live_start(&mut self, rig: &str, now: u64) {
+    fn live_start(&mut self, rig: &str, now: u64) {
         self.live.insert(rig.to_string(), Live { start: now, now, ..Live::default() });
         self.write_live(now);
     }
 
-    /// Folds one line of `rig`'s event stream in at `now`. The counters always count; the
-    /// files are rewritten only when [`LIVE_INTERVAL`] seconds have passed since the last write.
-    pub fn live_event(&mut self, rig: &str, line: &str, now: u64) {
+    fn live_event(&mut self, rig: &str, line: &str, now: u64) {
         let Some(live) = self.live.get_mut(rig) else { return };
         live.observe(line);
         live.now = live.now.max(now);
@@ -306,8 +334,7 @@ impl BuildTower {
         }
     }
 
-    /// Ends `rig`'s run: drops its live samples, sets its activity to idle and writes at once.
-    pub fn live_end(&mut self, rig: &str) {
+    fn live_end(&mut self, rig: &str) {
         self.live.remove(rig);
         self.writer.hold();
         for m in LIVE_METRICS {
@@ -315,11 +342,11 @@ impl BuildTower {
         }
         let _ = self.writer.set_metric("af_activity", &[("component", rig)], f64::from(activity::IDLE));
         let _ = self.writer.set_line_tokens_per_minute(rig, 0.0);
-        if let Some(model) = self.models.get(rig) {
+        if let Some((harness, model)) = self.seats.get(rig) {
             let label = if rig == "validator" {
                 floor_label_validator("idle", None)
             } else {
-                floor_label_rig(rig, HARNESS, model, "idle", None)
+                floor_label_rig(rig, harness, model, "idle", None)
             };
             let _ = self.writer.set_station(rig, STATION_IDLE, &label);
         }
@@ -334,26 +361,26 @@ impl BuildTower {
         for (rig, live) in &self.live {
             let c = &live.reader.counters;
             let rig = rig.as_str();
+            let seconds = now.max(live.now).saturating_sub(live.start);
             let values = [
                 ("af_live_turns", c.turns as f64),
                 ("af_live_tool_calls", c.tool_calls as f64),
                 ("af_live_tokens", c.tokens as f64),
-                ("af_live_seconds", now.max(live.now).saturating_sub(live.start) as f64),
+                ("af_live_seconds", seconds as f64),
             ];
             for (m, v) in values {
                 let _ = self.writer.set_metric(m, &[("rig", rig)], v);
             }
             let shown = if rig == "validator" { activity::WRITING_SUITE } else { live.activity() };
             let _ = self.writer.set_metric("af_activity", &[("component", rig)], f64::from(shown));
-            let seconds = now.max(live.now).saturating_sub(live.start);
             let tpm = if seconds > 0 { c.tokens as f64 * 60.0 / seconds as f64 } else { 0.0 };
             let _ = self.writer.set_line_tokens_per_minute(rig, tpm);
-            if let Some(model) = self.models.get(rig) {
+            if let Some((harness, model)) = self.seats.get(rig) {
                 let word = activity::word(shown).unwrap_or("model");
                 let label = if rig == "validator" {
                     floor_label_validator(word, None)
                 } else {
-                    floor_label_rig(rig, HARNESS, model, word, Some((c.turns, c.tokens, seconds / 60)))
+                    floor_label_rig(rig, harness, model, word, Some((c.turns, c.tokens, seconds / 60)))
                 };
                 let _ = self.writer.set_station(rig, STATION_WORKING, &label);
                 if let Some(b) = backend_for_model(model) {
@@ -369,22 +396,196 @@ impl BuildTower {
         self.last_write = Some(now);
     }
 
-    /// `af_backend_waiting` for each backend: the live runs in `model` on it.
+    /// `af_backend_waiting` for each backend: the live runs in `model` on it. The validator's
+    /// activity shows as `writing suite`, but it waits on its model like any run.
     fn set_backends_waiting(&mut self) {
         let runs: Vec<(&str, &str)> = self
             .live
             .iter()
             .filter_map(|(rig, l)| {
-                let model = self.models.get(rig)?;
+                let (_, model) = self.seats.get(rig)?;
                 Some((model.as_str(), activity::word(l.activity()).unwrap_or("idle")))
             })
             .collect();
-        if runs.is_empty() && self.models.is_empty() {
+        if runs.is_empty() && self.seats.is_empty() {
             return;
         }
         for b in BACKENDS {
             let _ = self.writer.set_metric("af_backend_waiting", &[("backend", b)], backend_waiting(&runs, b) as f64);
         }
+    }
+}
+
+/// The Control Tower for one build attempt.
+pub struct BuildTower {
+    core: Core,
+    attempt: u32,
+}
+
+impl BuildTower {
+    /// Opens `home/status` for build `id`'s attempt, with the line from `home/STOP`.
+    pub fn open(home: &Path, id: &str, attempt: u32) -> Self {
+        BuildTower { core: Core::open(home, "build", id.to_string()), attempt }
+    }
+
+    /// The writer, for a clock fixed in tests.
+    pub fn writer(&mut self) -> &mut StatusWriter {
+        &mut self.core.writer
+    }
+
+    /// Moves the build to `state`, the only state it shows.
+    pub fn state(&mut self, state: &str) {
+        self.core.state(state);
+    }
+
+    /// Marks a rig's run as the one in progress, in `state`.
+    pub fn run_started(&mut self, state: &str, rig: &str, model: &str) {
+        self.state(state);
+        for m in ["af_run_active", "af_run_turns", "af_run_tool_calls", "af_run_tokens"] {
+            let _ = self.core.writer.clear_metric(m);
+        }
+        self.core.seats.insert(rig.to_string(), (HARNESS.to_string(), model.to_string()));
+        let labels = [("item", self.core.item.as_str()), ("rig", rig), ("harness", HARNESS), ("model", model)];
+        let _ = self.core.writer.set_metric("af_run_active", &labels, 1.0);
+    }
+
+    /// Ends the run in progress: its counters, and the time its stage took.
+    pub fn run_ended(&mut self, stage: &str, seconds: f64, counters: &Counters) {
+        let _ = self.core.writer.clear_metric("af_run_active");
+        self.core.run_counters(counters);
+        self.stage(stage, seconds);
+    }
+
+    /// Records how long a stage took.
+    pub fn stage(&mut self, stage: &str, seconds: f64) {
+        self.core.stage(stage, seconds);
+    }
+
+    /// Ends the attempt with a word, `green` or `red`, as an event.
+    pub fn attempt(&mut self, word: &str) {
+        let e = Event::BuildAttempt { id: self.core.item.clone(), attempt: self.attempt, verdict: word.to_string() };
+        let _ = self.core.writer.push_event(e);
+    }
+
+    /// Sets the line from `home/STOP`.
+    pub fn line(&mut self, stopped: bool) {
+        let _ = self.core.writer.set_line_stopped(stopped);
+    }
+
+    /// Starts the live counters of `rig`'s run at `now`, in `model`, and writes at once.
+    pub fn live_start(&mut self, rig: &str, now: u64) {
+        self.core.live_start(rig, now);
+    }
+
+    /// Folds one line of `rig`'s event stream in at `now`. The counters always count; the
+    /// files are rewritten only when [`LIVE_INTERVAL`] seconds have passed since the last write.
+    pub fn live_event(&mut self, rig: &str, line: &str, now: u64) {
+        self.core.live_event(rig, line, now);
+    }
+
+    /// Ends `rig`'s run: drops its live samples, sets its activity to idle and writes at once.
+    pub fn live_end(&mut self, rig: &str) {
+        self.core.live_end(rig);
+    }
+}
+
+/// The Control Tower for one part of a puzzle pass, the build pass's counterpart: the part's
+/// item state, each seat's run, live counters and activity, the stages' times and each seat's
+/// outcome as an event. A dry-run part is written under its own item,
+/// `dryrun-YYYY-day-NN-part-N`, so it never collides with this year's part.
+pub struct PartTower {
+    core: Core,
+    day: u8,
+    part: u8,
+}
+
+impl PartTower {
+    /// Opens `home/status` for day `day`'s part `part`, or for a dry run of `dry_run_year`'s,
+    /// with the line from `home/STOP`.
+    pub fn open(home: &Path, day: u8, part: u8, dry_run_year: Option<u16>) -> Self {
+        let item = match dry_run_year {
+            Some(year) => dryrun_part_item(year, day, part),
+            None => part_item(day, part),
+        };
+        // An item that fails its pattern is never written: every metric that names it is dropped.
+        PartTower { core: Core::open(home, "part", item.unwrap_or_default()), day, part }
+    }
+
+    /// The part's item id, `day-05-part-1` or `dryrun-2023-day-05-part-1`.
+    pub fn item(&self) -> &str {
+        &self.core.item
+    }
+
+    /// The writer, for a clock fixed in tests.
+    pub fn writer(&mut self) -> &mut StatusWriter {
+        &mut self.core.writer
+    }
+
+    /// Moves the part to `state`, the only state it shows.
+    pub fn state(&mut self, state: &str) {
+        self.core.state(state);
+    }
+
+    /// Records a seat, the validator or a rig, and marks its run active.
+    pub fn run_started(&mut self, rig: &str, harness: &str, model: &str) {
+        self.core.seats.insert(rig.to_string(), (harness.to_string(), model.to_string()));
+        let labels = [("item", self.core.item.as_str()), ("rig", rig), ("harness", harness), ("model", model)];
+        let _ = self.core.writer.set_metric("af_run_active", &labels, 1.0);
+    }
+
+    /// Ends a seat's run: clears its `af_run_active`, writes its counters as the run that last
+    /// ended, and the time its stage took.
+    pub fn run_ended(&mut self, rig: &str, stage: &str, seconds: f64, counters: &Counters) {
+        self.core.writer.hold();
+        if let Some((harness, model)) = self.core.seats.get(rig).cloned() {
+            let labels =
+                [("item", self.core.item.as_str()), ("rig", rig), ("harness", harness.as_str()), ("model", model.as_str())];
+            let _ = self.core.writer.remove_metric("af_run_active", &labels);
+        }
+        self.core.run_counters(counters);
+        self.core.stage(stage, seconds);
+        let _ = self.core.writer.release();
+    }
+
+    /// Records how long a stage took.
+    pub fn stage(&mut self, stage: &str, seconds: f64) {
+        self.core.stage(stage, seconds);
+    }
+
+    /// A seat's outcome against the suite, as the event `day 5 part 1: rig-a passed the suite`
+    /// or `... failed the suite`. A name that fails its pattern writes nothing.
+    pub fn seat_outcome(&mut self, rig: &str, passed: bool) {
+        let (day, part, rig) = (self.day, self.part, rig.to_string());
+        let e = if passed { Event::RigPassedSuite { day, part, rig } } else { Event::RigFailedSuite { day, part, rig } };
+        let _ = self.core.writer.push_event(e);
+    }
+
+    /// The suite check station: the last rig checked, with the cases it passed of the suite's,
+    /// or failed.
+    pub fn suite_check(&mut self, rig: &str, passed: Option<(u64, u64)>) {
+        let state = if passed.is_some() { STATION_IDLE } else { STATION_FAILED };
+        let _ = self.core.writer.set_station("check", state, &floor_label_check(Some((rig, passed))));
+    }
+
+    /// Starts the live counters of `rig`'s run at `now`, in `model`, and writes at once.
+    pub fn live_start(&mut self, rig: &str, now: u64) {
+        self.core.live_start(rig, now);
+    }
+
+    /// Folds one line of `rig`'s event stream in at `now`, rewriting the files at most once
+    /// every [`LIVE_INTERVAL`] seconds.
+    pub fn live_event(&mut self, rig: &str, line: &str, now: u64) {
+        self.core.live_event(rig, line, now);
+    }
+
+    /// Ends `rig`'s run: drops its live samples, sets its activity to idle and writes at once.
+    pub fn live_end(&mut self, rig: &str) {
+        self.core.live_end(rig);
+    }
+
+    /// The seats whose runs are in progress.
+    pub fn live_seats(&self) -> usize {
+        self.core.live.len()
     }
 }
 

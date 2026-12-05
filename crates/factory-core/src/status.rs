@@ -24,7 +24,9 @@ use crate::thread::{VERDICT_RESULTS, is_build_id, is_rig_name};
 
 pub use crate::floor::{
     BACKENDS, STATION_STATES, backend_for_model, backend_waiting, floor_label_backend, floor_label_controller,
-    floor_label_gate, floor_label_rig, floor_label_validator,
+    floor_label_aoc_in, floor_label_aoc_out, floor_label_check, floor_label_gate, floor_label_intake, floor_label_proxy,
+    floor_label_result, floor_label_rig, floor_label_submit, floor_label_thread, floor_label_validator, floor_time,
+    unlocked_day,
 };
 
 /// The metrics file's name in the status directory.
@@ -166,9 +168,23 @@ pub fn part_item(day: u8, part: u8) -> Option<String> {
     ((1..=25).contains(&day) && matches!(part, 1 | 2)).then(|| format!("day-{day:02}-part-{part}"))
 }
 
-/// An item: a build id or a part's item id.
+/// A dry-run part's item id: `dryrun-YYYY-day-NN-part-P`, with a four-digit year, so it never
+/// collides with this year's part.
+pub fn is_dryrun_part_item(s: &str) -> bool {
+    let Some((year, rest)) = s.strip_prefix("dryrun-").and_then(|r| r.split_once('-')) else { return false };
+    year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()) && !year.starts_with('0') && is_part_item(rest)
+}
+
+/// The item id of a dry-run part, `dryrun-2023-day-05-part-1`, or `None` outside four-digit
+/// years, days 1 to 25 and parts 1 and 2.
+pub fn dryrun_part_item(year: u16, day: u8, part: u8) -> Option<String> {
+    let item = part_item(day, part)?;
+    (1000..=9999).contains(&year).then(|| format!("dryrun-{year}-{item}"))
+}
+
+/// An item: a build id, a part's item id or a dry-run part's item id.
 pub fn is_item(s: &str) -> bool {
-    is_build_id(s) || is_part_item(s)
+    is_build_id(s) || is_part_item(s) || is_dryrun_part_item(s)
 }
 
 /// A harness or model id: `^[a-z][a-z0-9._-]{0,63}$`.
@@ -240,6 +256,36 @@ pub enum Event {
     BuildAttempt { id: String, attempt: u32, verdict: String },
     /// `day 5 part 1: rig-a passed the suite`
     RigPassedSuite { day: u8, part: u8, rig: String },
+    /// `day 5 part 1: rig-b failed the suite`
+    RigFailedSuite { day: u8, part: u8, rig: String },
+    /// `day 5 part 1: accepted`, the gate's verdict word for a part
+    PartVerdict { day: u8, part: u8, verdict: String },
+    /// `B-07: not-red`, the gate's verdict for a build
+    BuildVerdict { id: String, verdict: String },
+    /// `dry run 2023 day 5 part 1: accepted`
+    DryRunVerdict { year: u16, day: u8, part: u8, verdict: String },
+}
+
+fn check_part(day: u8, part: u8) -> Result<(), StatusError> {
+    if !(1..=25).contains(&day) {
+        return Err(StatusError::InvalidEvent("day"));
+    }
+    if !matches!(part, 1 | 2) {
+        return Err(StatusError::InvalidEvent("part"));
+    }
+    Ok(())
+}
+
+fn check_verdict(verdict: &str) -> Result<(), StatusError> {
+    if is_verdict_word(verdict) { Ok(()) } else { Err(StatusError::InvalidEvent("verdict")) }
+}
+
+/// Reads `day D part P: rest` into `(D, P, rest)`.
+fn parse_day_part(text: &str) -> Option<(u8, u8, &str)> {
+    let rest = text.strip_prefix("day ")?;
+    let (day, rest) = rest.split_once(" part ")?;
+    let (part, rest) = rest.split_once(": ")?;
+    Some((day.parse().ok()?, part.parse().ok()?, rest))
 }
 
 impl Event {
@@ -256,16 +302,28 @@ impl Event {
                     return Err(StatusError::InvalidEvent("verdict"));
                 }
             }
-            Event::RigPassedSuite { day, part, rig } => {
-                if !(1..=25).contains(day) {
-                    return Err(StatusError::InvalidEvent("day"));
-                }
-                if !matches!(part, 1 | 2) {
-                    return Err(StatusError::InvalidEvent("part"));
-                }
+            Event::RigPassedSuite { day, part, rig } | Event::RigFailedSuite { day, part, rig } => {
+                check_part(*day, *part)?;
                 if !is_rig_name(rig) {
                     return Err(StatusError::InvalidEvent("rig"));
                 }
+            }
+            Event::PartVerdict { day, part, verdict } => {
+                check_part(*day, *part)?;
+                check_verdict(verdict)?;
+            }
+            Event::BuildVerdict { id, verdict } => {
+                if !is_build_id(id) {
+                    return Err(StatusError::InvalidEvent("id"));
+                }
+                check_verdict(verdict)?;
+            }
+            Event::DryRunVerdict { year, day, part, verdict } => {
+                if !(1000..=9999).contains(year) {
+                    return Err(StatusError::InvalidEvent("year"));
+                }
+                check_part(*day, *part)?;
+                check_verdict(verdict)?;
             }
         }
         Ok(())
@@ -276,20 +334,36 @@ impl Event {
         match self {
             Event::BuildAttempt { id, attempt, verdict } => format!("{id} attempt {attempt}: {verdict}"),
             Event::RigPassedSuite { day, part, rig } => format!("day {day} part {part}: {rig} passed the suite"),
+            Event::RigFailedSuite { day, part, rig } => format!("day {day} part {part}: {rig} failed the suite"),
+            Event::PartVerdict { day, part, verdict } => format!("day {day} part {part}: {verdict}"),
+            Event::BuildVerdict { id, verdict } => format!("{id}: {verdict}"),
+            Event::DryRunVerdict { year, day, part, verdict } => {
+                format!("dry run {year} day {day} part {part}: {verdict}")
+            }
         }
     }
 
     /// Reads a line back into its event, if it is exactly a valid template's rendering.
     pub fn parse(text: &str) -> Option<Self> {
-        let e = if let Some(rest) = text.strip_prefix("day ") {
-            let (day, rest) = rest.split_once(" part ")?;
-            let (part, rest) = rest.split_once(": ")?;
-            let rig = rest.strip_suffix(" passed the suite")?;
-            Event::RigPassedSuite { day: day.parse().ok()?, part: part.parse().ok()?, rig: rig.into() }
-        } else {
-            let (id, rest) = text.split_once(" attempt ")?;
+        let e = if let Some(rest) = text.strip_prefix("dry run ") {
+            let (year, rest) = rest.split_once(' ')?;
+            let (day, part, verdict) = parse_day_part(rest)?;
+            Event::DryRunVerdict { year: year.parse().ok()?, day, part, verdict: verdict.into() }
+        } else if text.starts_with("day ") {
+            let (day, part, rest) = parse_day_part(text)?;
+            if let Some(rig) = rest.strip_suffix(" passed the suite") {
+                Event::RigPassedSuite { day, part, rig: rig.into() }
+            } else if let Some(rig) = rest.strip_suffix(" failed the suite") {
+                Event::RigFailedSuite { day, part, rig: rig.into() }
+            } else {
+                Event::PartVerdict { day, part, verdict: rest.into() }
+            }
+        } else if let Some((id, rest)) = text.split_once(" attempt ") {
             let (attempt, verdict) = rest.split_once(": ")?;
             Event::BuildAttempt { id: id.into(), attempt: attempt.parse().ok()?, verdict: verdict.into() }
+        } else {
+            let (id, verdict) = text.split_once(": ")?;
+            Event::BuildVerdict { id: id.into(), verdict: verdict.into() }
         };
         (e.validate().is_ok() && e.render() == text).then_some(e)
     }
@@ -600,6 +674,16 @@ impl StatusWriter {
         self.changed()
     }
 
+    /// A station's label on the floor, as last set or read back from the directory.
+    pub fn station_label(&self, station: &str) -> Option<&str> {
+        self.floor.get(&format!("{station}_label")).and_then(Value::as_str)
+    }
+
+    /// Every sample of a metric, each as its labels in the metric's order and its value.
+    pub fn samples(&self, name: &str) -> Vec<(Vec<(&'static str, String)>, f64)> {
+        self.samples.iter().filter(|((n, _), _)| *n == name).map(|((_, l), v)| (l.clone(), *v)).collect()
+    }
+
     /// Sets the tokens per minute on a rig's or a backend's line of the floor.
     pub fn set_line_tokens_per_minute(&mut self, line: &str, tpm: f64) -> Result<(), StatusError> {
         let key = format!("{line}_tpm");
@@ -755,7 +839,7 @@ fn sample_key(name: &str, labels: &[(&str, &str)]) -> Result<SampleKey, StatusEr
     if *name == "af_item_state" || *name == "af_item_code" {
         let kind = &out[0].1;
         let item = &out[1].1;
-        let agrees = if kind == "build" { is_build_id(item) } else { is_part_item(item) };
+        let agrees = if kind == "build" { is_build_id(item) } else { is_part_item(item) || is_dryrun_part_item(item) };
         if !agrees {
             return Err(StatusError::InvalidLabel { key: "item" });
         }

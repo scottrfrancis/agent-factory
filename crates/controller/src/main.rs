@@ -546,12 +546,16 @@ const PROXY_ON_HOST: &str = "http://127.0.0.1:4400";
 /// shows as a backend that is down, or as a key left out.
 fn tower_pass(cfg: &Config) {
     use controller::probe::{bearer, models_url, parse_key_info, parse_vllm_metrics, probe, vllm_metrics_url};
-    let mut rigs: Vec<String> = puzzle_pass::load_rigs(cfg).map(|c| c.rigs.into_iter().map(|r| r.name).collect()).unwrap_or_default();
-    if !rigs.iter().any(|r| r == "rig-a") {
-        rigs.push("rig-a".into());
+    let mut seats: Vec<(String, String, String)> = puzzle_pass::load_rigs(cfg)
+        .map(|c| c.rigs.into_iter().map(|r| (r.name, r.harness, r.model)).collect())
+        .unwrap_or_default();
+    if !seats.iter().any(|(r, _, _)| r == "rig-a") {
+        seats.push(("rig-a".into(), "claude-code".into(), SOLVER_MODEL.into()));
     }
-    let names: Vec<&str> = rigs.iter().map(String::as_str).collect();
+    let names: Vec<&str> = seats.iter().map(|(r, _, _)| r.as_str()).collect();
     controller::tower::idle_pass(&cfg.home, &names);
+    let floor: Vec<(&str, &str, &str)> = seats.iter().map(|(r, h, m)| (r.as_str(), h.as_str(), m.as_str())).collect();
+    controller::tower::floor_pass(&cfg.home, &floor);
 
     let mut p = controller::tower::Probed::default();
     if let Some(base) = cfg.env.get("OMLX_BASE_URL").filter(|v| !v.is_empty()) {

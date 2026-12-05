@@ -178,6 +178,91 @@ pub fn floor_label_validator(activity: &str, tests: Option<u64>) -> String {
     checked("validator", label)
 }
 
+/// A floor time, `YYYY-MM-DD HH:MM` in UTC, from Unix seconds.
+pub fn floor_time(unix_seconds: u64) -> String {
+    let days = (unix_seconds / 86_400) as i64;
+    let secs = unix_seconds % 86_400;
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", secs / 3600, secs % 3600 / 60)
+}
+
+/// The unlock of 2026's day 1: 2026-12-01 05:00 UTC, midnight EST.
+const DAY1_UNLOCK: u64 = 1_796_101_200;
+
+/// The latest AoC 2026 day unlocked at `now` (Unix seconds), from 1 to 25: each day unlocks at
+/// midnight EST, 05:00 UTC. `None` before day 1.
+pub fn unlocked_day(now: u64) -> Option<u8> {
+    let since = now.checked_sub(DAY1_UNLOCK)?;
+    Some((since / 86_400 + 1).min(25) as u8)
+}
+
+/// The AoC unlock station's label: `AoC 2026 · day {day} unlocked {time}`, for the latest day
+/// unlocked at `now`.
+pub fn floor_label_aoc_in(now: u64) -> String {
+    let label = match unlocked_day(now) {
+        Some(day) => {
+            let at = DAY1_UNLOCK + u64::from(day - 1) * 86_400;
+            format!("AoC 2026 · day {day} unlocked {}", floor_time(at))
+        }
+        None => String::new(),
+    };
+    checked("aoc_in", label)
+}
+
+/// The intake station's label: `Intake · hasami · last run {time}, {outcome}`.
+pub fn floor_label_intake(at: u64, outcome: &str) -> String {
+    checked("intake", format!("Intake · hasami · last run {}, {outcome}", floor_time(at)))
+}
+
+/// The submit station's label: `Submit · last: {verdict word}, {time}`.
+pub fn floor_label_submit(verdict: &str, at: u64) -> String {
+    checked("submit", format!("Submit · last: {verdict}, {}", floor_time(at)))
+}
+
+/// The AoC verdicts station's label: `AoC verdicts · {stars} stars`.
+pub fn floor_label_aoc_out(stars: u64) -> String {
+    checked("aoc_out", format!("AoC verdicts · {stars} stars"))
+}
+
+/// The issue thread station's label: `Issue thread · {count} open`.
+pub fn floor_label_thread(open: u64) -> String {
+    checked("thread", format!("Issue thread · {open} open"))
+}
+
+/// The result comment station's label: `Result comment · {count} pending`.
+pub fn floor_label_result(pending: u64) -> String {
+    checked("result", format!("Result comment · {pending} pending"))
+}
+
+/// The suite check station's label: `Suite check · last: {rig} passed {n} of {m}`, or
+/// `Suite check · last: {rig} failed`; with no rig, `Suite check · last: failed`, or the
+/// station's name alone before any check.
+pub fn floor_label_check(last: Option<(&str, Option<(u64, u64)>)>) -> String {
+    let label = match last {
+        Some((rig, Some((n, m)))) => format!("Suite check · last: {rig} passed {n} of {m}"),
+        Some((rig, None)) => format!("Suite check · last: {rig} failed"),
+        None => String::new(),
+    };
+    checked("check", label)
+}
+
+/// The proxy station's label: `LiteLLM proxy · {count} runs · ${spend} of ${cap}`.
+pub fn floor_label_proxy(runs: u64, spend: f64, cap: f64) -> String {
+    if !spend.is_finite() || !cap.is_finite() || spend < 0.0 || cap < 0.0 {
+        return checked("proxy", String::new());
+    }
+    checked("proxy", format!("LiteLLM proxy · {runs} runs · ${spend:.2} of ${cap:.2}"))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
     Lit(String),

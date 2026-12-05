@@ -98,7 +98,26 @@ pub trait Repo {
     fn has_label(&self, _day: u8, _part: u8, _label: &str) -> Result<bool, Error> {
         Ok(false)
     }
+    /// True when the repo holds a label named `label`.
+    fn label_exists(&self, _label: &str) -> Result<bool, Error> {
+        Ok(true)
+    }
+    /// Creates the label `label` in the repo.
+    fn create_label(&self, _label: &str) -> Result<(), Error> {
+        Ok(())
+    }
     fn open_issue(&self, title: &str, body: &str, labels: &[String]) -> Result<(), Error>;
+}
+
+/// Creates each of `labels` that the repo lacks, once, so the issue that carries them can be
+/// opened. The first label that cannot be created stops the run.
+pub fn ensure_labels<R: Repo + ?Sized>(repo: &R, labels: &[String]) -> Result<(), Error> {
+    for label in labels {
+        if !repo.label_exists(label)? {
+            repo.create_label(label)?;
+        }
+    }
+    Ok(())
 }
 
 /// Where the cache and the `STOP` file live, both outside every repo.
@@ -288,6 +307,7 @@ fn open<F: Fetch, R: Repo>(
     if backfill {
         labels.push(BACKFILL_LABEL.to_string());
     }
+    ensure_labels(repo, &labels)?;
     repo.open_issue(&title, &body, &labels)?;
     Ok(Outcome::Opened)
 }
