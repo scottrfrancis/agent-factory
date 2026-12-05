@@ -515,6 +515,7 @@ fn every_rig_in_rigs_toml_and_the_validator_start_once_each_with_their_own_key()
         match rig.harness.as_str() {
             "claude-code" => assert!(line.contains("--output-format stream-json") && line.contains("--verbose"), "{line}"),
             "pi" => assert!(line.contains("--mode json"), "{line}"),
+            "codex" => assert!(line.contains("exec") && line.contains("--json"), "{line}"),
             h => panic!("unexpected harness {h}"),
         }
         let envs = line.split_whitespace().filter(|t| *t == "-e" || *t == "--env").count();
