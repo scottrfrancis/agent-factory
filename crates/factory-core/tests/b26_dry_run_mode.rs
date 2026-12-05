@@ -9,6 +9,7 @@
 use factory_core::RunRecord;
 use factory_core::record::{Scoreboard, append_record, read_records};
 
+#[allow(clippy::needless_update)]
 fn sample(mode: &str) -> RunRecord {
     RunRecord {
         rig: "rig-a".into(),
@@ -43,6 +44,8 @@ fn sample(mode: &str) -> RunRecord {
         run_seconds: 0.2,
         lines_of_code: 120,
         mode: mode.into(),
+        // Fields added after this test default, so a new field does not break it.
+        ..Default::default()
     }
 }
 

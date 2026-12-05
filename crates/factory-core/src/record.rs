@@ -21,7 +21,7 @@ pub const INVALID_ANSWER: &str = "invalid-answer";
 pub const MODES: &[&str] = &["live", "backfill", "dry-run"];
 
 /// One run of one rig on one issue.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunRecord {
     pub rig: String,
