@@ -459,7 +459,7 @@
           "source": "inline",
           "format": "table",
           "parser": "backend",
-          "data": "[{\"aoc_in_state\": 0, \"aoc_in_label\": \"AoC 2026 \\u00b7 day 5 unlocked 21:00\", \"intake_state\": 0, \"intake_label\": \"Intake \\u00b7 hasami \\u00b7 idle\", \"thread_state\": 1, \"thread_label\": \"Issue thread \\u00b7 data repo \\u00b7 2 open\", \"controller_state\": 1, \"controller_label\": \"Controller \\u00b7 dev \\u00b7 day 5 part 1, rerun 2\", \"validator_state\": 0, \"validator_label\": \"Validator \\u00b7 suite: 14 tests, bounds from 1 wrong answer\", \"rig_a_state\": 1, \"rig_a_label\": \"Rig A \\u00b7 Claude Code \\u00b7 Opus \\u00b7 12 turns \\u00b7 31k tok \\u00b7 6 min\", \"rig_b_state\": 1, \"rig_b_label\": \"Rig B \\u00b7 pi \\u00b7 Opus \\u00b7 9 turns \\u00b7 22k tok \\u00b7 6 min\", \"rig_c_state\": 2, \"rig_c_label\": \"Rig C \\u00b7 pi \\u00b7 coder \\u00b7 waiting on Studio\", \"check_state\": 0, \"check_label\": \"Suite check \\u00b7 last: rig B passed 14 of 14\", \"result_state\": 0, \"result_label\": \"Result comment \\u00b7 none pending\", \"gate_state\": 2, \"gate_label\": \"Gate \\u00b7 hasami \\u00b7 waiting for a result\", \"submit_state\": 0, \"submit_label\": \"Submit \\u00b7 last: too high, 21:28\", \"aoc_out_state\": 0, \"aoc_out_label\": \"AoC verdicts \\u00b7 8 stars\", \"proxy_state\": 1, \"proxy_label\": \"LiteLLM proxy \\u00b7 3 rigs \\u00b7 $61 of $200\", \"anthropic_state\": 1, \"anthropic_label\": \"Anthropic API \\u00b7 2 in flight \\u00b7 4.1 s\", \"omlx_state\": 2, \"omlx_label\": \"Studio oMLX \\u00b7 coder \\u00b7 busy 94%\", \"vllm_state\": 0, \"vllm_label\": \"dev-ai vLLM \\u00b7 workhorse \\u00b7 idle\", \"rig_d_state\": 1, \"rig_d_label\": \"Rig D \\u00b7 Claude Code \\u00b7 Qwen \\u00b7 7 turns \\u00b7 48k tok \\u00b7 5 min\", \"rig_e_state\": 1, \"rig_e_label\": \"Rig E \\u00b7 pi \\u00b7 Kimi K3 \\u00b7 8 turns \\u00b7 41k tok \\u00b7 4 min\"}]",
+          "data": "[{\"aoc_in_state\": 0, \"aoc_in_label\": \"AoC 2026 \\u00b7 day 5 unlocked 21:00\", \"intake_state\": 0, \"intake_label\": \"Intake \\u00b7 hasami \\u00b7 idle\", \"thread_state\": 1, \"thread_label\": \"Issue thread \\u00b7 data repo \\u00b7 2 open\", \"controller_state\": 1, \"controller_label\": \"Controller \\u00b7 dev \\u00b7 day 5 part 1, rerun 2\", \"validator_state\": 0, \"validator_label\": \"Validator \\u00b7 suite: 14 tests, bounds from 1 wrong answer\", \"rig_a_state\": 1, \"rig_a_label\": \"Rig A \\u00b7 Claude Code \\u00b7 Opus \\u00b7 12 turns \\u00b7 31k tok \\u00b7 6 min\", \"rig_b_state\": 1, \"rig_b_label\": \"Rig B \\u00b7 pi \\u00b7 Opus \\u00b7 9 turns \\u00b7 22k tok \\u00b7 6 min\", \"rig_c_state\": 2, \"rig_c_label\": \"Rig C \\u00b7 pi \\u00b7 coder \\u00b7 waiting on Studio\", \"check_state\": 0, \"check_label\": \"Suite check \\u00b7 last: rig B passed 14 of 14\", \"result_state\": 0, \"result_label\": \"Result comment \\u00b7 none pending\", \"gate_state\": 2, \"gate_label\": \"Gate \\u00b7 hasami \\u00b7 waiting for a result\", \"submit_state\": 0, \"submit_label\": \"Submit \\u00b7 last: too high, 21:28\", \"aoc_out_state\": 0, \"aoc_out_label\": \"AoC verdicts \\u00b7 8 stars\", \"proxy_state\": 1, \"proxy_label\": \"LiteLLM proxy \\u00b7 3 rigs \\u00b7 $61 of $200\", \"anthropic_state\": 1, \"anthropic_label\": \"Anthropic API \\u00b7 2 in flight \\u00b7 4.1 s\", \"omlx_state\": 2, \"omlx_label\": \"Studio oMLX \\u00b7 coder \\u00b7 busy 94%\", \"vllm_state\": 0, \"vllm_label\": \"dev-ai vLLM \\u00b7 workhorse \\u00b7 idle\", \"rig_d_state\": 1, \"rig_d_label\": \"Rig D \\u00b7 Claude Code \\u00b7 Qwen \\u00b7 7 turns \\u00b7 48k tok \\u00b7 5 min\", \"rig_e_state\": 1, \"rig_e_label\": \"Rig E \\u00b7 pi \\u00b7 Kimi K3 \\u00b7 8 turns \\u00b7 41k tok \\u00b7 4 min\", \"rig_f_state\": 0, \"rig_f_label\": \"Rig F \\u00b7 Codex \\u00b7 GLM-5.4 \\u00b7 idle\", \"ollama_state\": 1, \"ollama_label\": \"Ollama cloud via dev-ai \\u00b7 up \\u00b7 1 waiting\"}]",
           "root_selector": "",
           "columns": [
             {
@@ -548,6 +548,11 @@
               "type": "number"
             },
             {
+              "selector": "rig_f_state",
+              "text": "rig_f_state",
+              "type": "number"
+            },
+            {
               "selector": "rig_c_label",
               "text": "rig_c_label",
               "type": "string"
@@ -560,6 +565,11 @@
             {
               "selector": "rig_e_label",
               "text": "rig_e_label",
+              "type": "string"
+            },
+            {
+              "selector": "rig_f_label",
+              "text": "rig_f_label",
               "type": "string"
             },
             {
@@ -648,8 +658,18 @@
               "type": "number"
             },
             {
+              "selector": "ollama_state",
+              "text": "ollama_state",
+              "type": "number"
+            },
+            {
               "selector": "vllm_label",
               "text": "vllm_label",
+              "type": "string"
+            },
+            {
+              "selector": "ollama_label",
+              "text": "ollama_label",
               "type": "string"
             }
           ]
@@ -1093,6 +1113,30 @@
                     "mode": "fixed",
                     "fixed": "forward"
                   }
+                },
+                {
+                  "source": {
+                    "x": 0.7,
+                    "y": -1
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Rig F",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
                 }
               ],
               "constraint": {
@@ -1234,7 +1278,7 @@
                 "left": 66.013,
                 "right": 16.993,
                 "top": 24.5,
-                "bottom": 67.1
+                "bottom": 68.3
               }
             },
             {
@@ -1323,8 +1367,8 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 34.9,
-                "bottom": 56.7
+                "top": 33.3,
+                "bottom": 59.5
               }
             },
             {
@@ -1413,8 +1457,8 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 45.3,
-                "bottom": 46.3
+                "top": 42.1,
+                "bottom": 50.7
               }
             },
             {
@@ -1503,8 +1547,8 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 55.7,
-                "bottom": 35.9
+                "top": 50.9,
+                "bottom": 41.9
               }
             },
             {
@@ -1593,8 +1637,98 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 66.1,
-                "bottom": 25.5
+                "top": 59.7,
+                "bottom": 33.1
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Rig F",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "rig_f_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "rig_f_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Check",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 1,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": -1,
+                    "y": -0.5
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "Proxy",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#38bdf8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 66.013,
+                "right": 16.993,
+                "top": 68.5,
+                "bottom": 24.3
               }
             },
             {
@@ -1959,7 +2093,7 @@
                 {
                   "source": {
                     "x": -1,
-                    "y": 0.4
+                    "y": 0.6
                   },
                   "target": {
                     "x": 1,
@@ -1983,7 +2117,7 @@
                 {
                   "source": {
                     "x": -1,
-                    "y": 0
+                    "y": 0.2
                   },
                   "target": {
                     "x": 1,
@@ -2007,13 +2141,37 @@
                 {
                   "source": {
                     "x": -1,
-                    "y": -0.4
+                    "y": -0.2
                   },
                   "target": {
                     "x": 1,
                     "y": 0
                   },
                   "targetName": "vLLM",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#475569"
+                  },
+                  "size": {
+                    "fixed": 1,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": -1,
+                    "y": -0.6
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "Ollama",
                   "path": "straight",
                   "color": {
                     "fixed": "#475569"
@@ -2077,8 +2235,8 @@
               "placement": {
                 "left": 14.379,
                 "right": 70.588,
-                "top": 29.358,
-                "bottom": 60.0
+                "top": 29.0,
+                "bottom": 62.0
               }
             },
             {
@@ -2118,8 +2276,8 @@
               "placement": {
                 "left": 14.379,
                 "right": 70.588,
-                "top": 45.872,
-                "bottom": 43.486
+                "top": 40.0,
+                "bottom": 51.0
               }
             },
             {
@@ -2159,8 +2317,49 @@
               "placement": {
                 "left": 14.379,
                 "right": 70.588,
-                "top": 62.385,
-                "bottom": 26.972
+                "top": 51.0,
+                "bottom": 40.0
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Ollama",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "ollama_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "ollama_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 14.379,
+                "right": 70.588,
+                "top": 62.0,
+                "bottom": 29.0
               }
             },
             {
