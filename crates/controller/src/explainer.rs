@@ -77,8 +77,11 @@ pub fn prompt(day: u8, part: u8, rigs: &[&str]) -> String {
     let mut p = format!(
         "You are the explainer for day {day}, Part {part}. You solved nothing on this part. You read the evidence \
          of every rig's line and write the text, and every claim you make points at that evidence.\n\n\
-         ## Evidence\n\nFor each rig, read its crate: the transcript, its own plan, its code and tests, and the \
-         suite's result and self-test recorded there.\n\n"
+         ## Evidence\n\nFor each rig, read its crate. Its `PLAN.md` is the rig's own record of its reasoning and \
+         decisions, written as it worked: the front matter, the `Reasoning` section, and the `Decisions` log of \
+         numbered entries `D1`, `D2` and on. Take the why from `PLAN.md`. The transcript, the code and tests, and \
+         the suite's result and self-test recorded there are the evidence that the rig did what its `PLAN.md` \
+         says; where they disagree, the decision record says so.\n\n"
     );
     for rig in rigs {
         let c = crate_rel(YEAR, rig, day);
@@ -95,10 +98,12 @@ pub fn prompt(day: u8, part: u8, rigs: &[&str]) -> String {
          `Design decisions`, `Alternatives` (what it weighed and why it set them aside), `Departures` (where its \
          work left its PLAN.md), `Tests and self-test` (with their results) and `Limits` (what the evidence does \
          not show, such as reasoning a transcript withheld).\n\n\
-         Every claim carries a pointer to its evidence, in backticks: a transcript entry of that rig such as `T42`, \
-         or a `file:line` in its crate such as `src/main.rs:12`. The controller checks every pointer and every \
-         link; one that does not resolve fails the record. Never take the rig's account of itself as the reason: \
-         cite what it did.\n\n\
+         Every claim carries a pointer to its evidence, in backticks: for the why, an entry of that rig's \
+         `Decisions` log by its decision number, such as `D3`, or a line of its plan, such as `PLAN.md:12`; for \
+         what the rig did, a transcript entry of that rig such as `T42`, or a `file:line` in its crate such as \
+         `src/main.rs:12`. The controller checks every pointer and every link; one that does not resolve fails the \
+         record. Take the why from `PLAN.md` and cite what the rig did as the evidence for it, never a reason the \
+         rig states only in its transcript.\n\n\
          ## The chapter\n\n\
          Write the `Part {part}` section of `{chapter}` from the decision records alone, like a computer-science \
          textbook, and never quote the puzzle. Teach the principle first, in general: what it is, a small worked \
@@ -187,6 +192,8 @@ fn transcript_entries(text: &str) -> BTreeSet<u64> {
 #[derive(Debug, PartialEq, Eq)]
 enum Pointer<'a> {
     Entry(u64),
+    /// A numbered entry `D<n>` of the rig's `PLAN.md` decision log.
+    Decision(u64),
     /// A file in the crate and a 1-based line, or an inclusive range of lines.
     Line(&'a str, usize, usize),
 }
@@ -198,6 +205,12 @@ fn parse_pointer(span: &str) -> Option<Pointer<'_>> {
         && n.chars().all(|c| c.is_ascii_digit())
     {
         return n.parse().ok().map(Pointer::Entry);
+    }
+    if let Some(n) = span.strip_prefix('D')
+        && !n.is_empty()
+        && n.chars().all(|c| c.is_ascii_digit())
+    {
+        return n.parse().ok().map(Pointer::Decision);
     }
     let (file, lines) = span.rsplit_once(':')?;
     if file.is_empty() || file.contains(char::is_whitespace) {
@@ -237,8 +250,10 @@ fn check_links(root: &Path, file_rel: &str, text: &str, problems: &mut Vec<Strin
     }
 }
 
-/// The pointer check: every transcript entry and `file:line` cited in each
-/// rig's decision record exists in that rig's crate, and every relative link
+/// The pointer check: every transcript entry, `file:line` (such as
+/// `PLAN.md:12`) and decision number (such as `D3`, an entry of the
+/// `Decisions` log in the rig's own `PLAN.md`) cited in each rig's decision
+/// record exists in that rig's crate, and every relative link
 /// in the records and the day's chapter resolves. An empty vector is a pass.
 pub fn check_pointers(root: &Path, year: u16, day: u8, rigs: &[&str]) -> Vec<String> {
     let mut problems = Vec::new();
@@ -252,6 +267,10 @@ pub fn check_pointers(root: &Path, year: u16, day: u8, rigs: &[&str]) -> Vec<Str
         };
         let transcript_rel = format!("{crate_r}/{}", crate::transcript::TRANSCRIPT_FILE);
         let entries = std::fs::read_to_string(root.join(&transcript_rel)).map(|t| transcript_entries(&t)).ok();
+        let plan_rel = format!("{crate_r}/{}", crate::plan::PLAN_FILE);
+        let decisions = std::fs::read_to_string(root.join(&plan_rel))
+            .ok()
+            .map(|t| crate::plan::decision_entries(split_front_matter(&t).1).into_iter().collect::<BTreeSet<u64>>());
         for span in code_spans(&record) {
             match parse_pointer(span) {
                 Some(Pointer::Entry(n)) => match &entries {
@@ -259,6 +278,12 @@ pub fn check_pointers(root: &Path, year: u16, day: u8, rigs: &[&str]) -> Vec<Str
                     Some(e) if !e.contains(&n) => {
                         problems.push(format!("{rig}: {record_rel} cites `{span}`, which is not an entry of {transcript_rel}"))
                     }
+                    Some(_) => {}
+                },
+                Some(Pointer::Decision(n)) => match &decisions {
+                    None => problems.push(format!("{rig}: {record_rel} cites `{span}`, but {plan_rel} is missing")),
+                    Some(d) if !d.contains(&n) => problems
+                        .push(format!("{rig}: {record_rel} cites `{span}`, which is not an entry of the Decisions log in {plan_rel}")),
                     Some(_) => {}
                 },
                 Some(Pointer::Line(file, a, b)) => {
@@ -517,6 +542,10 @@ mod tests {
     #[test]
     fn pointers_are_parsed() {
         assert_eq!(parse_pointer("T42"), Some(Pointer::Entry(42)));
+        assert_eq!(parse_pointer("D3"), Some(Pointer::Decision(3)));
+        assert_eq!(parse_pointer("D"), None);
+        assert_eq!(parse_pointer("D3a"), None);
+        assert_eq!(parse_pointer("PLAN.md:4"), Some(Pointer::Line("PLAN.md", 4, 4)));
         assert_eq!(parse_pointer("src/main.rs:12"), Some(Pointer::Line("src/main.rs", 12, 12)));
         assert_eq!(parse_pointer("src/main.rs:3-5"), Some(Pointer::Line("src/main.rs", 3, 5)));
         assert_eq!(parse_pointer("PLAN.md"), None);
