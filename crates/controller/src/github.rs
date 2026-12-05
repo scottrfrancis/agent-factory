@@ -87,13 +87,15 @@ impl GhCli {
     }
 
     fn gh(&self, args: &[&str], stdin: Option<&str>) -> Result<String, Error> {
-        let mut child = Command::new(&self.program)
-            .args(args)
-            .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::Github(format!("gh: {e}")))?;
+        let spawn = || {
+            Command::new(&self.program)
+                .args(args)
+                .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+        };
+        let mut child = spawn_retrying_busy(spawn).map_err(|e| Error::Github(format!("gh: {e}")))?;
         if let Some(text) = stdin {
             let mut pipe = child.stdin.take().expect("stdin is piped");
             // A program that exits without reading its input closes the pipe;
@@ -112,6 +114,23 @@ impl GhCli {
             return Err(Error::Github(if stderr.is_empty() { what } else { format!("{what}: {stderr}") }));
         }
         String::from_utf8(out.stdout).map_err(|_| Error::Github("gh printed invalid UTF-8".into()))
+    }
+}
+
+/// Starts a program, trying again for a moment while exec reports the file
+/// busy (`ETXTBSY`): another thread's fork can briefly hold a just-written
+/// program open for writing, and that is no failure of the program.
+fn spawn_retrying_busy<T>(mut spawn: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    const ETXTBSY: i32 = 26;
+    let mut tries = 0;
+    loop {
+        match spawn() {
+            Err(e) if e.raw_os_error() == Some(ETXTBSY) && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            other => return other,
+        }
     }
 }
 
@@ -161,6 +180,23 @@ impl Github for GhCli {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_executable_is_tried_again_and_other_errors_are_not() {
+        let mut n = 0;
+        let r = spawn_retrying_busy(|| {
+            n += 1;
+            if n < 3 { Err(std::io::Error::from_raw_os_error(26)) } else { Ok(n) }
+        });
+        assert_eq!(r.unwrap(), 3);
+        let mut m = 0;
+        let r: std::io::Result<()> = spawn_retrying_busy(|| {
+            m += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        });
+        assert!(r.is_err());
+        assert_eq!(m, 1);
+    }
 
     #[test]
     fn comment_lines_parse() {

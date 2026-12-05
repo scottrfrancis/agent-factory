@@ -17,6 +17,7 @@ pub mod error;
 pub mod github;
 pub mod mutation;
 pub mod part;
+pub mod plan;
 pub mod probe;
 pub mod puzzle;
 pub mod retry;
@@ -45,6 +46,7 @@ pub use runner::{
     DockerRunner, Limits, RunResult, RunSpec, RunStatus, Runner, check_limits,
     solver_container_command,
 };
+pub use plan::{CATEGORIES, PLAN_FILE, PlanFacts};
 pub use stream::{Counters, StreamReader};
 pub use tower::{BuildTower, PartTower};
 
