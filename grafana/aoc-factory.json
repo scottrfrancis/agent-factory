@@ -502,6 +502,11 @@
               "type": "number"
             },
             {
+              "selector": "rig-e_state",
+              "text": "rig-e_state",
+              "type": "number"
+            },
+            {
               "selector": "rig-c_label",
               "text": "rig-c_label",
               "type": "string"
@@ -509,6 +514,11 @@
             {
               "selector": "rig-d_label",
               "text": "rig-d_label",
+              "type": "string"
+            },
+            {
+              "selector": "rig-e_label",
+              "text": "rig-e_label",
               "type": "string"
             },
             {
@@ -589,6 +599,11 @@
             {
               "selector": "rig-d_tpm",
               "text": "rig-d_tpm",
+              "type": "number"
+            },
+            {
+              "selector": "rig-e_tpm",
+              "text": "rig-e_tpm",
               "type": "number"
             },
             {
@@ -1096,6 +1111,30 @@
                     "mode": "fixed",
                     "fixed": "forward"
                   }
+                },
+                {
+                  "source": {
+                    "x": 0.7,
+                    "y": -1
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Rig E",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
                 }
               ],
               "constraint": {
@@ -1238,7 +1277,7 @@
                 "left": 66.013,
                 "right": 16.993,
                 "top": 24.5,
-                "bottom": 66.0
+                "bottom": 67.1
               }
             },
             {
@@ -1328,8 +1367,8 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 38.0,
-                "bottom": 52.5
+                "top": 34.9,
+                "bottom": 56.7
               }
             },
             {
@@ -1419,8 +1458,8 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 51.5,
-                "bottom": 39.0
+                "top": 45.3,
+                "bottom": 46.3
               }
             },
             {
@@ -1510,7 +1549,98 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 65.0,
+                "top": 55.7,
+                "bottom": 35.9
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Rig E",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "rig-e_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "rig-e_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Check",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 1,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": -1,
+                    "y": -0.5
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "Proxy",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#38bdf8"
+                  },
+                  "size": {
+                    "field": "rig-e_tpm",
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 66.013,
+                "right": 16.993,
+                "top": 66.1,
                 "bottom": 25.5
               }
             },

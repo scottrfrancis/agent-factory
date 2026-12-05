@@ -43,6 +43,28 @@ model_list:
       api_base: os.environ/VLLM_BASE_URL
       api_key: os.environ/VLLM_API_KEY
 
+  # Open-weight cloud models through dev-ai's Ollama, which forwards them to Ollama's cloud on
+  # Scott's subscription (2026-12-05). Ollama takes no key; the prices are Ollama's list prices.
+  - model_name: kimi-k3
+    litellm_params:
+      model: openai/kimi-k3:cloud
+      api_base: os.environ/OLLAMA_BASE_URL
+      api_key: ollama
+    model_info:
+      input_cost_per_token: 0.000003
+      output_cost_per_token: 0.000015
+      cache_read_input_token_cost: 0.0000003
+
+  - model_name: glm-5.4
+    litellm_params:
+      model: openai/glm-5.4:cloud
+      api_base: os.environ/OLLAMA_BASE_URL
+      api_key: ollama
+    model_info:
+      input_cost_per_token: 0.0000014
+      output_cost_per_token: 0.0000044
+      cache_read_input_token_cost: 0.00000026
+
   # Smoke tests run Claude Code against a local model, so they spend no credit.
   - model_name: smoke-local
     litellm_params:
