@@ -15,6 +15,11 @@ use crate::thread::{VERDICT_RESULTS, is_answer};
 /// in run records, never in a verdict comment.
 pub const INVALID_ANSWER: &str = "invalid-answer";
 
+/// The words a row's `mode` takes: a live night, a backfill of an earlier
+/// day, or a dry run on a past year's puzzle. A dry-run row says so on its
+/// scoreboard line and in its run directory's name, so reports keep it apart.
+pub const MODES: &[&str] = &["live", "backfill", "dry-run"];
+
 /// One run of one rig on one issue.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,7 +63,7 @@ pub struct RunRecord {
     pub build_seconds: f64,
     pub run_seconds: f64,
     pub lines_of_code: u64,
-    /// `live` or `backfill`.
+    /// One of [`MODES`]: `live`, `backfill` or `dry-run`.
     pub mode: String,
 }
 
@@ -91,7 +96,7 @@ impl RunRecord {
     fn validate(&self) -> Result<(), Error> {
         one_of("issue_kind", &self.issue_kind, &["puzzle", "build"])?;
         one_of("role", &self.role, &["solver", "validator"])?;
-        one_of("mode", &self.mode, &["live", "backfill"])?;
+        one_of("mode", &self.mode, MODES)?;
         if let Some(v) = &self.verdict
             && v != INVALID_ANSWER
         {

@@ -1,27 +1,29 @@
 //! Counters read from a harness's streaming output.
 //!
-//! Claude Code with `--output-format stream-json --verbose` writes one JSON
-//! object per line. The counters feed the record and the Control Tower.
+//! Claude Code with `--output-format stream-json --verbose` and pi with
+//! `--mode json` each write one JSON object per line. The counters feed the
+//! record and the Control Tower (docs/plan.md#record).
 
 use std::collections::{HashMap, HashSet};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// What a run has done so far, counted from its event stream.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Counters {
-    /// `assistant` events.
+    /// Claude Code's `assistant` events, or pi's `turn_start` events.
     pub turns: u64,
-    /// `tool_use` content blocks.
+    /// Claude Code's `tool_use` content blocks, or pi's `tool_execution_start` events.
     pub tool_calls: u64,
-    /// `Bash` tool calls whose command contains `cargo test`.
+    /// Shell tool calls whose command contains `cargo test`.
     pub test_runs: u64,
-    /// `Bash` calls containing `cargo build` whose result has `is_error: true`.
+    /// Shell calls containing `cargo build` whose result is an error.
     pub failed_builds: u64,
     /// The `type` of the last line that is a JSON object with a `type`.
     pub last_event: String,
     /// Tokens of every type the model reported (input, cache writes, cache
-    /// reads and output), counted once per message.
+    /// reads and output), counted once per message. pi's usage counts from
+    /// assistant `message_end` events only, since `turn_end` repeats it.
     pub tokens: u64,
 }
 
@@ -82,6 +84,14 @@ impl StreamReader {
                     self.tool_result(block);
                 }
             }
+            "turn_start" => self.counters.turns += 1,
+            "tool_execution_start" => self.pi_tool_start(&event),
+            "tool_execution_end" => self.pi_tool_end(&event),
+            "message_end" => {
+                if let Some(m) = message.filter(|m| m.get("role").and_then(Value::as_str) == Some("assistant")) {
+                    self.anonymous_tokens += pi_tokens(m);
+                }
+            }
             _ => {}
         }
         self.counters.tokens = self.usage.values().sum::<u64>() + self.anonymous_tokens;
@@ -102,6 +112,33 @@ impl StreamReader {
         }
         if let Some(id) = block.get("id").and_then(Value::as_str) {
             self.bash.insert(id.to_string(), command.to_string());
+        }
+    }
+
+    fn pi_tool_start(&mut self, event: &Map<String, Value>) {
+        self.counters.tool_calls += 1;
+        if event.get("toolName").and_then(Value::as_str) != Some("bash") {
+            return;
+        }
+        let command = event
+            .get("args")
+            .and_then(|a| a.get("command"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if command.contains("cargo test") {
+            self.counters.test_runs += 1;
+        }
+        if let Some(id) = event.get("toolCallId").and_then(Value::as_str) {
+            self.bash.insert(id.to_string(), command.to_string());
+        }
+    }
+
+    fn pi_tool_end(&mut self, event: &Map<String, Value>) {
+        let Some(id) = event.get("toolCallId").and_then(Value::as_str) else { return };
+        let failed = event.get("isError").and_then(Value::as_bool) == Some(true);
+        let is_build = self.bash.get(id).is_some_and(|c| c.contains("cargo build"));
+        if failed && is_build && self.results.insert(id.to_string()) {
+            self.counters.failed_builds += 1;
         }
     }
 
@@ -127,6 +164,15 @@ impl StreamReader {
             None => self.anonymous_tokens += n,
         }
     }
+}
+
+/// Tokens of every type in a pi assistant message's `usage`.
+fn pi_tokens(message: &Value) -> u64 {
+    let Some(usage) = message.get("usage") else { return 0 };
+    ["input", "output", "cacheRead", "cacheWrite"]
+        .iter()
+        .filter_map(|k| usage.get(k).and_then(Value::as_u64))
+        .sum()
 }
 
 fn block_type(block: &Value) -> Option<&str> {
@@ -155,6 +201,18 @@ mod tests {
         let text = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true}]}}"#;
         assert_eq!(Counters::from_stream(text).failed_builds, 0);
+    }
+
+    #[test]
+    fn a_pi_build_that_fails_counts_once_and_a_failed_read_does_not() {
+        let text = r#"{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"cargo build"}}
+{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","isError":true}
+{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","isError":true}
+{"type":"tool_execution_start","toolCallId":"c2","toolName":"read","args":{"command":"cargo build"}}
+{"type":"tool_execution_end","toolCallId":"c2","toolName":"read","isError":true}
+{"type":"message_end","message":{"role":"user","usage":{"input":7}}}"#;
+        let c = Counters::from_stream(text);
+        assert_eq!((c.failed_builds, c.tool_calls, c.tokens), (1, 2, 0));
     }
 
     #[test]
