@@ -204,6 +204,25 @@ impl DockerRunner {
     /// Control Tower can count a run in progress.
     pub fn run_observed(&self, spec: &RunSpec, limits: &Limits, on_line: &mut dyn FnMut(&str)) -> Result<RunResult, Error> {
         harness_args(&spec.rig)?;
+        let argv = self.command(spec);
+        self.run_argv_observed(&argv, &spec.name, limits, on_line)
+    }
+
+    /// Runs a container from its full argv, program first, as
+    /// [`DockerRunner::run_observed`] does: the prompt from the run
+    /// directory on stdin, the stream into it, and `docker kill` of the
+    /// container `name` at the limits. A seat whose mounts differ from a
+    /// rig's, such as the explainer's, builds its own argv.
+    pub fn run_argv_observed(
+        &self,
+        argv: &[String],
+        name: &str,
+        limits: &Limits,
+        on_line: &mut dyn FnMut(&str),
+    ) -> Result<RunResult, Error> {
+        if argv.is_empty() {
+            return Err(Error::Executor("an empty container command".into()));
+        }
         let run_dir = self
             .run_dir
             .as_ref()
@@ -215,7 +234,6 @@ impl DockerRunner {
         let stderr_path = run_dir.join(STDERR_FILE);
         let stderr = fs::File::create(&stderr_path).map_err(|e| Error::io(stderr_path.display(), e))?;
 
-        let argv = self.command(spec);
         let started = Instant::now();
         let mut child = Command::new(&argv[0])
             .args(&argv[1..])
@@ -258,7 +276,7 @@ impl DockerRunner {
             }
             if let Some(stop) = check_limits(limits, started.elapsed(), reader.counters.tokens) {
                 status = stop;
-                let stop_argv = self.stop_command(&spec.name);
+                let stop_argv = self.stop_command(name);
                 let _ = Command::new(&stop_argv[0])
                     .args(&stop_argv[1..])
                     .env_clear()
