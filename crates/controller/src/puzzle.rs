@@ -91,6 +91,20 @@ pub fn run_suite_with_failures(
     memory_mb: u64,
     real_input: Option<&str>,
 ) -> Result<(Report, Option<String>, Vec<FailedCase>), Error> {
+    run_suite_timed(image, binary, suite, limit, memory_mb, real_input).map(|(r, a, f, _)| (r, a, f))
+}
+
+/// As [`run_suite_with_failures`], and also returns how long the binary's
+/// run on the real input took, container start included, for the record's
+/// solution runtime (docs/plan.md#record). `None` without a real input.
+pub fn run_suite_timed(
+    image: &str,
+    binary: &Path,
+    suite: &Suite,
+    limit: Duration,
+    memory_mb: u64,
+    real_input: Option<&str>,
+) -> Result<(Report, Option<String>, Vec<FailedCase>, Option<Duration>), Error> {
     let binary = std::path::absolute(binary).map_err(|e| Error::io(binary.display(), e))?;
     let mut results = Vec::with_capacity(suite.cases.len());
     let mut failed = Vec::new();
@@ -105,10 +119,13 @@ pub fn run_suite_with_failures(
         results.push(CaseResult { name: case.name.clone(), outcome });
     }
     let mut answer = None;
+    let mut took = None;
     let real = match real_input {
         None => None,
         Some(input) => {
+            let started = std::time::Instant::now();
             let ran = execute(image, &binary, input, limit, memory_mb)?;
+            took = Some(started.elapsed());
             let outcome = match &ran {
                 Ok(out) if out.trim().is_empty() => Outcome::Wrong,
                 Ok(out) => {
@@ -123,7 +140,7 @@ pub fn run_suite_with_failures(
             Some(CaseResult { name: REAL_CASE.into(), outcome })
         }
     };
-    Ok((Report { results, real }, answer, failed))
+    Ok((Report { results, real }, answer, failed, took))
 }
 
 /// The most of a binary's output the state file keeps for a failed case.
