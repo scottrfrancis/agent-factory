@@ -17,7 +17,36 @@
   },
   "timezone": "browser",
   "templating": {
-    "list": []
+    "list": [
+      {
+        "name": "kind",
+        "label": "Kind",
+        "description": "Which items the item journeys show: AoC parts, build issues, or both.",
+        "type": "custom",
+        "query": "AoC : part,Builds : build",
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": false,
+        "current": {
+          "selected": true,
+          "text": "AoC",
+          "value": "part"
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "AoC",
+            "value": "part"
+          },
+          {
+            "selected": false,
+            "text": "Builds",
+            "value": "build"
+          }
+        ],
+        "hide": 0
+      }
+    ]
   },
   "annotations": {
     "list": []
@@ -2362,7 +2391,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "af_item_code",
+          "expr": "af_item_code{kind=~\"$kind\"}",
           "legendFormat": "{{item}}",
           "range": true,
           "instant": false
@@ -2449,7 +2478,7 @@
         "w": 24,
         "h": 5
       },
-      "description": "af_item_code per item: its state over time, as its position in the state list."
+      "description": "af_item_code per item: its state over time, as its position in the state list. The Kind filter at the top shows AoC parts, build issues, or both."
     },
     {
       "type": "barchart",
