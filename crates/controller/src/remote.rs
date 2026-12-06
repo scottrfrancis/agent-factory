@@ -1,0 +1,870 @@
+//! Line G on BladeRunner14 (docs/plan.md#line-g-on-bladerunner14, ADR-0014): the protocol the
+//! controller on dev and `af-remote` on the laptop share, and the controller's remote runner.
+//!
+//! The remote runner is the second Strategy behind [`Runner`], beside the Docker runner. It
+//! reaches the laptop as `ssh -T` with dev's key, whose `authorized_keys` line forces the
+//! command `af-remote`. Each request is one word in `SSH_ORIGINAL_COMMAND` ([`Request`]): the
+//! runner asks for `versions`, sends the seat's bundle with `run` and reads the harness's events
+//! as they come, under the same wall and token limits as a local run, then asks for
+//! `collect NAME`, which returns the workspace and the container's own times. A failure on that
+//! path is a [`Dropout`] with its reason, which ends G's seat and nothing else.
+//!
+//! The bundle and `seat.json` are checked the same way on both sides: the controller renders
+//! only a [`SeatFile`] that passes its patterns, and `af-remote` refuses any other.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::Error;
+use crate::runner::{Limits, PROMPT_FILE, RunResult, RunSpec, RunStatus, Runner, STDERR_FILE, STREAM_FILE, check_limits};
+use crate::stream::StreamReader;
+use crate::tar;
+
+/// The host name a rig's `host` key gives for BladeRunner14, and its floor station.
+pub const HOST: &str = "bladerunner";
+/// The llama.cpp server container on the laptop.
+pub const MODEL_CONTAINER: &str = "af-llama";
+/// The internal Docker network the rig and the model share, and nothing else.
+pub const NETWORK: &str = "af-g";
+/// llama.cpp's CUDA server image, build 13024, pinned by digest.
+pub const LLAMA_IMAGE: &str =
+    "ghcr.io/ggml-org/llama.cpp@sha256:7f8c400f41fee1d7599f54a3a1a81d5b52043de14b4809ae6c10dac1e75ffd41";
+/// The rig's image on the laptop: the puzzle image with omp added (`images/puzzle-omp`).
+pub const RIG_IMAGE: &str = "af-puzzle:omp";
+/// The name the model server answers to.
+pub const MODEL_ALIAS: &str = "qwen3.6-35b-a3b-mtp";
+/// The model server's port on [`NETWORK`].
+pub const MODEL_PORT: u16 = 8080;
+/// The provider omp's `models.yml` declares for the model server.
+pub const PROVIDER: &str = "llama";
+/// Where the run's writable `omp` directory is mounted: omp's home, which holds `agent/models.yml`.
+pub const RIG_OMP_HOME: &str = "/home/rig/.omp";
+/// The file in a run directory on dev that holds what the remote seat reported for its row.
+pub const REMOTE_FILE: &str = "remote.json";
+/// The thinking word that passes no `--thinking`, so omp keeps its own default: what a model
+/// whose `prompts/model/<model>.toml` sets no `thinking` for omp gets.
+pub const THINKING_DEFAULT: &str = "default";
+/// The thinking words `seat.json` may hold: omp's levels and [`THINKING_DEFAULT`].
+pub const THINKING: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", THINKING_DEFAULT];
+/// The longest wall limit a seat may ask for, a day.
+pub const MAX_WALL_SECONDS: u64 = 86_400;
+/// `ssh`'s keepalive: a dropped session is seen within their product, 30 seconds.
+pub const ALIVE_INTERVAL: u64 = 10;
+pub const ALIVE_COUNT: u64 = 3;
+/// How long `versions` may take: its first read of the model file hashes 20-odd GB.
+const VERSIONS_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long `collect` may take.
+const COLLECT_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long `stop` may take.
+const STOP_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long the stream is read after `ssh` has exited, for lines still in the pipe.
+const DRAIN: Duration = Duration::from_secs(2);
+
+/// A run's name: lowercase letters, digits and dashes, starting with a letter or digit, at most
+/// 100 characters, and never the model container's name.
+pub fn is_run_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=100).contains(&b.len())
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && s != MODEL_CONTAINER
+}
+
+/// A model's name: lowercase letters, digits, dots and dashes, starting with a letter or digit,
+/// at most 64 characters.
+pub fn is_model_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=64).contains(&b.len())
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'.' || *c == b'-')
+}
+
+/// One request to `af-remote`, the whole of `SSH_ORIGINAL_COMMAND`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    Run,
+    Collect(String),
+    Stop,
+    Versions,
+}
+
+impl Request {
+    /// The request `s` names exactly, or `None`: `run`, `stop`, `versions`, or `collect NAME`
+    /// with one space and a run name.
+    pub fn parse(s: &str) -> Option<Request> {
+        match s {
+            "run" => Some(Request::Run),
+            "stop" => Some(Request::Stop),
+            "versions" => Some(Request::Versions),
+            _ => s.strip_prefix("collect ").filter(|n| is_run_name(n)).map(|n| Request::Collect(n.to_string())),
+        }
+    }
+
+    /// The request as `ssh` sends it.
+    pub fn render(&self) -> String {
+        match self {
+            Request::Run => "run".into(),
+            Request::Stop => "stop".into(),
+            Request::Versions => "versions".into(),
+            Request::Collect(n) => format!("collect {n}"),
+        }
+    }
+}
+
+/// `seat.json`: the run's name, the model, the thinking setting and the wall limit in seconds,
+/// and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeatFile {
+    pub run: String,
+    pub model: String,
+    pub thinking: String,
+    pub wall_seconds: u64,
+}
+
+impl SeatFile {
+    /// Reads `seat.json`, refusing a missing or extra field and a value that fails its pattern.
+    pub fn parse(text: &str) -> Result<SeatFile, String> {
+        let v: Value = serde_json::from_str(text).map_err(|e| format!("seat.json is not JSON: {e}"))?;
+        let m = v.as_object().ok_or("seat.json is not an object")?;
+        let keys = ["run", "model", "thinking", "wall_seconds"];
+        if m.len() != keys.len() || !keys.iter().all(|k| m.contains_key(*k)) {
+            return Err(format!("seat.json must hold exactly {keys:?}"));
+        }
+        let text = |k: &str| m[k].as_str().ok_or_else(|| format!("seat.json: {k} is not a string"));
+        let seat = SeatFile {
+            run: text("run")?.to_string(),
+            model: text("model")?.to_string(),
+            thinking: text("thinking")?.to_string(),
+            wall_seconds: m["wall_seconds"].as_u64().ok_or("seat.json: wall_seconds is not a whole number")?,
+        };
+        seat.check()?;
+        Ok(seat)
+    }
+
+    /// Checks every field against its pattern.
+    pub fn check(&self) -> Result<(), String> {
+        if !is_run_name(&self.run) {
+            return Err(format!("seat.json: run {:?} fails its pattern", self.run));
+        }
+        if !is_model_name(&self.model) {
+            return Err(format!("seat.json: model {:?} fails its pattern", self.model));
+        }
+        if !THINKING.contains(&self.thinking.as_str()) {
+            return Err(format!("seat.json: thinking {:?} is not one of {THINKING:?}", self.thinking));
+        }
+        if !(1..=MAX_WALL_SECONDS).contains(&self.wall_seconds) {
+            return Err(format!("seat.json: wall_seconds {} is out of range", self.wall_seconds));
+        }
+        Ok(())
+    }
+
+    /// The JSON text, once every field has passed its pattern.
+    pub fn render(&self) -> Result<String, String> {
+        self.check()?;
+        Ok(json!({ "run": self.run, "model": self.model, "thinking": self.thinking, "wall_seconds": self.wall_seconds })
+            .to_string())
+    }
+}
+
+/// What `versions` reports: omp's version, the llama.cpp image and the model file's SHA-256.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Versions {
+    pub omp: String,
+    pub llama_image: String,
+    pub model_sha256: String,
+}
+
+/// A version word: printable ASCII without spaces, at most 200 characters.
+fn is_version_word(s: &str) -> bool {
+    (1..=200).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic())
+}
+
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl Versions {
+    /// Reads the three lines `versions` prints, in order; anything else is `None`.
+    pub fn parse(text: &str) -> Option<Versions> {
+        let lines: Vec<&str> = text.lines().collect();
+        let [omp, llama, sha] = lines.as_slice() else { return None };
+        let v = Versions {
+            omp: omp.strip_prefix("omp=")?.to_string(),
+            llama_image: llama.strip_prefix("llama.cpp=")?.to_string(),
+            model_sha256: sha.strip_prefix("model_sha256=")?.to_string(),
+        };
+        (is_version_word(&v.omp) && is_version_word(&v.llama_image) && is_sha256(&v.model_sha256)).then_some(v)
+    }
+
+    pub fn render(&self) -> String {
+        format!("omp={}\nllama.cpp={}\nmodel_sha256={}\n", self.omp, self.llama_image, self.model_sha256)
+    }
+}
+
+/// Why a seat of line G ended without a run: the row's `dropout`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dropout {
+    /// The laptop did not answer.
+    HostUnavailable,
+    /// The SSH session ended after the run had started streaming.
+    SessionLost,
+    /// `af-remote` refused the request or failed.
+    RemoteRefused,
+    /// The model container did not start, or never became healthy.
+    ModelFailed,
+    /// The laptop's own `llama-qwen36` service holds the GPU.
+    GpuBusy,
+    /// The workspace could not be collected.
+    CollectFailed,
+}
+
+impl Dropout {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Dropout::HostUnavailable => "host unavailable",
+            Dropout::SessionLost => "session lost",
+            Dropout::RemoteRefused => "remote refused",
+            Dropout::ModelFailed => "model failed",
+            Dropout::GpuBusy => "gpu busy",
+            Dropout::CollectFailed => "collect failed",
+        }
+    }
+
+    /// The dropout an `ssh` request's exit means, `None` for success: 255, or no status at all,
+    /// is the host when nothing came back and the session when something did; 3 the model; 4
+    /// the GPU; any other status a refusal.
+    pub fn of_exit(code: Option<i32>, had_output: bool) -> Option<Dropout> {
+        match code {
+            Some(0) => None,
+            Some(255) | None if had_output => Some(Dropout::SessionLost),
+            Some(255) | None => Some(Dropout::HostUnavailable),
+            Some(3) => Some(Dropout::ModelFailed),
+            Some(4) => Some(Dropout::GpuBusy),
+            Some(_) => Some(Dropout::RemoteRefused),
+        }
+    }
+
+    /// The floor's word for the laptop after this dropout: `down` when it did not answer or the
+    /// session dropped, `gpu busy`, else `up`, since it answered.
+    pub fn host_state(self) -> &'static str {
+        match self {
+            Dropout::HostUnavailable | Dropout::SessionLost => "down",
+            Dropout::GpuBusy => "gpu busy",
+            _ => "up",
+        }
+    }
+}
+
+/// Where the laptop is: the key file and the address, from dev's env file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteTarget {
+    pub key: String,
+    pub host: String,
+    /// The `ssh` program; tests put a script in its place.
+    program: String,
+}
+
+impl RemoteTarget {
+    /// The target from the env file's `AF_REMOTE_KEY` and `AF_REMOTE_HOST`. An address that could
+    /// pass for an option, or holds anything but letters, digits, `.`, `-`, `_`, `@` and `:`, is
+    /// refused.
+    pub fn new(key: &str, host: &str) -> Result<RemoteTarget, String> {
+        let host_ok = !host.is_empty()
+            && !host.starts_with('-')
+            && host.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-@:".contains(&b));
+        if !host_ok {
+            return Err(format!("AF_REMOTE_HOST {host:?} is not a host name"));
+        }
+        if key.is_empty() || key.starts_with('-') {
+            return Err(format!("AF_REMOTE_KEY {key:?} is not a key file"));
+        }
+        Ok(RemoteTarget { key: key.into(), host: host.into(), program: "ssh".into() })
+    }
+
+    /// The `ssh` argv, program first, for one request: no pty, dev's key alone and no agent's,
+    /// no prompt, 10 seconds to connect, and a dropped session seen within 30 seconds.
+    pub fn ssh_argv(&self, request: &Request) -> Vec<String> {
+        let mut argv: Vec<String> = [self.program.as_str(), "-T", "-i", self.key.as_str()].iter().map(|s| s.to_string()).collect();
+        for o in [
+            "ConnectTimeout=10".to_string(),
+            "BatchMode=yes".to_string(),
+            "IdentitiesOnly=yes".to_string(),
+            format!("ServerAliveInterval={ALIVE_INTERVAL}"),
+            format!("ServerAliveCountMax={ALIVE_COUNT}"),
+        ] {
+            argv.push("-o".into());
+            argv.push(o);
+        }
+        argv.push(self.host.clone());
+        argv.push(request.render());
+        argv
+    }
+
+    fn command(&self, request: &Request) -> Command {
+        let argv = self.ssh_argv(request);
+        let mut c = Command::new(&argv[0]);
+        c.args(&argv[1..]);
+        c
+    }
+
+    /// One request that reads nothing, with its standard output and its exit, none when it ran
+    /// past `timeout` and was killed. Standard error goes to `stderr`.
+    fn call(&self, request: &Request, timeout: Duration, stderr: Stdio) -> Result<Called, Error> {
+        let mut child = self
+            .command(request)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(stderr)
+            .spawn()
+            .map_err(|e| Error::Executor(format!("ssh: {e}")))?;
+        let mut out = child.stdout.take().expect("stdout is piped");
+        let reader = thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = out.read_to_end(&mut b);
+            b
+        });
+        let (status, timed_out) = wait_until(&mut child, Instant::now() + timeout)?;
+        let stdout = if timed_out { Vec::new() } else { reader.join().unwrap_or_default() };
+        Ok(Called { stdout, code: status.and_then(|s| s.code()) })
+    }
+
+    /// Asks the laptop to stop the model, which frees its GPU: after the pass's last seat of
+    /// line G.
+    pub fn stop(&self) -> Result<(), String> {
+        let c = self.call(&Request::Stop, STOP_TIMEOUT, Stdio::null()).map_err(|e| e.to_string())?;
+        match Dropout::of_exit(c.code, !c.stdout.is_empty()) {
+            None => Ok(()),
+            Some(d) => Err(d.reason().to_string()),
+        }
+    }
+}
+
+struct Called {
+    stdout: Vec<u8>,
+    /// The exit status; `None` for a request killed by a signal or past its time.
+    code: Option<i32>,
+}
+
+/// Waits for `child` until `deadline`, then kills it. Gives its status, and whether it was killed.
+fn wait_until(child: &mut Child, deadline: Instant) -> Result<(Option<ExitStatus>, bool), Error> {
+    loop {
+        if let Some(s) = child.try_wait().map_err(|e| Error::Executor(format!("ssh: {e}")))? {
+            return Ok((Some(s), false));
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok((None, true));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// What a remote seat reported, kept in its run directory as [`REMOTE_FILE`] for its row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RemoteFacts {
+    pub versions: Option<Versions>,
+    /// The container's own end less its start.
+    pub container_wall_seconds: Option<f64>,
+    pub dropout: Option<Dropout>,
+}
+
+impl RemoteFacts {
+    pub fn to_json(&self) -> Value {
+        let v = self.versions.as_ref();
+        json!({
+            "host": HOST,
+            "harness_version": v.map(|v| v.omp.clone()),
+            "llama_image": v.map(|v| v.llama_image.clone()),
+            "model_sha256": v.map(|v| v.model_sha256.clone()),
+            "container_wall_seconds": self.container_wall_seconds,
+            "dropout": self.dropout.map(Dropout::reason),
+        })
+    }
+
+    /// Reads [`RemoteFacts::to_json`]: `None` when the file is absent or unreadable.
+    pub fn read(run_dir: &Path) -> Option<RemoteFacts> {
+        let v: Value = serde_json::from_str(&fs::read_to_string(run_dir.join(REMOTE_FILE)).ok()?).ok()?;
+        let s = |k: &str| v[k].as_str().map(str::to_string);
+        let versions = match (s("harness_version"), s("llama_image"), s("model_sha256")) {
+            (Some(omp), Some(llama_image), Some(model_sha256)) => Some(Versions { omp, llama_image, model_sha256 }),
+            _ => None,
+        };
+        let all = [
+            Dropout::HostUnavailable,
+            Dropout::SessionLost,
+            Dropout::RemoteRefused,
+            Dropout::ModelFailed,
+            Dropout::GpuBusy,
+            Dropout::CollectFailed,
+        ];
+        let dropout = s("dropout").and_then(|r| all.into_iter().find(|d| d.reason() == r));
+        Some(RemoteFacts { versions, container_wall_seconds: v["container_wall_seconds"].as_f64(), dropout })
+    }
+
+    fn write(&self, run_dir: &Path) -> Result<(), Error> {
+        let path = run_dir.join(REMOTE_FILE);
+        fs::write(&path, self.to_json().to_string()).map_err(|e| Error::io(path.display(), e))
+    }
+}
+
+/// The container's wall time from `times.json`, `{"started_at","ended_at"}` in seconds since
+/// the epoch: `None` unless both are numbers and the end is not before the start.
+pub fn container_wall(times: &str) -> Option<f64> {
+    let v: Value = serde_json::from_str(times).ok()?;
+    let (s, e) = (v["started_at"].as_f64()?, v["ended_at"].as_f64()?);
+    (s.is_finite() && e.is_finite() && e >= s).then_some(e - s)
+}
+
+/// Starts line G's seats on the laptop over `ssh` (module docs). Like the Docker runner, it
+/// reads the prompt from its run directory and writes the stream and the harness's standard
+/// error there, and it also writes [`REMOTE_FILE`].
+#[derive(Debug, Clone)]
+pub struct RemoteRunner {
+    run_dir: PathBuf,
+    target: RemoteTarget,
+    /// The harness and model adapters, sent as `layers/append-system-prompt.md`.
+    appended: Option<String>,
+    /// The model's `thinking` setting for omp, or [`THINKING_DEFAULT`].
+    thinking: String,
+}
+
+impl RemoteRunner {
+    pub fn for_run(run_dir: impl Into<PathBuf>, target: RemoteTarget) -> Self {
+        RemoteRunner { run_dir: run_dir.into(), target, appended: None, thinking: THINKING_DEFAULT.into() }
+    }
+
+    /// The same runner with the seat's adapters and thinking setting.
+    pub fn with_layers(mut self, appended: Option<String>, thinking: Option<String>) -> Self {
+        self.appended = appended;
+        self.thinking = thinking.unwrap_or_else(|| THINKING_DEFAULT.into());
+        self
+    }
+
+    /// The seat's bundle: `seat.json`, `prompt.md`, `work/` (the workspace), `puzzle/` and
+    /// `layers/`, holding the adapters when there are any.
+    pub fn bundle(&self, spec: &RunSpec, limits: &Limits) -> Result<Vec<u8>, Error> {
+        let seat = SeatFile {
+            run: spec.name.clone(),
+            model: spec.rig.model.clone(),
+            thinking: self.thinking.clone(),
+            wall_seconds: limits.wall.as_secs().max(1),
+        };
+        let seat = seat.render().map_err(Error::Executor)?;
+        let prompt_path = self.run_dir.join(PROMPT_FILE);
+        let prompt = fs::read(&prompt_path).map_err(|e| Error::io(prompt_path.display(), e))?;
+        let mut w = tar::Writer::new();
+        w.file("seat.json", seat.as_bytes(), false).map_err(Error::Executor)?;
+        w.file("prompt.md", &prompt, false).map_err(Error::Executor)?;
+        w.tree("work", &spec.workspace).map_err(Error::Executor)?;
+        match &spec.puzzle_dir {
+            Some(p) => w.tree("puzzle", p).map_err(Error::Executor)?,
+            None => w.dir("puzzle").map_err(Error::Executor)?,
+        }
+        w.dir("layers").map_err(Error::Executor)?;
+        if let Some(text) = &self.appended {
+            w.file(&format!("layers/{}", crate::prompts::APPEND_FILE), text.as_bytes(), false).map_err(Error::Executor)?;
+        }
+        Ok(w.finish())
+    }
+
+    fn stderr(&self) -> Result<fs::File, Error> {
+        let path = self.run_dir.join(STDERR_FILE);
+        fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| Error::io(path.display(), e))
+    }
+
+    /// Ends the seat as a dropout: recorded in [`REMOTE_FILE`] and returned as the error.
+    fn drop_out(&self, facts: &mut RemoteFacts, d: Dropout) -> Error {
+        facts.dropout = Some(d);
+        match facts.write(&self.run_dir) {
+            Ok(()) => Error::Dropout(d),
+            Err(e) => e,
+        }
+    }
+
+    /// [`Runner::run`], passing each line of the stream to `on_line` as it arrives.
+    pub fn run_observed(&self, spec: &RunSpec, limits: &Limits, on_line: &mut dyn FnMut(&str)) -> Result<RunResult, Error> {
+        let mut facts = RemoteFacts::default();
+        facts.write(&self.run_dir)?;
+        let bundle = self.bundle(spec, limits)?;
+
+        let v = self.target.call(&Request::Versions, VERSIONS_TIMEOUT, Stdio::from(self.stderr()?))?;
+        if let Some(d) = Dropout::of_exit(v.code, !v.stdout.is_empty()) {
+            return Err(self.drop_out(&mut facts, d));
+        }
+        // A request past its time has no status, so it is a dropout above.
+        let Some(versions) = Versions::parse(&String::from_utf8_lossy(&v.stdout)) else {
+            return Err(self.drop_out(&mut facts, Dropout::RemoteRefused));
+        };
+        facts.versions = Some(versions);
+        facts.write(&self.run_dir)?;
+
+        let (status, counters, ended) = self.stream(&bundle, limits, on_line)?;
+        if let Some(d) = ended {
+            return Err(self.drop_out(&mut facts, d));
+        }
+        match self.collect(spec) {
+            Ok(wall) => facts.container_wall_seconds = wall,
+            Err(_) => return Err(self.drop_out(&mut facts, Dropout::CollectFailed)),
+        }
+        facts.write(&self.run_dir)?;
+        Ok(RunResult { status, counters })
+    }
+
+    /// Sends `run` with the bundle and reads the stream into the run directory until the session
+    /// ends or a limit is reached, when `ssh` is killed, which ends the session and with it the
+    /// rig's container. Gives the run's status and counters, and the dropout its exit means.
+    #[allow(clippy::type_complexity)]
+    fn stream(
+        &self,
+        bundle: &[u8],
+        limits: &Limits,
+        on_line: &mut dyn FnMut(&str),
+    ) -> Result<(RunStatus, crate::stream::Counters, Option<Dropout>), Error> {
+        let stream_path = self.run_dir.join(STREAM_FILE);
+        let mut stream = fs::File::create(&stream_path).map_err(|e| Error::io(stream_path.display(), e))?;
+        let started = Instant::now();
+        let mut child = self
+            .target
+            .command(&Request::Run)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(self.stderr()?))
+            .spawn()
+            .map_err(|e| Error::Executor(format!("ssh: {e}")))?;
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let data = bundle.to_vec();
+        thread::spawn(move || {
+            let _ = stdin.write_all(&data);
+        });
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let (tx, rx) = mpsc::channel::<String>();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut reader = StreamReader::default();
+        let mut lines = 0u64;
+        let mut record = |reader: &mut StreamReader, line: String| -> Result<(), Error> {
+            lines += 1;
+            writeln!(stream, "{line}").map_err(|e| Error::io(stream_path.display(), e))?;
+            reader.observe(&line);
+            on_line(&line);
+            Ok(())
+        };
+        let mut exited: Option<(ExitStatus, Instant)> = None;
+        let mut status = RunStatus::Finished;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(line) => record(&mut reader, line)?,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if exited.is_none()
+                && let Some(s) = child.try_wait().map_err(|e| Error::Executor(format!("ssh: {e}")))?
+            {
+                exited = Some((s, Instant::now()));
+            }
+            if exited.is_some_and(|(_, at)| at.elapsed() >= DRAIN) {
+                break;
+            }
+            if exited.is_none()
+                && let Some(stop) = check_limits(limits, started.elapsed(), reader.counters.tokens)
+            {
+                status = stop;
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+        while let Ok(line) = rx.try_recv() {
+            record(&mut reader, line)?;
+        }
+        if status != RunStatus::Finished {
+            return Ok((status, reader.counters, None));
+        }
+        let code = match exited {
+            Some((s, _)) => s.code(),
+            None => child.wait().map_err(|e| Error::Executor(format!("ssh: {e}")))?.code(),
+        };
+        Ok((status, reader.counters, Dropout::of_exit(code, lines > 0)))
+    }
+
+    /// Asks for the run's workspace and puts it in place of the seat's, and gives the
+    /// container's own wall time.
+    fn collect(&self, spec: &RunSpec) -> Result<Option<f64>, String> {
+        let c = self
+            .target
+            .call(&Request::Collect(spec.name.clone()), COLLECT_TIMEOUT, Stdio::from(self.stderr().map_err(|e| e.to_string())?))
+            .map_err(|e| e.to_string())?;
+        if c.code != Some(0) {
+            return Err(format!("collect exited {:?}", c.code));
+        }
+        let (work, times) = unpack_collected(&c.stdout)?;
+        let ws = &spec.workspace;
+        if ws.exists() {
+            fs::remove_dir_all(ws).map_err(|e| format!("{}: {e}", ws.display()))?;
+        }
+        fs::create_dir_all(ws).map_err(|e| format!("{}: {e}", ws.display()))?;
+        tar::extract(&work, ws)?;
+        Ok(container_wall(&times))
+    }
+}
+
+/// What `collect` returned: the workspace's members, relative to the workspace, and the text
+/// of `times.json`. A tar with any other member, or without `work/` or `times.json`, is refused.
+pub fn unpack_collected(bytes: &[u8]) -> Result<(Vec<tar::Entry>, String), String> {
+    let mut work = Vec::new();
+    let mut saw_work = false;
+    let mut times = None;
+    for e in tar::read(bytes)? {
+        match (e.path.as_str(), &e.kind) {
+            ("times.json", tar::Kind::File(data, _)) => times = Some(String::from_utf8_lossy(data).into_owned()),
+            ("work", tar::Kind::Dir) => saw_work = true,
+            (p, _) if p.starts_with("work/") => {
+                saw_work = true;
+                work.push(tar::Entry { path: p["work/".len()..].to_string(), kind: e.kind.clone() });
+            }
+            (p, _) => return Err(format!("collect returned {p:?}")),
+        }
+    }
+    if !saw_work {
+        return Err("collect returned no work/".into());
+    }
+    Ok((work, times.ok_or("collect returned no times.json")?))
+}
+
+impl Runner for RemoteRunner {
+    fn run(&self, spec: &RunSpec, limits: &Limits) -> Result<RunResult, Error> {
+        self.run_observed(spec, limits, &mut |_| {})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_names_are_lowercase_dashed_and_never_the_models() {
+        for ok in ["af-day-05-part-1-i12-rig-g-r1-1796", "seat-x", "0a", "a"] {
+            assert!(is_run_name(ok), "{ok}");
+        }
+        for bad in ["", "-x", "Run", "a b", "a/b", "a;id", "../x", "a_b", MODEL_CONTAINER, &"a".repeat(101)] {
+            assert!(!is_run_name(bad), "{bad}");
+        }
+        assert!(is_run_name(&"a".repeat(100)));
+    }
+
+    #[test]
+    fn model_names_take_dots_but_not_a_leading_one() {
+        assert!(is_model_name(MODEL_ALIAS) && is_model_name("m"));
+        for bad in ["", "../m", ".m", "-m", "Qwen", "a b", "q;id", &"m".repeat(65)] {
+            assert!(!is_model_name(bad), "{bad}");
+        }
+        assert!(is_model_name(&"m".repeat(64)));
+    }
+
+    #[test]
+    fn a_request_is_one_word_or_collect_and_a_name() {
+        assert_eq!(Request::parse("run"), Some(Request::Run));
+        assert_eq!(Request::parse("stop"), Some(Request::Stop));
+        assert_eq!(Request::parse("versions"), Some(Request::Versions));
+        assert_eq!(Request::parse("collect seat-1"), Some(Request::Collect("seat-1".into())));
+        for bad in ["", "run ", " run", "collect", "collect ", "collect a b", "collect  a", "collect -rf", "stop now"] {
+            assert_eq!(Request::parse(bad), None, "{bad:?}");
+        }
+        for r in [Request::Run, Request::Stop, Request::Versions, Request::Collect("x-1".into())] {
+            assert_eq!(Request::parse(&r.render()), Some(r));
+        }
+    }
+
+    #[test]
+    fn a_seat_file_round_trips_and_checks_each_field() {
+        let s = SeatFile { run: "seat-1".into(), model: MODEL_ALIAS.into(), thinking: "high".into(), wall_seconds: 600 };
+        assert_eq!(SeatFile::parse(&s.render().unwrap()), Ok(s.clone()));
+        let with = |f: &dyn Fn(&mut SeatFile)| {
+            let mut t = s.clone();
+            f(&mut t);
+            t
+        };
+        assert!(with(&|t| t.run = "Run".into()).render().is_err());
+        assert!(with(&|t| t.model = "../m".into()).render().is_err());
+        assert!(with(&|t| t.thinking = "HIGH".into()).render().is_err());
+        assert!(with(&|t| t.wall_seconds = 0).render().is_err());
+        assert!(with(&|t| t.wall_seconds = MAX_WALL_SECONDS + 1).render().is_err());
+        assert!(with(&|t| t.wall_seconds = MAX_WALL_SECONDS).render().is_ok());
+        assert!(with(&|t| t.thinking = THINKING_DEFAULT.into()).render().is_ok());
+        assert!(SeatFile::parse("[]").is_err());
+        assert!(SeatFile::parse(r#"{"run":"a","model":"m","thinking":"high","wall":1}"#).is_err());
+    }
+
+    #[test]
+    fn versions_are_three_checked_lines() {
+        let v = Versions { omp: "omp/19.1.1".into(), llama_image: LLAMA_IMAGE.into(), model_sha256: "a".repeat(64) };
+        assert_eq!(Versions::parse(&v.render()), Some(v.clone()));
+        assert_eq!(Versions::parse(&v.render().replace("omp=", "pmo=")), None);
+        assert_eq!(Versions::parse(&format!("{}extra\n", v.render())), None);
+        assert_eq!(Versions::parse(&v.render().replace(&"a".repeat(64), &"A".repeat(64))), None);
+        assert_eq!(Versions::parse(&v.render().replace(&"a".repeat(64), &"a".repeat(63))), None);
+        assert_eq!(Versions::parse(&v.render().replace("omp/19.1.1", "omp 19")), None);
+        assert_eq!(Versions::parse(&v.render().replace("omp/19.1.1", "")), None);
+    }
+
+    #[test]
+    fn each_exit_has_its_dropout() {
+        assert_eq!(Dropout::of_exit(Some(0), false), None);
+        assert_eq!(Dropout::of_exit(Some(0), true), None);
+        assert_eq!(Dropout::of_exit(Some(255), false), Some(Dropout::HostUnavailable));
+        assert_eq!(Dropout::of_exit(Some(255), true), Some(Dropout::SessionLost));
+        assert_eq!(Dropout::of_exit(None, false), Some(Dropout::HostUnavailable));
+        assert_eq!(Dropout::of_exit(None, true), Some(Dropout::SessionLost));
+        assert_eq!(Dropout::of_exit(Some(3), true), Some(Dropout::ModelFailed));
+        assert_eq!(Dropout::of_exit(Some(4), false), Some(Dropout::GpuBusy));
+        for c in [1, 2, 5, 125] {
+            assert_eq!(Dropout::of_exit(Some(c), false), Some(Dropout::RemoteRefused), "{c}");
+        }
+        assert_eq!(Dropout::HostUnavailable.host_state(), "down");
+        assert_eq!(Dropout::SessionLost.host_state(), "down");
+        assert_eq!(Dropout::GpuBusy.host_state(), "gpu busy");
+        assert_eq!(Dropout::ModelFailed.host_state(), "up");
+        assert_eq!(Dropout::CollectFailed.reason(), "collect failed");
+    }
+
+    #[test]
+    fn the_target_refuses_an_address_that_passes_for_an_option() {
+        assert!(RemoteTarget::new("/k", "bladerunner14.local").is_ok());
+        assert!(RemoteTarget::new("/k", "scott@192.168.4.20").is_ok());
+        for bad in ["", "-oProxyCommand=x", "a b", "a;b", "a/b"] {
+            assert!(RemoteTarget::new("/k", bad).is_err(), "{bad}");
+        }
+        assert!(RemoteTarget::new("", "h").is_err() && RemoteTarget::new("-x", "h").is_err());
+        let argv = RemoteTarget::new("/k", "h").unwrap().ssh_argv(&Request::Collect("n".into()));
+        assert_eq!(argv.first().map(String::as_str), Some("ssh"));
+        assert_eq!(argv[argv.len() - 2..], ["h", "collect n"]);
+        assert!(argv.windows(2).any(|w| w == ["-o", "IdentitiesOnly=yes"]), "{argv:?}");
+        assert!(ALIVE_INTERVAL * ALIVE_COUNT <= 30);
+    }
+
+    /// A target whose `ssh` is a script running `body`.
+    fn scripted(name: &str, body: &str) -> RemoteTarget {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("remote-ssh-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let p = d.join("ssh");
+        fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        RemoteTarget { program: p.display().to_string(), ..RemoteTarget::new("/k", "h").unwrap() }
+    }
+
+    #[test]
+    fn a_request_past_its_time_is_killed_and_says_so() {
+        let t = scripted("slow", "sleep 5");
+        let started = Instant::now();
+        let c = t.call(&Request::Versions, Duration::from_millis(300), Stdio::null()).unwrap();
+        assert!(c.code.is_none() && c.stdout.is_empty());
+        assert_eq!(Dropout::of_exit(c.code, false), Some(Dropout::HostUnavailable), "a request past its time");
+        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+        let quick = scripted("quick", "echo \"$@\"; exit 7");
+        let c = quick.call(&Request::Versions, Duration::from_secs(30), Stdio::null()).unwrap();
+        assert_eq!(c.code, Some(7));
+        assert!(String::from_utf8_lossy(&c.stdout).ends_with(" h versions\n"), "the request goes last");
+    }
+
+    #[test]
+    fn lines_still_coming_just_after_ssh_exits_are_kept() {
+        // A process the session left behind still holds the stream for a moment.
+        let t = scripted("late", "(sleep 1; echo late) &\necho early\nexit 0");
+        let d = std::env::temp_dir().join(format!("remote-late-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let runner = RemoteRunner::for_run(&d, t);
+        let limits = Limits { wall: Duration::from_secs(60), token_budget: u64::MAX };
+        let (status, _, dropout) = runner.stream(b"", &limits, &mut |_| {}).unwrap();
+        assert_eq!((status, dropout), (RunStatus::Finished, None));
+        assert_eq!(fs::read_to_string(d.join(STREAM_FILE)).unwrap(), "early\nlate\n");
+    }
+
+    #[test]
+    fn a_run_session_that_ends_255_is_the_host_before_any_line_and_the_session_after() {
+        let d = std::env::temp_dir().join(format!("remote-255-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let limits = Limits { wall: Duration::from_secs(60), token_budget: u64::MAX };
+        let run = |name: &str, body: &str| RemoteRunner::for_run(&d, scripted(name, body)).stream(b"", &limits, &mut |_| {}).unwrap().2;
+        assert_eq!(run("255-quiet", "exit 255"), Some(Dropout::HostUnavailable));
+        assert_eq!(run("255-said", "echo '{}'\nexit 255"), Some(Dropout::SessionLost));
+        assert_eq!(run("ok", "echo '{}'\nexit 0"), None);
+    }
+
+    #[test]
+    fn a_collected_tar_holds_the_workspace_and_its_times_and_nothing_else() {
+        let tar_of = |members: &[(&str, Option<&str>)]| {
+            let mut w = tar::Writer::new();
+            for (p, data) in members {
+                match data {
+                    Some(d) => w.file(p, d.as_bytes(), false).unwrap(),
+                    None => w.dir(p).unwrap(),
+                }
+            }
+            w.finish()
+        };
+        let (work, times) =
+            unpack_collected(&tar_of(&[("work", None), ("work/src/main.rs", Some("fn main() {}")), ("times.json", Some("{}"))]))
+                .unwrap();
+        assert_eq!(work.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["src/main.rs"]);
+        assert_eq!(times, "{}");
+        assert!(unpack_collected(&tar_of(&[("work/a", Some("x")), ("times.json", Some("{}"))])).is_ok(), "work/ implied");
+        assert!(unpack_collected(&tar_of(&[("times.json", Some("{}"))])).is_err(), "no work/");
+        assert!(unpack_collected(&tar_of(&[("work", None)])).is_err(), "no times.json");
+        let extra = tar_of(&[("work", None), ("times.json", Some("{}")), ("other/file", Some("x"))]);
+        assert!(unpack_collected(&extra).is_err(), "another member");
+        assert!(unpack_collected(&tar_of(&[("work", None), ("times.json", None)])).is_err(), "times.json as a directory");
+    }
+
+    #[test]
+    fn stop_says_why_it_failed() {
+        assert_eq!(scripted("stop-ok", "exit 0").stop(), Ok(()));
+        assert_eq!(scripted("stop-away", "exit 255").stop(), Err("host unavailable".into()));
+        assert_eq!(scripted("stop-no", "exit 1").stop(), Err("remote refused".into()));
+    }
+
+    #[test]
+    fn facts_round_trip_through_the_run_directory() {
+        let d = std::env::temp_dir().join(format!("remote-facts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        assert_eq!(RemoteFacts::read(&d), None);
+        let f = RemoteFacts {
+            versions: Some(Versions { omp: "omp/1".into(), llama_image: "i".into(), model_sha256: "a".repeat(64) }),
+            container_wall_seconds: Some(42.5),
+            dropout: Some(Dropout::GpuBusy),
+        };
+        f.write(&d).unwrap();
+        assert_eq!(RemoteFacts::read(&d), Some(f));
+        let empty = RemoteFacts::default();
+        empty.write(&d).unwrap();
+        assert_eq!(RemoteFacts::read(&d), Some(empty));
+        assert_eq!(RemoteFacts::default().to_json()["host"], HOST);
+    }
+
+    #[test]
+    fn the_container_wall_needs_both_times_in_order() {
+        assert_eq!(container_wall(r#"{"started_at":10.25,"ended_at":52.75}"#), Some(42.5));
+        assert_eq!(container_wall(r#"{"started_at":10,"ended_at":10}"#), Some(0.0));
+        assert_eq!(container_wall(r#"{"started_at":10,"ended_at":9}"#), None);
+        assert_eq!(container_wall(r#"{"started_at":10,"ended_at":null}"#), None);
+        assert_eq!(container_wall("{"), None);
+    }
+}

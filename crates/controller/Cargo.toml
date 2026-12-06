@@ -14,6 +14,11 @@ path = "src/lib.rs"
 name = "controller"
 path = "src/main.rs"
 
+# The forced command on BladeRunner14's SSH key (docs/plan.md#line-g-on-bladerunner14).
+[[bin]]
+name = "af-remote"
+path = "src/bin/af-remote.rs"
+
 [dependencies]
 factory-core = { path = "../factory-core" }
 acceptance = { path = "../acceptance" }

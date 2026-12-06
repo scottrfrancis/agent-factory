@@ -29,6 +29,9 @@ pub enum Error {
     /// A stream, a price list or a run's times that cannot make a record row.
     #[error("usage: {0}")]
     Usage(String),
+    /// A seat of line G ended without a run, for this reason (docs/plan.md#line-g-on-bladerunner14).
+    #[error("dropout: {}", .0.reason())]
+    Dropout(crate::remote::Dropout),
     /// A file or process could not be read, written or started.
     #[error("{context}: {source}")]
     Io {

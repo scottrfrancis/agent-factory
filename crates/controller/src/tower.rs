@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use factory_core::activity;
 use factory_core::status::{
     BACKENDS, Event, FinishedItem, MAX_ITEMS, STAGES, STATES, StatusWriter, backend_for_model, backend_waiting,
-    dryrun_part_item, floor_label_backend, floor_label_check, floor_label_controller, floor_label_controller_at,
+    dryrun_part_item, floor_label_backend, floor_label_bladerunner, floor_label_check, floor_label_controller, floor_label_controller_at,
     floor_label_proxy, floor_label_result, floor_label_rig, floor_label_thread, floor_label_validator, part_item,
 };
 use factory_core::thread::is_build_id;
@@ -89,16 +89,30 @@ pub fn floor_pass(home: &Path, rigs: &[(&str, &str, &str)]) {
     for (rig, harness, model) in rigs {
         let _ = w.set_station(rig, station, &floor_label_rig(rig, harness, model, word, None));
     }
-    for st in ["thread", "check", "result"] {
+    for st in ["thread", "check", "result", crate::remote::HOST] {
         let label = w
             .station_label(st)
             .map(String::from)
             .or_else(|| factory_core::floor::station_name(st))
             .unwrap_or_default();
-        let state = if stopped { STATION_STOPPED } else if st == "check" && label.ends_with(" failed") { STATION_FAILED } else { STATION_IDLE };
+        let state = if stopped { STATION_STOPPED } else { kept_state(st, &label) };
         let _ = w.set_station(st, state, &label);
     }
+    // No seat of line G runs between passes.
+    let _ = w.set_line_tokens_per_minute(crate::remote::HOST, 0.0);
     let _ = w.release();
+}
+
+/// The state of a station that keeps its last label between passes: a suite check that failed,
+/// or BladeRunner14 down, shows failed; BladeRunner14 with its GPU busy shows waiting; anything
+/// else is idle.
+fn kept_state(station: &str, label: &str) -> u8 {
+    match station {
+        "check" if label.ends_with(" failed") => STATION_FAILED,
+        crate::remote::HOST if label.ends_with(" down") => STATION_FAILED,
+        crate::remote::HOST if label.ends_with(" gpu busy") => STATION_WAITING,
+        _ => STATION_IDLE,
+    }
 }
 
 /// Shows each seat in `seats`, as `(name, harness, model)`, whose proxy key is spent as stopped,
@@ -420,6 +434,9 @@ struct Core {
     live: BTreeMap<String, Live>,
     /// Each seat's `(harness, model)`, from `run_started`, for its label and its backend.
     seats: BTreeMap<String, (String, String)>,
+    /// The host station of each seat that runs off dev, such as line G's `bladerunner`, whose
+    /// line carries that seat's tokens per minute.
+    hosts: BTreeMap<String, String>,
     /// When the files were last rewritten for the live runs.
     last_write: Option<u64>,
 }
@@ -428,7 +445,7 @@ impl Core {
     fn open(home: &Path, kind: &'static str, item: String) -> Self {
         let mut writer = StatusWriter::new(&home.join(STATUS_DIR), "dev");
         let _ = writer.set_line_stopped(home.join("STOP").exists());
-        Core { writer, kind, item, live: BTreeMap::new(), seats: BTreeMap::new(), last_write: None }
+        Core { writer, kind, item, live: BTreeMap::new(), seats: BTreeMap::new(), hosts: BTreeMap::new(), last_write: None }
     }
 
     /// Moves the item to `state`, the only state it shows, and shows it on the controller.
@@ -499,6 +516,7 @@ impl Core {
         let label = floor_label_controller_at(Some(&self.item), 0, now);
         let _ = self.writer.set_station("controller", STATION_WORKING, &label);
         let mut backend_tpm: BTreeMap<&str, f64> = BACKENDS.iter().map(|b| (*b, 0.0)).collect();
+        let mut host_tpm: BTreeMap<String, f64> = self.hosts.values().map(|h| (h.clone(), 0.0)).collect();
         for (rig, live) in &self.live {
             let c = &live.reader.counters;
             let rig = rig.as_str();
@@ -516,6 +534,9 @@ impl Core {
             let _ = self.writer.set_metric("af_activity", &[("component", rig)], f64::from(shown));
             let tpm = if seconds > 0 { c.tokens as f64 * 60.0 / seconds as f64 } else { 0.0 };
             let _ = self.writer.set_line_tokens_per_minute(rig, tpm);
+            if let Some(host) = self.hosts.get(rig) {
+                *host_tpm.entry(host.clone()).or_insert(0.0) += tpm;
+            }
             if let Some((harness, model)) = self.seats.get(rig) {
                 let word = activity::word(shown).unwrap_or("model");
                 let label = if rig == "validator" {
@@ -531,6 +552,9 @@ impl Core {
         }
         for (b, tpm) in backend_tpm {
             let _ = self.writer.set_line_tokens_per_minute(b, tpm);
+        }
+        for (h, tpm) in host_tpm {
+            let _ = self.writer.set_line_tokens_per_minute(&h, tpm);
         }
         self.set_backends_waiting();
         let _ = self.writer.release();
@@ -728,6 +752,28 @@ impl PartTower {
     pub fn live_seats(&self) -> usize {
         self.core.live.len()
     }
+
+    /// Records that `rig` runs on the host station `host`, whose line then carries the rig's
+    /// tokens per minute.
+    pub fn seat_host(&mut self, rig: &str, host: &str) {
+        self.core.hosts.insert(rig.to_string(), host.to_string());
+    }
+
+    /// Shows BladeRunner14 as `up`, `down` or `gpu busy` (see
+    /// [`factory_core::floor::HOST_STATES`]): working while `running` and up, failed when down,
+    /// waiting while the GPU is busy, else idle.
+    pub fn host_state(&mut self, state: &str, running: bool) {
+        let code = match state {
+            "down" => STATION_FAILED,
+            "gpu busy" => STATION_WAITING,
+            _ if running => STATION_WORKING,
+            _ => STATION_IDLE,
+        };
+        let _ = self.core.writer.set_station(crate::remote::HOST, code, &floor_label_bladerunner(state));
+        if !running {
+            let _ = self.core.writer.set_line_tokens_per_minute(crate::remote::HOST, 0.0);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -802,6 +848,7 @@ mod live_tests {
 #[cfg(test)]
 mod backend_tests {
     use super::*;
+    use serde_json::json;
     use std::fs;
 
     #[test]
@@ -826,6 +873,67 @@ mod backend_tests {
         assert!(s.contains("devai-vllm · up · 0 waiting · 2 running · 1 queued · cache 13%"), "{s}");
         assert!(s.contains("anthropic · 0 waiting"), "{s}");
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn bladerunner_carries_rig_gs_line_and_its_state() {
+        let home = std::env::temp_dir().join(format!("controller-bladerunner-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let mut t = PartTower::open(&home, 8, 1, None);
+        t.run_started("rig-g", "omp", "qwen3.6-35b-a3b-mtp");
+        t.run_started("rig-a", "pi", "coder");
+        t.seat_host("rig-g", "bladerunner");
+        t.live_start("rig-g", 100);
+        t.live_start("rig-a", 100);
+        t.host_state("up", true);
+        let usage = |n: u64| format!(r#"{{"type":"message_end","message":{{"role":"assistant","usage":{{"input":{n},"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":{n}}}}}}}"#);
+        t.live_event("rig-a", &usage(60), 101);
+        t.live_event("rig-g", &usage(300), 160);
+        let floor = |home: &Path| -> Value {
+            let s: Value = serde_json::from_str(&fs::read_to_string(home.join("status/status.json")).unwrap()).unwrap();
+            s["floor"].clone()
+        };
+        let f = floor(&home);
+        assert_eq!(f["bladerunner_label"], "BladeRunner14 · up", "{f}");
+        assert_eq!(f["bladerunner_state"], 1, "{f}");
+        assert_eq!(f["rig-g_tpm"], 300.0, "{f}");
+        assert_eq!(f["bladerunner_tpm"], 300.0, "rig G's line alone: {f}");
+        t.live_end("rig-g");
+        t.host_state("gpu busy", false);
+        let f = floor(&home);
+        assert_eq!((f["bladerunner_state"].clone(), f["bladerunner_tpm"].clone()), (json!(2), json!(0.0)), "{f}");
+        t.host_state("down", false);
+        assert_eq!(floor(&home)["bladerunner_state"], 3);
+        // A pass keeps the last word, idle unless it is down or busy.
+        floor_pass(&home, &[]);
+        let f = floor(&home);
+        assert_eq!((f["bladerunner_label"].clone(), f["bladerunner_state"].clone()), (json!("BladeRunner14 · down"), json!(3)), "{f}");
+        t.host_state("up", false);
+        assert_eq!(floor(&home)["bladerunner_state"], 0, "up and no seat running: idle");
+        floor_pass(&home, &[]);
+        assert_eq!(floor(&home)["bladerunner_state"], 0);
+        t.host_state("gpu busy", false);
+        floor_pass(&home, &[]);
+        assert_eq!(floor(&home)["bladerunner_state"], 2);
+        let fresh = std::env::temp_dir().join(format!("controller-bladerunner-fresh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&fresh);
+        floor_pass(&fresh, &[]);
+        let f = floor(&fresh);
+        assert_eq!((f["bladerunner_label"].clone(), f["bladerunner_state"].clone()), (json!("BladeRunner14"), json!(0)), "{f}");
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&fresh);
+    }
+
+    #[test]
+    fn a_kept_label_says_failed_waiting_or_idle_by_its_station() {
+        assert_eq!(kept_state("check", "Suite check · last: rig-a failed"), STATION_FAILED);
+        assert_eq!(kept_state("check", "Suite check · last: rig-a passed 2 of 2"), STATION_IDLE);
+        assert_eq!(kept_state("bladerunner", "BladeRunner14 · down"), STATION_FAILED);
+        assert_eq!(kept_state("bladerunner", "BladeRunner14 · gpu busy"), STATION_WAITING);
+        assert_eq!(kept_state("bladerunner", "BladeRunner14 · up"), STATION_IDLE);
+        assert_eq!(kept_state("thread", "Issue thread · 2 open"), STATION_IDLE);
+        assert_eq!(kept_state("result", "x failed"), STATION_IDLE, "only the check fails by its label");
+        assert_eq!(kept_state("check", "x down"), STATION_IDLE, "only the laptop is down");
     }
 
     #[test]
