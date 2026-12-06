@@ -283,6 +283,7 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
 fn closed_pass(cfg: &Config, rigs: &RigConfig, versions: &PassVersions) -> Result<(), String> {
     let closed = list_puzzle_issues("closed")?;
     let mut heads = None;
+    let mut failed = Vec::new();
     for listed in closed {
         let Some(part) = Part::of(cfg, &listed, rigs, versions) else { continue };
         let state = PartState::from_json(&fs::read_to_string(part.state_path()).unwrap_or_default());
@@ -292,9 +293,13 @@ fn closed_pass(cfg: &Config, rigs: &RigConfig, versions: &PassVersions) -> Resul
         if heads.is_none() {
             heads = Some(remote_solve_heads()?);
         }
-        part.to_main(heads.as_deref().unwrap_or_default(), false)?;
+        // A part that fails to reach main holds back no other part.
+        if let Err(e) = part.to_main(heads.as_deref().unwrap_or_default(), false) {
+            log(cfg, &format!("{}: to main: {e}", part.item()));
+            failed.push(e);
+        }
     }
-    Ok(())
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
 }
 
 /// A seat to start: the validator or one solver rig.
@@ -314,6 +319,9 @@ struct Seat {
     layers_dir: Option<PathBuf>,
     /// The SHA-256 of the seat's recipe.
     recipe: String,
+    /// The commit the seat's solve branch starts from: `main` as the round
+    /// found it, or for part 2 the head of the part 1 branch its crate came from.
+    base: String,
 }
 
 /// One round's directories, the data repo cloned at main with its base
@@ -539,6 +547,7 @@ impl Part<'_> {
         let _ = fs::remove_dir_all(&work);
         fs::create_dir_all(&work).map_err(|e| e.to_string())?;
         let clone = work.join("data");
+        let mut failed: Vec<String> = Vec::new();
         let merged = (|| {
             sh("git", &["clone", "-q", &format!("git@github.com:{DATA_REPO}.git"), &clone.display().to_string()], None)?;
             let all = origin_solve_branches(&clone)?;
@@ -554,19 +563,26 @@ impl Part<'_> {
                 if git_ok(&clone, &["merge-base", "--is-ancestor", &format!("origin/{branch}"), "origin/main"]) {
                     continue;
                 }
-                self.merge_pr(&branch)?;
+                // A merge that fails holds back no other branch: it is
+                // logged and retried on the next pass.
+                if let Err(e) = self.merge_pr(&branch) {
+                    log(self.cfg, &format!("{}: {branch} not merged into main, retried on the next pass: {e}", self.item()));
+                    failed.push(branch);
+                }
             }
             Ok::<(), String>(())
         })();
         let _ = fs::remove_dir_all(&work);
         merged?;
         for t in tips {
-            if !state.merged.contains(&t) {
+            let branch = t.rsplit_once('@').map_or(t.as_str(), |(b, _)| b);
+            if !state.merged.contains(&t) && !failed.iter().any(|f| f == branch) {
                 state.merged.push(t);
             }
         }
-        // A closed issue starts no run, so no later branch can follow.
-        state.closed_idle = !open;
+        // A closed issue starts no run, so no later branch can follow; one
+        // with a failed merge is looked at again on the next pass.
+        state.closed_idle = !open && failed.is_empty();
         self.save(&state)
     }
 
@@ -605,7 +621,8 @@ impl Part<'_> {
                 out.lines().rev().find(|l| l.starts_with("https://")).ok_or("gh pr create printed no URL")?.to_string()
             }
         };
-        sh("gh", &["pr", "merge", &url, "--repo", DATA_REPO, "--merge"], None)?;
+        sh("gh", &["pr", "merge", &url, "--repo", DATA_REPO, "--merge"], None)
+            .map_err(|e| format!("merge of {branch} ({url}) failed: {e}"))?;
         log(self.cfg, &format!("{}: merged {branch} into main ({url})", self.item()));
         Ok(())
     }
@@ -926,6 +943,7 @@ impl Part<'_> {
                     flags: Vec::new(),
                     layers_dir: None,
                     recipe: String::new(),
+                    base: self.branch_base(ctx, name)?.0,
                 };
                 let failed = examples_failed(&state.rigs.get(name).map(|s| s.failed.clone()).unwrap_or_default());
                 let verdict = self.comment_consensus(&seat, None, ctx, gh, &answer, &failed)?;
@@ -955,12 +973,12 @@ impl Part<'_> {
         failed: &[String],
     ) -> Result<String, String> {
         let branch = solve_branch(self.issue.day, self.issue.part, &seat.rig.name, self.number, seat.run);
-        if result_comment(&seat.rig.name, self.issue.part, &branch, &ctx.base, &ctx.base, answer).is_none() {
+        if result_comment(&seat.rig.name, self.issue.part, &branch, &seat.base, &seat.base, answer).is_none() {
             return Ok("answer does not fit the result format".into());
         }
         let path = GatePath { name: "consensus", failed };
-        let commit = self.push(seat, &ctx.data, &ctx.base, &branch, Some(answer), run, "consensus", Some(path.name), path.failed)?;
-        let comment = result_comment(&seat.rig.name, self.issue.part, &branch, &ctx.base, &commit, answer)
+        let commit = self.push(seat, &ctx.data, &branch, Some(answer), run, "consensus", Some(path.name), path.failed)?;
+        let comment = result_comment(&seat.rig.name, self.issue.part, &branch, &seat.base, &commit, answer)
             .ok_or("the result comment does not round-trip")?;
         let posted = post_result_with_retry(gh, self.number, &comment, &mut std::thread::sleep).map_err(|e| e.to_string())?;
         Ok(match posted {
@@ -980,7 +998,7 @@ impl Part<'_> {
         }
         let branch = solve_branch(self.issue.day, self.issue.part, &seat.rig.name, self.number, seat.run);
         let run = run.or(checked.run.as_ref());
-        let pushed = self.push(seat, &ctx.data, &ctx.base, &branch, checked.answer.as_deref(), run, &checked.verdict, None, &checked.examples_failed)
+        let pushed = self.push(seat, &ctx.data, &branch, checked.answer.as_deref(), run, &checked.verdict, None, &checked.examples_failed)
             .map(|commit| format!("pushed {commit} on {branch}, uncommented"));
         log(self.cfg, &format!("{}: {} {}", self.item(), seat.rig.name, pushed.unwrap_or_else(|e| format!("push failed: {e}"))));
     }
@@ -1104,7 +1122,7 @@ impl Part<'_> {
         }
         let prompt = layers.user_prompt(self.year(), self.issue.day, self.issue.part, feedback);
         let run = state.validator.runs;
-        Ok(Some(self.seat(rig, true, run, ws, &ctx.puzzle_text, &ctx.records, key, cfg.validator_tokens, &prompt, ctx.ts, &layers)?))
+        Ok(Some(self.seat(rig, true, run, ws, &ctx.puzzle_text, &ctx.records, key, cfg.validator_tokens, &prompt, ctx.ts, &layers, &ctx.base)?))
     }
 
     /// A solver's seat, or `None` for a rig not in `rigs.toml` or without
@@ -1134,7 +1152,8 @@ impl Part<'_> {
         // A part 1 workspace starts empty. Part 2 is a change request against
         // the rig's own part 1 crate; a rerun on failing cases starts from
         // the rig's own last code.
-        let earlier = if prior.is_none() && part == 2 { self.part1_crate(ctx, name)? } else { None };
+        let (base, part1) = self.branch_base(ctx, name)?;
+        let earlier = if prior.is_none() && part == 2 { self.part1_crate(ctx, name, part1.as_deref())? } else { None };
         if let Some(prior) = prior {
             copy_crate(prior, &ws)?;
         } else if let Some(earlier) = &earlier {
@@ -1162,7 +1181,7 @@ impl Part<'_> {
         feedback.push_str(extra);
         let prompt = layers.user_prompt(self.year(), day, part, feedback.trim());
         let run = state.rigs.get(name).map_or(1, |s| s.runs);
-        Ok(Some(self.seat(rig.clone(), false, run, ws, &ctx.puzzle, &ctx.records, key, cfg.solver_tokens, &prompt, ctx.ts, &layers)?))
+        Ok(Some(self.seat(rig.clone(), false, run, ws, &ctx.puzzle, &ctx.records, key, cfg.solver_tokens, &prompt, ctx.ts, &layers, &base)?))
     }
 
 
@@ -1173,7 +1192,35 @@ impl Part<'_> {
     /// part 1 rerun's branch (a fresh issue), not the first run's. A crate at
     /// another path (another year's dry run, or the event's for a dry run)
     /// is never taken.
-    fn part1_crate(&self, ctx: &Ctx, rig: &str) -> Result<Option<PathBuf>, String> {
+    fn part1_crate(&self, ctx: &Ctx, rig: &str, branch: Option<&str>) -> Result<Option<PathBuf>, String> {
+        let dir = self.crate_dir(rig);
+        if let Some(branch) = branch {
+            let out = ctx.work.join(format!("part1-{rig}"));
+            extract(&ctx.data, &format!("origin/{branch}"), &dir, &out)?;
+            log(self.cfg, &format!("{}: {rig} starts from its part 1 crate on {branch}", self.item()));
+            return Ok(Some(out.join(&dir)));
+        }
+        let on_main = ctx.data.join(&dir);
+        Ok(on_main.is_dir().then_some(on_main))
+    }
+
+    /// The commit the rig's solve branch for this part starts from, and for
+    /// part 2 the part 1 branch its crate comes from. A part 2 branch
+    /// descends from that branch's head, so its merge to `main` carries only
+    /// part 2's changes; otherwise the branch starts from `main` as the round
+    /// found it.
+    fn branch_base(&self, ctx: &Ctx, rig: &str) -> Result<(String, Option<String>), String> {
+        let part1 = if self.issue.part == 2 { self.part1_branch(ctx, rig)? } else { None };
+        let base = match &part1 {
+            Some(b) => git(&ctx.data, &["rev-parse", &format!("origin/{b}")])?,
+            None => ctx.base.clone(),
+        };
+        Ok((base, part1))
+    }
+
+    /// The rig's last part 1 branch for this day that holds a crate at the
+    /// part's crate path, merged or not: the one on the highest issue.
+    fn part1_branch(&self, ctx: &Ctx, rig: &str) -> Result<Option<String>, String> {
         let dir = self.crate_dir(rig);
         let names = origin_solve_branches(&ctx.data)?;
         let holding: Vec<&str> = names
@@ -1182,14 +1229,7 @@ impl Part<'_> {
             .filter(|b| controller::solve_branch_run(b, self.issue.day, 1, rig).is_some())
             .filter(|b| holds(&ctx.data, &format!("origin/{b}"), &dir))
             .collect();
-        if let Some(branch) = controller::last_branch(&holding, self.issue.day, 1, rig, None) {
-            let out = ctx.work.join(format!("part1-{rig}"));
-            extract(&ctx.data, &format!("origin/{branch}"), &dir, &out)?;
-            log(self.cfg, &format!("{}: {rig} starts from its part 1 crate on {branch}", self.item()));
-            return Ok(Some(out.join(&dir)));
-        }
-        let on_main = ctx.data.join(&dir);
-        Ok(on_main.is_dir().then_some(on_main))
+        Ok(controller::last_branch(&holding, self.issue.day, 1, rig, None))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1206,6 +1246,7 @@ impl Part<'_> {
         prompt: &str,
         ts: u64,
         layers: &Layers,
+        base: &str,
     ) -> Result<Seat, String> {
         let run_dir = records.join(&rig.name);
         fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
@@ -1238,6 +1279,7 @@ impl Part<'_> {
             flags,
             layers_dir,
             recipe: layers.hashes.recipe.clone(),
+            base: base.to_string(),
         })
     }
 
@@ -1266,7 +1308,7 @@ impl Part<'_> {
         ctx: &Ctx,
         gh: &GhCli,
     ) -> Result<Checked, String> {
-        let (data, base, input) = (&ctx.data, ctx.base.as_str(), ctx.input.as_str());
+        let (data, base, input) = (&ctx.data, seat.base.as_str(), ctx.input.as_str());
         let mut out = Checked { run: run.cloned(), ..Checked::default() };
         let cargo = DockerCargo {
             ws: &seat.ws,
@@ -1340,7 +1382,7 @@ impl Part<'_> {
             return Ok(out);
         }
         let path = GatePath { name: "suite", failed: &[] };
-        let commit = self.push(seat, data, base, &branch, Some(&answer), run, "suite-passed", Some(path.name), path.failed)?;
+        let commit = self.push(seat, data, &branch, Some(&answer), run, "suite-passed", Some(path.name), path.failed)?;
         let comment = puzzle_result(&report, &seat.rig.name, self.issue.part, &branch, base, &commit, &answer)
             .ok_or("the result comment does not round-trip")?;
         let posted = post_result_with_retry(gh, self.number, &comment, &mut std::thread::sleep).map_err(|e| e.to_string())?;
@@ -1353,7 +1395,7 @@ impl Part<'_> {
     }
 
     /// Commits the rig's crate, its record and its run directory on `branch`
-    /// from `base`, pushes it, and returns the commit. The record says how
+    /// from the seat's base, pushes it, and returns the commit. The record says how
     /// the answer goes to the gate, or, for an answer that does not, what
     /// checking it found. The branch belongs to the one run, so a later push
     /// of the same run (an answer another rig comes to share) replaces it.
@@ -1362,7 +1404,6 @@ impl Part<'_> {
         &self,
         seat: &Seat,
         data: &Path,
-        base: &str,
         branch: &str,
         answer: Option<&str>,
         run: Option<&RunResult>,
@@ -1371,15 +1412,30 @@ impl Part<'_> {
         failed: &[String],
     ) -> Result<String, String> {
         let rig = &seat.rig.name;
-        git(data, &["checkout", "-q", "-f", "-B", branch, base])?;
+        git(data, &["checkout", "-q", "-f", "-B", branch, &seat.base])?;
         git(data, &["clean", "-fdq"])?;
         let dest_rel = self.crate_dir(rig);
         let dest = data.join(&dest_rel);
+        // The explainer's files at the crate's path belong to the explainer:
+        // the branch carries them unchanged from its base, whatever the
+        // workspace held.
+        let mut explainer = Vec::new();
+        for f in EXPLAINER_FILES {
+            if fs::symlink_metadata(dest.join(f)).is_ok_and(|m| m.file_type().is_file()) {
+                explainer.push((f, fs::read(dest.join(f)).map_err(|e| e.to_string())?));
+            }
+        }
         if dest.exists() {
             fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
         }
         fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
         copy_crate(&seat.ws, &dest)?;
+        for f in EXPLAINER_FILES {
+            let _ = fs::remove_file(dest.join(f));
+        }
+        for (f, bytes) in &explainer {
+            fs::write(dest.join(f), bytes).map_err(|e| e.to_string())?;
+        }
         // The run's stream, rendered as the numbered transcript (docs/plan.md#record).
         let stream = fs::read_to_string(seat.run_dir.join(controller::runner::STREAM_FILE)).unwrap_or_default();
         fs::write(dest.join(controller::transcript::TRANSCRIPT_FILE), controller::transcript::render(&stream))
@@ -1633,6 +1689,9 @@ fn read_regular(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The explainer's files at a rig's crate path, never the rig's.
+const EXPLAINER_FILES: [&str; 2] = ["DECISION.md", "README.md"];
+
 /// Does the workspace hold a crate: the cargo manifest at its root, which
 /// the task contract asks for?
 fn has_crate(ws: &Path) -> bool {
@@ -1748,7 +1807,8 @@ fn release_binary(dir: &Path) -> Option<PathBuf> {
 /// Copies a rig's crate: every `Cargo.toml` and `Cargo.lock`, and every file
 /// under a `src/` or `tests/` directory, as the data diode toward hasami
 /// allows, and the rig's `PLAN.md` at the root (docs/plan.md#task-contract).
-/// `target/`, hidden directories and symlinks are skipped.
+/// `target/`, `vendor/`, hidden directories and symlinks are skipped, so a
+/// copy of the vendored dependency set never reaches the pushed crate.
 fn copy_crate(from: &Path, to: &Path) -> Result<(), String> {
     fn walk(dir: &Path, rel: &Path, to: &Path, in_code: bool) -> Result<(), String> {
         let top = rel.as_os_str().is_empty();
@@ -1758,7 +1818,7 @@ fn copy_crate(from: &Path, to: &Path) -> Result<(), String> {
             let Ok(meta) = fs::symlink_metadata(e.path()) else { continue };
             let rel = rel.join(&name);
             if meta.is_dir() {
-                if name_s == "target" || name_s.starts_with('.') {
+                if name_s == "target" || name_s == "vendor" || name_s.starts_with('.') {
                     continue;
                 }
                 walk(&e.path(), &rel, to, in_code || name_s == "src" || name_s == "tests")?;
@@ -1877,6 +1937,9 @@ mod tests {
             ("day05/tests/ex.rs", ""),
             ("target/release/day05", "bin"),
             (".git/config", ""),
+            ("vendor/dep/Cargo.toml", "[package]"),
+            ("vendor/dep/src/lib.rs", "pub fn a() {}"),
+            ("DECISION.md", "the rig's own"),
         ] {
             let path = from.join(p);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1888,7 +1951,7 @@ mod tests {
         for p in ["Cargo.toml", "Cargo.lock", "PLAN.md", "day05/Cargo.toml", "day05/src/main.rs", "day05/tests/ex.rs"] {
             assert!(to.join(p).is_file(), "{p}");
         }
-        for p in ["CLAUDE.md", "target", ".git", "day05/PLAN.md"] {
+        for p in ["CLAUDE.md", "target", ".git", "day05/PLAN.md", "vendor", "DECISION.md"] {
             assert!(!to.join(p).exists(), "{p}");
         }
     }
