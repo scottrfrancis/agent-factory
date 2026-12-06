@@ -1,14 +1,21 @@
-//! The `aoc-publish` helper. It takes no arguments. From the clock it finds
-//! the day whose publication is due (the day that ended at the last unlock),
-//! writes that day's records and the scoreboard with answers to the data
-//! repo, and opens the day's PR in the public repo through the filter. It
-//! prints one validated word: the outcome, or `leak` or `failed`.
+//! The `aoc-publish` helper. Its arguments are a fixed allow list: none for
+//! the nightly run, which publishes the day that ended at the last unlock, or
+//! `backfill D` for a past day that is over, `D` from 1 to 25 (`5` or `05`).
+//! It reads the day from what the factory keeps: each line's newest run
+//! record on the data repo's `main` and the answers hasami's ledger records
+//! as accepted. It writes the scoreboard with answers to the data repo, and
+//! opens the day's PR in the public repo through the filter with every `src/`
+//! of each passing line `config/publish.toml` names and the scoreboard
+//! without answers. It prints one validated word: the outcome, `usage`,
+//! `leak` or `failed`.
 //!
 //! Environment, from `~/.config/agent-factory/env`: `AOC_DATA_DIR` (a
 //! checkout of the data repo), `AF_PUBLIC_DIR` (a checkout of the public
 //! repo, used only for publishing), and optionally `AF_HOME` (default
-//! `~/af`), which holds `STOP`, the day's records in
-//! `records/day-NN.jsonl`, and the staging area under `publish/`.
+//! `~/af`), which holds `STOP`, the gate's `ledger.txt` and the staging area
+//! under `publish/`, `AF_PUBLISH_CONFIG` (default
+//! `$AF_PUBLIC_DIR/config/publish.toml`), and `AF_NOW`, unix seconds that
+//! stand in for the clock.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -16,17 +23,15 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aoc_publish::{
-    Config, Error, Outcome, PUBLIC_REPO, PublicRepo, Solution, accepted_answers, due_day, run,
-    write_private,
+    Config, DayRuns, Error, Outcome, PUBLIC_REPO, PublicRepo, Request, Solution, parse_lines, run, write_board,
 };
-use factory_core::{Scoreboard, read_records};
 
 fn main() -> ExitCode {
-    if std::env::args().len() > 1 {
+    let Some(request) = Request::parse_os(std::env::args_os().skip(1).collect()) else {
         println!("usage");
         return ExitCode::from(2);
-    }
-    match publish() {
+    };
+    match publish(request) {
         Ok(outcome) => {
             println!("{}", word(outcome));
             ExitCode::SUCCESS
@@ -54,56 +59,64 @@ fn word(outcome: Outcome) -> &'static str {
     }
 }
 
-fn publish() -> Result<Outcome, Error> {
+fn publish(request: Request) -> Result<Outcome, Error> {
     let home = std::env::var("HOME").map_err(|_| setup("HOME is not set"))?;
     let af = std::env::var("AF_HOME").map_or_else(|_| Path::new(&home).join("af"), PathBuf::from);
     let config = Config::new(af.join("publish"), af.clone());
     if poller::stop_requested(&af) {
         return Ok(Outcome::Stopped);
     }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| setup("the clock is before 1970"))?
-        .as_secs() as i64;
-    let Some(day) = due_day(now) else {
+    let now = now()?;
+    let Some(day) = request.day(now) else {
         return Ok(Outcome::DayNotOver);
     };
-    let data = Git { checkout: PathBuf::from(env("AOC_DATA_DIR")?) };
+
+    // Everything is read before anything is written.
     let public = Git { checkout: PathBuf::from(env("AF_PUBLIC_DIR")?) };
-
-    let records = read_records(&af.join("records").join(format!("day-{day:02}.jsonl")))
-        .map_err(|e| Error::Io(e.to_string()))?;
-
-    // The private side: records and the scoreboard with answers.
+    let lines_path = std::env::var("AF_PUBLISH_CONFIG")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| public.checkout.join("config/publish.toml"), PathBuf::from);
+    let lines = parse_lines(&read(&lines_path)?)?;
+    let ledger = read(&af.join("ledger.txt"))?;
+    let data = Git { checkout: PathBuf::from(env("AOC_DATA_DIR")?) };
     data.git(&["pull", "--ff-only", "--quiet"])?;
-    write_private(&data.checkout, day, &records)?;
-    let day_dir = format!("2026/day-{day:02}");
-    if !data.git(&["status", "--porcelain", "--", &day_dir])?.is_empty() {
-        data.git(&["add", "--", &day_dir])?;
-        let message = format!("data: day {day} records and scoreboard");
-        data.git(&["commit", "--quiet", "-m", &message, "--", &day_dir])?;
+    let runs = DayRuns::read(&data.checkout, day, &ledger)?;
+
+    // The private side: the scoreboard with answers.
+    write_board(&data.checkout, day, &runs.render(true))?;
+    let board_path = format!("2026/day-{day:02}/scoreboard.md");
+    if !data.git(&["status", "--porcelain", "--", &board_path])?.is_empty() {
+        data.git(&["add", "--", &board_path])?;
+        let message = format!("data: day {day} scoreboard");
+        data.git(&["commit", "--quiet", "-m", &message, "--", &board_path])?;
         data.git(&["push", "--quiet"])?;
     }
 
-    // The public side: each passing rig's crate, through the filter.
-    let issue = format!("day-{day:02}");
-    let mut rigs: Vec<String> = records
-        .iter()
-        .filter(|r| r.issue_id == issue && r.verdict.as_deref() == Some("accepted"))
-        .map(|r| r.rig.clone())
-        .collect();
-    rigs.sort();
-    rigs.dedup();
-    let solutions: Vec<Solution> = rigs
+    // The public side: every src/ of each passing named line, through the filter.
+    let solutions: Vec<Solution> = runs
+        .passing()
         .into_iter()
+        .filter(|rig| lines.contains(rig))
         .map(|rig| {
-            let crate_dir = data.checkout.join("2026/rigs").join(&rig).join(&issue);
+            let crate_dir = data.checkout.join("2026/rigs").join(&rig).join(format!("day-{day:02}"));
             Solution { rig, crate_dir }
         })
         .collect();
-    let board = Scoreboard::from_records(&records).render(false);
-    let answers = accepted_answers(&records);
-    run(&public, &config, now, day, &solutions, &board, &answers)
+    run(&public, &config, now, day, &solutions, &runs.render(false), &runs.accepted_answers())
+}
+
+/// `AF_NOW` when set, else the system clock, in unix seconds.
+fn now() -> Result<i64, Error> {
+    if let Ok(v) = std::env::var("AF_NOW") {
+        return v.parse().map_err(|_| setup("AF_NOW is not unix seconds"));
+    }
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| setup("the clock is before 1970"))?;
+    i64::try_from(since.as_secs()).map_err(|_| setup("the clock is out of range"))
+}
+
+fn read(path: &Path) -> Result<String, Error> {
+    std::fs::read_to_string(path).map_err(|e| setup(&format!("reading {}: {e}", path.display())))
 }
 
 fn env(name: &str) -> Result<String, Error> {
