@@ -238,7 +238,7 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-57 | The floor's model lines fall to 0 when their runs end, and the controller's label shows when the floor was written | [Control Tower](#control-tower) | B-53 | |
 | B-58 | An equivalent cost for the local lines: each row on a local model priced at the lowest hosted price of the same model, from `config/equivalent-prices.toml` | [Record](#record) | B-57 | |
 | B-59 | Every shipped answer needs two lines that agree, and a rejection holds the part, writes a feedback entry on the traveler and restarts every idle line with it | [Controller](#controller) | B-56 | |
-| B-60 | Publishing from the records the factory keeps: passing lines from the gate's results, `src/` from the data repo, `aoc-publish backfill DD`, the binary installed and the job armed | [Publish](#publish) | B-59 | |
+| B-60 | Publishing from the records the factory keeps: passing lines from the run records and the ledger, every `src/` from the data repo, `aoc-publish backfill DD`, the binary installed and the job armed | [Publish](#publish) | B-59 | |
 
 B-10 is configuration, so its tests are smoke checks on hasami.
 
@@ -454,20 +454,21 @@ Tests for B-50 cover an accepted part whose ledger marks `verdict` done and not 
 
 B-60 makes publishing work with the records the factory keeps (Scott, 2026-12-06). Through day 6 `af-publish` published nothing. `aoc-publish` was never installed on hasami, no `af-*` job was armed in OpenClaw, and it read `~/af/records/day-DD.jsonl`, which nothing writes, from a public checkout `AF_PUBLIC_DIR` that was never set. It could also publish only the day that had just ended, so a day it missed was never published.
 
-`aoc-publish` now reads a day from what the factory keeps. A line's answer on a part is right when hasami's `~/af/gate.jsonl` holds a row for that rig, day and part on a live or backfill issue with result `accepted`, whether AoC accepted it or the gate matched it to the ledger. A line's day is passing when it is right on both parts. The public PR copies each passing line's `src/` from the data repo's `main`, at `2026/rigs/<rig>/day-DD/`, for the lines `config/publish.toml` names. Scott chose rigs A to F on 2026-12-06, and line G waits on its own decision. The scoreboard is rendered from the day's run records on the data repo's `main`, `2026/records/day-DD-part-P-iN-<rig>-rR.jsonl`, live and backfill rows only, with the gate's results beside them, and it holds no answer. The private side writes the scoreboard with answers to the data repo, as before.
+`aoc-publish` now reads a day from what the factory keeps. A line's answer on a part is right when its newest run record for that day and part on the data repo's `main`, `2026/records/day-DD-part-P-iN-<rig>-rR.jsonl` with the highest issue and then the highest run, holds the answer hasami's ledger records as accepted for that day and part. A rerun counts like a live run, since the gate answers it from the same ledger, and dry runs keep their records under `dryrun/`. `gate.jsonl` decides nothing here: it holds an accepted row only for the line the gate submitted, because the gate closes the issue on acceptance and checks no later result. A line's day is passing when it is right on both parts. The public PR copies, for each passing line that `config/publish.toml` names, every `src/` directory under its crate on the data repo's `main`, `2026/rigs/<rig>/day-DD/`, at its path below the crate, such as `common/src/` and `day04/src/`, and nothing under `vendor/` or `target/`; the crates are Cargo workspaces, and day 1's still hold vendored copies of third-party crates. Scott chose rigs A to F on 2026-12-06, and line G waits on its own decision. The scoreboard lists, for each line, its newest run on each part with its mode, wall time, tokens, cost and whether it was right, and it holds no answer. The private side writes the scoreboard with answers to the data repo, as before.
 
 `aoc-publish backfill DD` publishes a past day that is over and not yet published, with the same output as the nightly run. It takes only a day from 1 to 25 and refuses one that is not over. The nightly run, with no arguments, publishes the day that has just ended, as before. Both answer `already-exists` when the day's PR is open or merged. The public checkout is `~/af/public`, a clone of the public repo kept apart from the checkout the gate runs from, and `AF_PUBLIC_DIR` names it in hasami's env file. The gate's deploy installs `aoc-publish` with `aoc-gate` and `aoc-intake`. The filter is unchanged: it copies only `src/` and the scoreboard, and fails the PR if any accepted answer appears in what it would publish. The `af-publish` job is armed in OpenClaw once Scott gives the go.
 
-Tests for B-60 use a fixture data repo, a fixture `gate.jsonl` and a fake `gh`. They cover:
+Tests for B-60 use a fixture data repo, a fixture ledger and a fake `gh`. They cover:
 
 - a line right on both parts, published, and a line right on part 1 only, not;
-- a rerun's or a dry run's accepted row not counting for the day;
+- a line whose newest run on a part is a rerun with the accepted answer, counted right, and a line whose older run was right and whose newest run is wrong, not;
+- a crate laid out as a workspace, with every `src/` copied at its path and nothing under `vendor/`, `target/` or `tests/`, and no `Cargo.toml` or `PLAN.md`;
 - a line not named in `config/publish.toml` left out of the code but shown on the scoreboard;
-- the scoreboard rendered from the data repo's records without an answer;
+- the scoreboard showing each line's newest run per part, with its mode and whether it was right, and no answer;
 - `backfill DD` publishing a past day, refusing a day not over and a day outside 1 to 25, and answering `already-exists` for a day whose PR exists;
 - the nightly run publishing only the day just ended;
 - an accepted answer planted in a solution's `src/`, failing as `leak` with nothing published;
-- a missing `gate.jsonl` or data checkout, failing with nothing published.
+- a missing ledger or data checkout, failing with nothing published.
 
 ### Dry run
 
