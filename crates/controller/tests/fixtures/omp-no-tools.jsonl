@@ -1,0 +1,26 @@
+{"type":"session","version":3,"id":"01a24cff-03ba-7378-bc4b-5c242cb191ca","timestamp":"2026-12-06T20:15:10.778Z","cwd":"/tmp","additionalDirectories":["/home/scott/workspace"]}
+{"type":"agent_start"}
+{"type":"turn_start"}
+{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Reply with the single word OK."}],"attribution":"user","timestamp":1796588111158}}
+{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Reply with the single word OK."}],"attribution":"user","timestamp":1796588111158}}
+{"type":"message_start","message":{"role":"assistant","content":[{"type":"thinking","thinking":"The","thinkingSignature":"reasoning_content","summary":false}],"api":"openai-completions","provider":"llama.cpp","model":"qwen3.6-35b-a3b-mtp","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":1796588111196,"responseId":"chatcmpl-XilTal1UbyjaZqEnkJDJwvUJ5hy55x6z"}}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":0}}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"The"}}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" user"}}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" wants"}}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" me"}}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" to"}}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" reply"}}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" with"}}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" just"}}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" \""}}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"OK"}}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"\"."}}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"\n"}}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","contentIndex":0,"content":"The user wants me to reply with just \"OK\".\n"}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":1}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"OK"}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":1,"content":"OK"}}
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"The user wants me to reply with just \"OK\".\n","thinkingSignature":"reasoning_content","summary":false},{"type":"text","text":"OK"}],"api":"openai-completions","provider":"llama.cpp","model":"qwen3.6-35b-a3b-mtp","usage":{"input":3005,"output":16,"cacheRead":0,"cacheWrite":0,"totalTokens":3021,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":1796588111196,"responseId":"chatcmpl-XilTal1UbyjaZqEnkJDJwvUJ5hy55x6z","duration":10024.456606,"ttft":9736.305767,"completedAt":1796588121221}}
+{"type":"turn_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"The user wants me to reply with just \"OK\".\n","thinkingSignature":"reasoning_content","summary":false},{"type":"text","text":"OK"}],"api":"openai-completions","provider":"llama.cpp","model":"qwen3.6-35b-a3b-mtp","usage":{"input":3005,"output":16,"cacheRead":0,"cacheWrite":0,"totalTokens":3021,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":1796588111196,"responseId":"chatcmpl-XilTal1UbyjaZqEnkJDJwvUJ5hy55x6z","duration":10024.456606,"ttft":9736.305767},"toolResults":[]}
+{"type":"agent_end","messages":[{"role":"user","content":[{"type":"text","text":"Reply with the single word OK."}],"attribution":"user","timestamp":1796588111158},{"role":"assistant","content":[{"type":"thinking","thinking":"The user wants me to reply with just \"OK\".\n","thinkingSignature":"reasoning_content","summary":false},{"type":"text","text":"OK"}],"api":"openai-completions","provider":"llama.cpp","model":"qwen3.6-35b-a3b-mtp","usage":{"input":3005,"output":16,"cacheRead":0,"cacheWrite":0,"totalTokens":3021,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":1796588111196,"responseId":"chatcmpl-XilTal1UbyjaZqEnkJDJwvUJ5hy55x6z","duration":10024.456606,"ttft":9736.305767}],"isTerminal":true,"yielded":true}
