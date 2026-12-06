@@ -235,6 +235,7 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-54 | The `omp` harness: the runner's argv with web tools off and an overlay config, pi's parser for its stream, its version and adapters, and rig G in `config/rigs.toml` | [Line G](#line-g-on-bladerunner14) | B-53 | |
 | B-55 | The remote runner: rig G's seats run on BladeRunner14 through the forced command `af-remote`, with its rig and model containers on an internal network | [Line G](#line-g-on-bladerunner14) | B-54 | |
 | B-56 | A rerun limited to named rigs: `rig:` labels, the earlier suite, no validator and no explainer | [Line G](#line-g-on-bladerunner14) | B-55 | |
+| B-57 | The floor's model lines fall to 0 when their runs end, and the controller's label shows when the floor was written | [Control Tower](#control-tower) | B-53 | |
 
 B-10 is configuration, so its tests are smoke checks on hasami.
 
@@ -604,6 +605,10 @@ B-53 raises alarms on spend and on run time (Scott, 2026-12-06). The plan promis
 A seat of a key is the rig that holds it, the validator or the explainer, and the controller exports `af_run_active` for the explainer while its container runs. A query that fails raises nothing and is logged, and three failed runs in a row raise `alarms blind` (`high`).
 
 Tests for B-53 run the helper against a fake `curl` that answers Prometheus queries from files and a fake `openclaw` that logs each message. They cover each rule raising at its threshold and not below it, with its priority and its response in the message; an alarm that holds over later runs posting nothing more until it clears and then posting its clear, and a `high` one posting again after 12 hours; a key at 80% raising the `high` budget alarm without posting the 50% one again; spend outside its purpose raising only while no seat of that key runs; a slow-run alarm only for a rig with five rows, from the exported quantiles; a failed query raising nothing, and three failed runs in a row raising `alarms blind`; the state file surviving a restart, so that nothing posts twice; thresholds read from `config/alarms.toml`; and the controller exporting `af_rig_wall_seconds` for 0.5 and 0.9 from a fixture `puzzle.jsonl`, `af_line_stopped` while `STOP` exists, and `af_run_active` for a running explainer.
+
+B-57 keeps the floor's model lines current and shows when the floor was written (Scott, 2026-12-06). A backend's tokens per minute was set only while one of its runs was live, and kept its last value after the run ended. Twelve hours after day 6's last run, dev's floor still held 113,086 tokens a minute on `anthropic` and 304,796 on `devai-ollama`, so those lines stayed drawn at their peak width, and a browser tab showed line A's path busy while nothing ran. On every write the controller sets each backend in `BACKENDS` to the sum over its live runs, which is 0 when it has none. The controller's label ends with the time of the write in Pacific time, as in `Controller · dev · idle · as of 12:58`, and `factory-core`'s label pattern accepts that ending, so a panel that has stopped refreshing shows how old it is.
+
+Tests for B-57 cover a backend whose last run ended, written as 0 on the next pass; two live runs on one backend summed, then one of them ending; a rig's line at 0 after its run ends; the controller's label ending with `as of HH:MM` in Pacific time on an idle pass and on a working one; and the label pattern accepting that ending and rejecting a malformed time.
 
 ## Stopping the line and alerts
 
