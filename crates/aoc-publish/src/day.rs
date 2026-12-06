@@ -1,12 +1,15 @@
 //! A day as the factory keeps it: each line's newest run record on each part,
 //! from the data repo's `2026/records/`, checked against the answers hasami's
-//! ledger records as accepted.
+//! ledger records as accepted. Each row is read as plain JSON and only the
+//! fields publishing uses are taken (B-61), so the explainer's and the plan
+//! check's fields, objects, arrays and `null` numbers do not fail a day.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use factory_core::{RunRecord, read_records};
+use factory_core::record::MODES;
+use serde_json::Value;
 
 use crate::Error;
 
@@ -75,11 +78,67 @@ pub fn ledger_answers(ledger: &str, day: u8) -> [Option<String>; 2] {
     answers.map(Option::flatten)
 }
 
+/// What publishing takes from one row of a run record: the fields the board
+/// and the rightness check use. Every other field is left unread, and a
+/// `null`, missing or mistyped value is `None`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Row {
+    /// One of the factory's [`MODES`]; any other word is `None`, so only a
+    /// known word reaches the public board.
+    pub mode: Option<String>,
+    pub answer: Option<String>,
+    pub wall_seconds: Option<f64>,
+    pub tokens_input: Option<u64>,
+    pub tokens_output: Option<u64>,
+    pub cost_usd: Option<f64>,
+}
+
+impl Row {
+    /// Reads one line of a record file. A line that is not a JSON object is
+    /// an error.
+    pub fn parse(line: &str) -> Result<Row, String> {
+        let Value::Object(row) = serde_json::from_str(line).map_err(|e| e.to_string())? else {
+            return Err("not a JSON object".into());
+        };
+        let text = |key: &str| row.get(key).and_then(Value::as_str);
+        let count = |key: &str| row.get(key).and_then(Value::as_u64);
+        let amount = |key: &str| row.get(key).and_then(Value::as_f64);
+        Ok(Row {
+            mode: text("mode").filter(|m| MODES.contains(m)).map(String::from),
+            answer: text("answer").map(String::from),
+            wall_seconds: amount("wall_seconds"),
+            tokens_input: count("tokens_input"),
+            tokens_output: count("tokens_output"),
+            cost_usd: amount("cost_usd"),
+        })
+    }
+}
+
+/// The rows of the record file at `path`, blank lines skipped. A line that
+/// does not read is an error naming the file and the line.
+fn read_rows(path: &Path) -> Result<Vec<Row>, Error> {
+    let text = fs::read_to_string(path).map_err(|e| Error::Io(format!("reading {}: {e}", path.display())))?;
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+        .map(|(i, l)| {
+            Row::parse(l).map_err(|e| {
+                Error::Record(factory_core::Error::RunRecord(format!("{} line {}: {e}", path.display(), i + 1)))
+            })
+        })
+        .collect()
+}
+
+/// A board cell: the value as `show` writes it, or a dash for no value.
+fn cell<T>(value: Option<T>, show: impl FnOnce(T) -> String) -> String {
+    value.map_or_else(|| "-".to_string(), show)
+}
+
 /// One line's newest run on one part.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Run {
     pub name: RecordName,
-    pub record: RunRecord,
+    pub record: Row,
     /// The run's answer is the one the ledger records as accepted.
     pub right: bool,
 }
@@ -95,8 +154,8 @@ pub struct DayRuns {
 impl DayRuns {
     /// Keeps, of `records`, the newest of `day` for each rig and part: the
     /// highest issue, then the highest run.
-    pub fn new(day: u8, records: Vec<(RecordName, RunRecord)>, answers: [Option<String>; 2]) -> DayRuns {
-        let mut newest: BTreeMap<(String, u8), (RecordName, RunRecord)> = BTreeMap::new();
+    pub fn new(day: u8, records: Vec<(RecordName, Row)>, answers: [Option<String>; 2]) -> DayRuns {
+        let mut newest: BTreeMap<(String, u8), (RecordName, Row)> = BTreeMap::new();
         for (name, record) in records.into_iter().filter(|(n, _)| n.day == day) {
             let key = (name.rig.clone(), name.part);
             let newer = newest.get(&key).is_none_or(|(old, _)| (name.issue, name.run) > (old.issue, old.run));
@@ -130,10 +189,8 @@ impl DayRuns {
                     continue;
                 }
                 let path = entry.path();
-                let row = read_records(&path)
-                    .map_err(Error::Record)?
-                    .pop()
-                    .ok_or_else(|| Error::Io(format!("{} holds no row", path.display())))?;
+                let row =
+                    read_rows(&path)?.pop().ok_or_else(|| Error::Io(format!("{} holds no row", path.display())))?;
                 records.push((name, row));
             }
         }
@@ -163,8 +220,9 @@ impl DayRuns {
     }
 
     /// The scoreboard: each line's newest run on each part, with its mode,
-    /// wall time, tokens, cost and whether it was right. Answers appear only
-    /// when `with_answers` is true.
+    /// wall time, tokens, cost and whether it was right, and a dash for a
+    /// value the row does not hold. Answers appear only when `with_answers`
+    /// is true.
     pub fn render(&self, with_answers: bool) -> String {
         let mut out = format!(
             "# Day {} scoreboard\n\n\
@@ -178,15 +236,15 @@ impl DayRuns {
         for run in &self.runs {
             let r = &run.record;
             out.push_str(&format!(
-                "| {} | {} | {} | {} | {:.0} | {} | {} | ${:.2} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} |",
                 run.name.rig,
                 run.name.part,
-                r.mode,
+                r.mode.as_deref().unwrap_or("-"),
                 if run.right { "right" } else { "wrong" },
-                r.wall_seconds,
-                r.tokens_input,
-                r.tokens_output,
-                r.cost_usd,
+                cell(r.wall_seconds, |w| format!("{w:.0}")),
+                cell(r.tokens_input, |t| t.to_string()),
+                cell(r.tokens_output, |t| t.to_string()),
+                cell(r.cost_usd, |c| format!("${c:.2}")),
             ));
             if with_answers {
                 out.push_str(&format!(" {} |", r.answer.as_deref().unwrap_or("-")));
@@ -205,8 +263,20 @@ mod tests {
         RecordName { day: 5, part, issue, run, rig: rig.into() }
     }
 
-    fn record(rig: &str, wall: f64, answer: Option<&str>) -> RunRecord {
-        RunRecord {
+    fn record(_rig: &str, wall: f64, answer: Option<&str>) -> Row {
+        Row {
+            mode: Some("live".into()),
+            answer: answer.map(String::from),
+            wall_seconds: Some(wall),
+            tokens_input: Some(1234),
+            tokens_output: Some(567),
+            cost_usd: Some(1.5),
+        }
+    }
+
+    /// A row as the factory's own writer emits it.
+    fn factory_row(rig: &str, wall: f64, answer: Option<&str>) -> String {
+        let r = factory_core::RunRecord {
             rig: rig.into(),
             issue_kind: "puzzle".into(),
             issue_id: "day-05".into(),
@@ -219,8 +289,19 @@ mod tests {
             cost_usd: 1.5,
             answer: answer.map(String::from),
             ..Default::default()
-        }
+        };
+        format!("{}\n", r.to_jsonl())
     }
+
+    /// A row with keys `RunRecord` does not know, an object, an array and
+    /// `null` numbers, as the explainer and the plan check leave them.
+    const REAL_ROW: &str = concat!(
+        r#"{"answer":"111","build_seconds":null,"category":"parsing","cost_usd":null,"#,
+        r#""counters":{"edits":12,"reads":{"files":3,"lines":null}},"day":5,"#,
+        r#""failed_examples":[{"name":"ex1","got":"1"},"ex2"],"mode":"rerun","model_seconds":null,"#,
+        r#""plan_missing":[],"principle":"divide","rig":"rig-a","tokens_cached":1000,"#,
+        r#""tokens_input":18303,"tokens_output":null,"verdict":null,"wall_seconds":6101.5}"#
+    );
 
     fn answers() -> [Option<String>; 2] {
         [Some("111".into()), Some("222".into())]
@@ -293,8 +374,8 @@ mod tests {
             (name("rig-a", 2, 12, 9), record("rig-a", 4.0, Some("000"))),
         ];
         let d = DayRuns::new(5, records, answers());
-        let walls: Vec<f64> = d.runs().iter().map(|r| r.record.wall_seconds).collect();
-        assert_eq!(walls, [1.0, 3.0]);
+        let walls: Vec<Option<f64>> = d.runs().iter().map(|r| r.record.wall_seconds).collect();
+        assert_eq!(walls, [Some(1.0), Some(3.0)]);
         assert!(d.runs().iter().all(|r| r.right));
     }
 
@@ -315,8 +396,8 @@ mod tests {
             (name("rig-a", 1, 1, 1), record("rig-a", 1.0, None)),
         ];
         let d = DayRuns::new(5, records, answers());
-        let walls: Vec<f64> = d.runs().iter().map(|r| r.record.wall_seconds).collect();
-        assert_eq!(walls, [1.0, 2.0, 3.0, 4.0]);
+        let walls: Vec<Option<f64>> = d.runs().iter().map(|r| r.record.wall_seconds).collect();
+        assert_eq!(walls, [Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
     }
 
     #[test]
@@ -362,7 +443,7 @@ mod tests {
     #[test]
     fn the_board_lists_each_run_and_holds_answers_only_when_asked() {
         let mut rerun = record("rig-b", 61.4, Some("999"));
-        rerun.mode = "rerun".into();
+        rerun.mode = Some("rerun".into());
         let records = vec![
             (name("rig-a", 1, 1, 1), record("rig-a", 6101.0, Some("111"))),
             (name("rig-b", 2, 3, 1), rerun),
@@ -402,12 +483,12 @@ mod tests {
     fn reading_takes_the_days_record_files_and_skips_other_names() {
         let dir = tmp("read");
         let r = dir.join(RECORDS_DIR);
-        fs::write(r.join("day-05-part-1-i11-rig-a-r1.jsonl"), format!("{}\n", record("rig-a", 7.0, Some("111")).to_jsonl())).unwrap();
-        fs::write(r.join("day-04-part-1-i1-rig-a-r1.jsonl"), format!("{}\n", record("rig-a", 8.0, Some("111")).to_jsonl())).unwrap();
+        fs::write(r.join("day-05-part-1-i11-rig-a-r1.jsonl"), factory_row("rig-a", 7.0, Some("111"))).unwrap();
+        fs::write(r.join("day-04-part-1-i1-rig-a-r1.jsonl"), factory_row("rig-a", 8.0, Some("111"))).unwrap();
         fs::write(r.join("notes.txt"), "not a record\n").unwrap();
         let d = DayRuns::read(&dir, 5, "accepted 5 1 abc 111\n").unwrap();
         assert_eq!(d.runs().len(), 1);
-        assert_eq!(d.runs()[0].record.wall_seconds, 7.0);
+        assert_eq!(d.runs()[0].record.wall_seconds, Some(7.0));
         assert!(d.runs()[0].right);
     }
 
@@ -419,6 +500,83 @@ mod tests {
         let dir = tmp("empty");
         fs::write(dir.join(RECORDS_DIR).join("day-05-part-1-i11-rig-a-r1.jsonl"), "\n").unwrap();
         assert!(DayRuns::read(&dir, 5, "").is_err());
+    }
+
+    #[test]
+    fn a_row_takes_only_the_fields_publishing_uses() {
+        assert_eq!(
+            Row::parse(REAL_ROW),
+            Ok(Row {
+                mode: Some("rerun".into()),
+                answer: Some("111".into()),
+                wall_seconds: Some(6101.5),
+                tokens_input: Some(18303),
+                tokens_output: None,
+                cost_usd: None,
+            })
+        );
+        let full = Row::parse(factory_row("rig-a", 7.0, Some("111")).trim()).unwrap();
+        assert_eq!(full, record("rig-a", 7.0, Some("111")));
+        for mode in MODES {
+            let line = format!(r#"{{"mode":"{mode}"}}"#);
+            assert_eq!(Row::parse(&line).unwrap().mode.as_deref(), Some(*mode), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_null_missing_or_mistyped_value_is_no_value() {
+        for line in [
+            "{}",
+            r#"{"mode":null,"answer":null,"wall_seconds":null,"tokens_input":null,"tokens_output":null,"cost_usd":null}"#,
+            r#"{"mode":"later","answer":7,"wall_seconds":"61","tokens_input":-1,"tokens_output":1.5,"cost_usd":{"usd":1}}"#,
+            r#"{"mode":["live"],"answer":["111"],"wall_seconds":true,"tokens_input":"12","tokens_output":[1],"cost_usd":"1.50"}"#,
+        ] {
+            assert_eq!(Row::parse(line), Ok(Row::default()), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_is_not_a_json_object_does_not_read() {
+        for bad in
+            ["{not json}", "this is not json", "[]", "[{}]", "42", r#""live""#, "null", "{} {}", r#"{"mode":"live"} x"#]
+        {
+            assert!(Row::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_missing_value_shows_a_dash_on_both_boards() {
+        let d = DayRuns::new(5, vec![(name("rig-a", 1, 1, 1), Row::default())], answers());
+        assert!(d.render(false).ends_with("\n| rig-a | 1 | - | wrong | - | - | - | - |\n"), "{}", d.render(false));
+        assert!(d.render(true).ends_with("\n| rig-a | 1 | - | wrong | - | - | - | - | - |\n"), "{}", d.render(true));
+        let partial = Row { tokens_input: Some(18303), cost_usd: Some(6.201), ..Row::default() };
+        let d = DayRuns::new(5, vec![(name("rig-b", 1, 1, 1), partial)], answers());
+        assert!(
+            d.render(false).ends_with("\n| rig-b | 1 | - | wrong | - | 18303 | - | $6.20 |\n"),
+            "{}",
+            d.render(false)
+        );
+    }
+
+    #[test]
+    fn a_real_shaped_record_file_reads_and_its_last_row_is_the_run() {
+        let dir = tmp("real");
+        let first = factory_row("rig-a", 7.0, Some("000"));
+        fs::write(dir.join(RECORDS_DIR).join("day-05-part-1-i11-rig-a-r1.jsonl"), format!("{first}\n{REAL_ROW}\n\n"))
+            .unwrap();
+        let d = DayRuns::read(&dir, 5, "accepted 5 1 abc 111\n").unwrap();
+        assert_eq!(d.runs().len(), 1);
+        assert_eq!(d.runs()[0].record, Row::parse(REAL_ROW).unwrap());
+        assert!(d.runs()[0].right);
+    }
+
+    #[test]
+    fn a_bad_line_after_a_good_row_fails_naming_the_file_and_line() {
+        let dir = tmp("badline");
+        let file = dir.join(RECORDS_DIR).join("day-05-part-1-i11-rig-a-r1.jsonl");
+        fs::write(&file, format!("{REAL_ROW}\n\nthis is not json\n")).unwrap();
+        let e = DayRuns::read(&dir, 5, "").unwrap_err().to_string();
+        assert!(e.contains(&format!("{} line 3:", file.display())), "{e}");
     }
 
     #[test]
