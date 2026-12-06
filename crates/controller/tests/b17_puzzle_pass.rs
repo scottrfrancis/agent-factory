@@ -509,7 +509,7 @@ fn every_rig_in_rigs_toml_and_the_validator_start_once_each_with_their_own_key()
     assert!(!w.log("rigs.log").contains("NOPUZZLE"), "every rig sees puzzle.md with the issue's text");
 
     // Each is a fresh one-shot container running its harness headless with streaming output.
-    let cfg = RigConfig::parse(&fs::read_to_string(repo_root().join("config/rigs.toml")).unwrap()).unwrap();
+    let cfg = RigConfig::parse(&local_rigs(&fs::read_to_string(repo_root().join("config/rigs.toml")).unwrap())).unwrap();
     for rig in &cfg.rigs {
         let line = w
             .log("docker.log")

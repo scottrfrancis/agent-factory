@@ -426,7 +426,10 @@ fn the_seats_events_are_read_from_the_stream_into_its_run_directory() {
     w.run_ok(&[]);
     let stream = fs::read_to_string(w.g_run_dir(12).join("stream.jsonl")).unwrap();
     assert_eq!(stream, STREAM.join("\n") + "\n", "the helper's standard output, line for line");
-    assert!(!w.fake.join("docker.log").exists() || !fs::read_to_string(w.fake.join("docker.log")).unwrap().contains("rig-g"), "rig G never runs on dev");
+    // Dev builds and checks rig G's crate from its work directory, as for every rig; what never
+    // happens on dev is G's harness: no container from its image and no omp command.
+    let docker = fs::read_to_string(w.fake.join("docker.log")).unwrap_or_default();
+    assert!(!docker.lines().any(|l| l.contains("af-puzzle:omp") || l.contains(" omp ")), "rig G's harness never runs on dev: {docker}");
     assert!(!w.fake.join("host-ran").exists());
 }
 

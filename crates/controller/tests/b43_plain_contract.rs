@@ -263,7 +263,7 @@ impl World {
         script(&fake.join("bin/docker"), FAKE_DOCKER, &fake, &remotes);
 
         // The two repositories GitHub would hold.
-        let rigs_toml = fs::read_to_string(repo_root().join("config/rigs.toml")).unwrap();
+        let rigs_toml = local_rigs(&fs::read_to_string(repo_root().join("config/rigs.toml")).unwrap());
         fs::write(af.join("config/rigs.toml"), &rigs_toml).unwrap();
         for (name, file, text) in [
             (DATA, "2026/day-05/input.txt", "21\n"),
@@ -449,8 +449,14 @@ impl World {
     }
 }
 
+/// The rigs that run on dev: every line of `config/rigs.toml` except a rig with a `host`, which
+/// needs B-55's remote runner and its SSH, which these tests do not fake.
+fn local_rigs(text: &str) -> String {
+    text.lines().filter(|l| !l.contains("host = ")).map(|l| format!("{l}\n")).collect()
+}
+
 fn rig_names() -> Vec<String> {
-    let text = fs::read_to_string(repo_root().join("config/rigs.toml")).unwrap();
+    let text = local_rigs(&fs::read_to_string(repo_root().join("config/rigs.toml")).unwrap());
     RigConfig::parse(&text).unwrap().rigs.into_iter().map(|r| r.name).collect()
 }
 
