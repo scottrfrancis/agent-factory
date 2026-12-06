@@ -7,8 +7,9 @@ use std::process::{Command, Stdio};
 
 use crate::{Error, Fetch, Method, Request, Response};
 
-/// The marker curl writes after the body, followed by the status code.
-const STATUS_MARKER: &str = "\n__aoc_client_status__:";
+/// The marker curl writes after the body, followed by the status code. It
+/// holds no newline, so a log of curl's command line keeps it on one line.
+const STATUS_MARKER: &str = "__aoc_client_status__:";
 const TIMEOUT_SECONDS: &str = "30";
 
 /// The arguments after the program name, and the text for curl's stdin.
@@ -136,5 +137,26 @@ mod tests {
     #[test]
     fn cookie_quotes_are_escaped() {
         assert_eq!(config_escape("a\"b\\c"), "a\\\"b\\\\c");
+    }
+
+    #[test]
+    fn no_argument_holds_a_newline_or_an_escape_for_one() {
+        let req = Request {
+            method: Method::Post,
+            url: "https://adventofcode.com/2026/day/7/answer".to_string(),
+            user_agent: "ua".to_string(),
+            cookie: "session=x".to_string(),
+            form: vec![("level".to_string(), "1".to_string())],
+        };
+        let inv = curl_invocation(&req);
+        // A shell's `echo` expands `\n`, so neither may reach a logged command line.
+        assert!(inv.args.iter().all(|a| !a.contains('\n') && !a.contains('\\')), "{:?}", inv.args);
+        assert!(inv.args.iter().any(|a| a == "__aoc_client_status__:%{http_code}"), "{:?}", inv.args);
+    }
+
+    #[test]
+    fn a_newline_before_the_marker_stays_in_the_body() {
+        let out = format!("<p>right</p>\n{STATUS_MARKER}200");
+        assert_eq!(parse_output(&out), Ok(Response { status: 200, body: "<p>right</p>\n".to_string() }));
     }
 }

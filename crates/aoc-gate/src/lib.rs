@@ -45,6 +45,11 @@ pub use workspace::release_binary;
 /// The wrong submissions on one part that stop the line.
 pub const MAX_WRONG_SUBMISSIONS: u32 = 5;
 
+/// The word a puzzle pass prints when its only failure was a merge, and the
+/// result of the record row that logs the failed merge (docs/plan.md#gate).
+/// It is not a verdict word, so no comment can carry it.
+pub const MERGE_FAILED: &str = "merge-failed";
+
 /// Why a gate step failed. A failure that reaches the caller writes no
 /// verdict; the job reports it and the next poll retries.
 #[derive(Debug, thiserror::Error)]
@@ -148,12 +153,23 @@ pub struct PuzzleOutcome {
     pub build_seconds: f64,
     pub run_seconds: f64,
     pub scores: Vec<Score>,
+    /// A merge after acceptance failed. The steps after it still ran, and
+    /// the ledger leaves `merged` undone, so a later pass retries it.
+    pub merge_failed: bool,
 }
 
 impl PuzzleOutcome {
     /// No verdict, nothing submitted, nothing timed.
     pub(crate) fn empty() -> Self {
-        PuzzleOutcome { verdict: None, submitted: false, stopped: false, build_seconds: 0.0, run_seconds: 0.0, scores: Vec::new() }
+        PuzzleOutcome {
+            verdict: None,
+            submitted: false,
+            stopped: false,
+            build_seconds: 0.0,
+            run_seconds: 0.0,
+            scores: Vec::new(),
+            merge_failed: false,
+        }
     }
 }
 

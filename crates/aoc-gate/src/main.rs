@@ -3,7 +3,7 @@
 //! next puzzle result in the data repo. One pass per run. It wires the real
 //! clean container (Docker with the toolchain image and no network), `gh`,
 //! git and `aoc-intake part2 DD` (with the part 1 issue's day) into the library, and prints
-//! one validated word: the verdict, `idle`, `stopped` or `failed`. After each
+//! one validated word: the verdict, `idle`, `stopped`, `merge-failed` or `failed`. After each
 //! pass it rewrites `~/af/status/` for the Control Tower: the line, the job's
 //! last run, and the checked item's state from the verdict word.
 //! A dry-run issue (docs/plan.md#dry-run) is judged against the known answer
@@ -12,6 +12,11 @@
 //! A rerun issue, labelled `rerun` (docs/plan.md#gate), is judged against the
 //! answer the ledger records as accepted, sends nothing to AoC, and runs
 //! `aoc-intake rerun DD 2` after part 1.
+//! Before it takes a pending result, a puzzle pass finishes every accepted
+//! part whose steps after acceptance the ledger does not all mark done, from
+//! its issue, open or closed, with no request to AoC. A failed merge holds
+//! back none of the steps after it and is retried on later passes, and a pass
+//! whose only failure was a merge prints `merge-failed`.
 //!
 //! Environment, from `~/.config/agent-factory/env`: `GH_TOKEN` (the bot
 //! account), `AOC_SESSION` and `AOC_USER_AGENT` for the puzzle path, and
@@ -32,8 +37,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use aoc_client::{Client, Curl, Fetch, Request, Response};
 use aoc_gate::status::{Checked, report};
 use aoc_gate::{
-    BuildChecks, BuildJob, Change, ChangeKind, Checkout, DryRunIntake, DryRunJob, Error, Gate, Github, Intake, Mutant,
-    PuzzleJob, RerunIntake, RunOutput, Sandbox, ThreadComment, known_answer, other_candidates, pending_result,
+    BuildChecks, BuildJob, Change, ChangeKind, Checkout, DryRunIntake, DryRunJob, Error, Gate, Github, Intake,
+    MERGE_FAILED, Mutant, PuzzleJob, RerunIntake, RunOutput, Sandbox, ThreadComment, known_answer, other_candidates,
+    pending_result,
 };
 use factory_core::{BuildIssue, HASAMI_ACCOUNT, PuzzleIssue, SCOTT_ACCOUNT};
 use serde_json::Value;
@@ -117,13 +123,13 @@ fn build_pass(env: &Env, checked: &mut Option<(Checked, String)>) -> Result<Stri
         let job = BuildJob { issue: issue.number, id: body.id.clone(), title: issue.title.clone(), result };
         let work = workdir(&env.af, &format!("{}", job.id))?;
         let checks = GitChecks::prepare(&work, &env.image, &job)?;
-        let gh = GhGithub { repo: FACTORY_REPO };
+        let gh = GhGithub { repo: FACTORY_REPO, retries_merge: false };
         let out = gate.check_build(&checks, &gh, &job)?;
         if let Some(v) = &out.verdict {
             *checked = Some((Checked::Build(job.id.clone()), v.result.clone()));
         }
         let _ = fs::remove_dir_all(&work);
-        return Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped));
+        return Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped, false));
     }
     Ok("idle".into())
 }
@@ -132,26 +138,35 @@ fn run_puzzle() -> Result<String, Error> {
     let env = env()?;
     let started = Instant::now();
     let mut checked = None;
-    let result = puzzle_pass(&env, &mut checked);
+    // One listing of every state serves the pass and the nights report: an
+    // accepted part's merge is retried after its issue is closed.
+    let (result, issues) = match list_issues(DATA_REPO, "puzzle", "all") {
+        Ok(issues) => (puzzle_pass(&env, &issues, &mut checked), Some(issues)),
+        Err(_) if poller::stop_requested(&env.af) => (Ok("stopped".to_string()), None),
+        Err(e) => (Err(e), None),
+    };
     show(&env.af, "af-gate-puzzle", &result, checked, started);
-    show_nights(&env.af);
+    if let Some(issues) = &issues {
+        show_nights(&env.af, issues);
+    }
     result
 }
 
-fn puzzle_pass(env: &Env, checked: &mut Option<(Checked, String)>) -> Result<String, Error> {
+fn puzzle_pass(env: &Env, issues: &[Issue], checked: &mut Option<(Checked, String)>) -> Result<String, Error> {
     let gate = Gate::new(env.af.clone());
     if poller::stop_requested(&env.af) {
         return Ok("stopped".into());
     }
-    let issues = list_issues(DATA_REPO, "puzzle", "open")?;
-    for issue in issues {
+    let merge_failed = finish_accepted(&gate, issues)?;
+    for issue in issues.iter().filter(|i| i.open) {
         let Ok((body, dry)) = PuzzleIssue::parse_marked(&issue.author, &issue.body) else { continue };
         let Some(result) = pending_result(&issue.comments) else { continue };
         if result.kind != "puzzle" || result.part != Some(body.part) {
             continue;
         }
         if dry {
-            return dry_run_pass(env, &gate, &issue, &body, result, checked);
+            let out = dry_run_pass(env, &gate, issue, &body, result, checked)?;
+            return Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped, merge_failed));
         }
         let input_path = env.af.join("cache/aoc/2026").join(format!("day-{:02}", body.day)).join("input.txt");
         let input = fs::read_to_string(&input_path).map_err(|e| host(&format!("{}: {e}", input_path.display())))?;
@@ -160,7 +175,7 @@ fn puzzle_pass(env: &Env, checked: &mut Option<(Checked, String)>) -> Result<Str
         let work = workdir(&env.af, &format!("day-{:02}", body.day))?;
         git(&work, &["clone", "-q", &format!("https://github.com/{DATA_REPO}.git"), "."])?;
         let sandbox = DockerSandbox { repo: work.clone(), image: env.puzzle_image.clone(), issue: body.clone() };
-        let gh = GhGithub { repo: DATA_REPO };
+        let gh = GhGithub { repo: DATA_REPO, retries_merge: true };
         let out = if issue.labels.iter().any(|l| l == RERUN_LABEL) {
             // A rerun never contacts AoC: its client refuses every request.
             let client = Client::new(NoFetch, "", "agent-factory-gate rerun");
@@ -173,9 +188,36 @@ fn puzzle_pass(env: &Env, checked: &mut Option<(Checked, String)>) -> Result<Str
             *checked = Some((Checked::Part { day: body.day, part: body.part }, v.result.clone()));
         }
         let _ = fs::remove_dir_all(&work);
-        return Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped));
+        return Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped, merge_failed || out.merge_failed));
     }
-    Ok("idle".into())
+    Ok(word(None, false, merge_failed))
+}
+
+/// Finishes every accepted part whose steps after acceptance the ledger does
+/// not all mark done (docs/plan.md#gate), from the result on its issue, open
+/// or closed, that names the accepted commit. It sends nothing to AoC and
+/// starts no container. Returns whether a merge failed.
+fn finish_accepted(gate: &Gate, issues: &[Issue]) -> Result<bool, Error> {
+    let gh = GhGithub { repo: DATA_REPO, retries_merge: true };
+    let mut merge_failed = false;
+    for issue in issues {
+        if issue.labels.iter().any(|l| l == RERUN_LABEL) {
+            continue;
+        }
+        let Ok((body, false)) = PuzzleIssue::parse_marked(&issue.author, &issue.body) else { continue };
+        let Some(result) = gate.unfinished_result(body.day, body.part, &issue.comments) else { continue };
+        let job = PuzzleJob {
+            issue: issue.number,
+            day: body.day,
+            part: body.part,
+            result,
+            input: String::new(),
+            limit: RUN_LIMIT,
+            others: Vec::new(),
+        };
+        merge_failed |= gate.finish_accepted(&gh, &IntakeBin, &job)?.merge_failed;
+    }
+    Ok(merge_failed)
 }
 
 /// A dry-run issue (docs/plan.md#dry-run): the input and the known answers
@@ -189,7 +231,7 @@ fn dry_run_pass(
     body: &PuzzleIssue,
     result: factory_core::ResultComment,
     checked: &mut Option<(Checked, String)>,
-) -> Result<String, Error> {
+) -> Result<aoc_gate::PuzzleOutcome, Error> {
     let year: u16 = body
         .input
         .split('/')
@@ -206,13 +248,13 @@ fn dry_run_pass(
     let job = PuzzleJob { issue: issue.number, day: body.day, part: body.part, result, input, limit: RUN_LIMIT, others };
     let sandbox = DockerSandbox { repo: work.clone(), image: env.puzzle_image.clone(), issue: body.clone() };
     let client = Client::new(NoFetch, "", "agent-factory-gate dry run");
-    let gh = GhGithub { repo: DATA_REPO };
+    let gh = GhGithub { repo: DATA_REPO, retries_merge: false };
     let out = gate.check_dry_run(&client, &sandbox, &gh, &DryIntakeBin, &DryRunJob { job, year, known })?;
     if let Some(v) = &out.verdict {
         *checked = Some((Checked::DryRun { year, day: body.day, part: body.part }, v.result.clone()));
     }
     let _ = fs::remove_dir_all(&work);
-    Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped))
+    Ok(out)
 }
 
 /// The fetcher of a dry run and a rerun: it refuses every request.
@@ -232,8 +274,7 @@ fn show(af: &Path, job: &str, result: &Result<String, Error>, checked: Option<(C
 }
 
 /// Rewrites `nights` in `~/af/status/` from every live puzzle issue's verdicts, best effort.
-fn show_nights(af: &Path) {
-    let Ok(issues) = list_issues(DATA_REPO, "puzzle", "all") else { return };
+fn show_nights(af: &Path, issues: &[Issue]) {
     let days: Vec<(u8, &[ThreadComment])> = issues
         .iter()
         .filter_map(|i| match PuzzleIssue::parse_marked(&i.author, &i.body) {
@@ -244,9 +285,12 @@ fn show_nights(af: &Path) {
     aoc_gate::status::report_nights(af, aoc_gate::status::nights_from_threads(&days));
 }
 
-/// A verdict word from the fixed list, or `stopped` or `idle`.
-fn word(verdict: Option<&str>, stopped: bool) -> String {
+/// A verdict word from the fixed list, or `stopped` or `idle`. A pass whose
+/// only failure was a merge prints `merge-failed` in place of the verdict
+/// word, which is already on the issue, so the failed merge is not missed.
+fn word(verdict: Option<&str>, stopped: bool, merge_failed: bool) -> String {
     match verdict {
+        _ if merge_failed && !stopped => MERGE_FAILED.into(),
         Some(w) if factory_core::thread::VERDICT_RESULTS.contains(&w) && !stopped => w.to_string(),
         Some(w) if factory_core::thread::VERDICT_RESULTS.contains(&w) => format!("{w} stopped"),
         _ if stopped => "stopped".into(),
@@ -258,6 +302,8 @@ fn word(verdict: Option<&str>, stopped: bool) -> String {
 
 struct Issue {
     number: u64,
+    /// The issue's state is `OPEN`. Only an open issue's pending result is taken.
+    open: bool,
     title: String,
     author: String,
     body: String,
@@ -270,12 +316,16 @@ fn list_issues(repo: &str, label: &str, state: &str) -> Result<Vec<Issue>, Error
         "gh",
         &[
             "issue", "list", "--repo", repo, "--label", label, "--state", state, "--limit", "200", "--json",
-            "number,title,body,author,labels,comments",
+            "number,title,body,author,labels,comments,state",
         ],
         None,
         None,
     )?;
-    let v: Value = serde_json::from_str(&text).map_err(|e| host(&format!("gh issue list: {e}")))?;
+    parse_issues(&text)
+}
+
+fn parse_issues(text: &str) -> Result<Vec<Issue>, Error> {
+    let v: Value = serde_json::from_str(text).map_err(|e| host(&format!("gh issue list: {e}")))?;
     let login = |v: &Value| v["author"]["login"].as_str().unwrap_or_default().to_string();
     let mut issues: Vec<Issue> = v
         .as_array()
@@ -284,6 +334,7 @@ fn list_issues(repo: &str, label: &str, state: &str) -> Result<Vec<Issue>, Error
         .filter_map(|i| {
             Some(Issue {
                 number: i["number"].as_u64()?,
+                open: i["state"].as_str() == Some("OPEN"),
                 title: i["title"].as_str()?.to_string(),
                 author: login(i),
                 body: i["body"].as_str()?.to_string(),
@@ -311,6 +362,12 @@ fn list_issues(repo: &str, label: &str, state: &str) -> Result<Vec<Issue>, Error
 
 struct GhGithub {
     repo: &'static str,
+    /// A live puzzle part's merge is retried on later passes until it
+    /// succeeds or the PR is closed (docs/plan.md#gate): the open PR an
+    /// earlier pass opened is reused, and a PR a person merged or closed
+    /// leaves nothing to merge. A build's or a dry run's merge always opens
+    /// a PR.
+    retries_merge: bool,
 }
 
 impl Github for GhGithub {
@@ -320,6 +377,31 @@ impl Github for GhGithub {
     }
 
     fn merge_pr(&self, branch: &str, title: &str) -> Result<(), Error> {
+        let pr = if self.retries_merge { self.branch_pr(branch)? } else { Pr::Absent };
+        let url = match pr {
+            Pr::Open(url) => url,
+            Pr::Closed => return Ok(()),
+            Pr::Absent => self.create_pr(branch, title)?,
+        };
+        // The error names the branch and the PR, which the gate's record logs.
+        cmd("gh", &["pr", "merge", &url, "--repo", self.repo, "--squash", "--delete-branch"], None, None)
+            .map(drop)
+            .map_err(|_| host(&format!("gh pr merge failed: {url} from {branch}")))
+    }
+
+    fn close_issue(&self, issue: u64) -> Result<(), Error> {
+        cmd("gh", &["issue", "close", &issue.to_string(), "--repo", self.repo], None, None).map(drop)
+    }
+
+    fn open_issue(&self, title: &str, body: &str) -> Result<(), Error> {
+        cmd("gh", &["issue", "create", "--repo", self.repo, "--title", title, "--body-file", "-"], None, Some(body))
+            .map(drop)
+    }
+}
+
+impl GhGithub {
+    /// Opens a PR of the branch and returns its URL.
+    fn create_pr(&self, branch: &str, title: &str) -> Result<String, Error> {
         let body = "Checked by the gate in its own clean container.";
         let url = cmd(
             "gh",
@@ -331,16 +413,49 @@ impl Github for GhGithub {
         if !url.starts_with("https://github.com/") {
             return Err(host("gh pr create printed no PR URL"));
         }
-        cmd("gh", &["pr", "merge", &url, "--repo", self.repo, "--squash", "--delete-branch"], None, None).map(drop)
+        Ok(url)
     }
 
-    fn close_issue(&self, issue: u64) -> Result<(), Error> {
-        cmd("gh", &["issue", "close", &issue.to_string(), "--repo", self.repo], None, None).map(drop)
+    /// The newest PR whose head is the branch, in any state.
+    fn branch_pr(&self, branch: &str) -> Result<Pr, Error> {
+        let text = cmd(
+            "gh",
+            &["pr", "list", "--repo", self.repo, "--head", branch, "--state", "all", "--json", "url,state", "--limit", "1"],
+            None,
+            None,
+        )?;
+        parse_pr(&text)
     }
+}
 
-    fn open_issue(&self, title: &str, body: &str) -> Result<(), Error> {
-        cmd("gh", &["issue", "create", "--repo", self.repo, "--title", title, "--body-file", "-"], None, Some(body))
-            .map(drop)
+/// A branch's newest PR.
+#[derive(Debug, PartialEq)]
+enum Pr {
+    /// None yet: the gate opens one.
+    Absent,
+    /// Open, with its URL: an earlier pass opened it and its merge failed.
+    Open(String),
+    /// Merged or closed, by the gate or a person: nothing is left to merge.
+    Closed,
+}
+
+/// Reads `gh pr list --json url,state`. No output, or an empty list, is no
+/// PR yet; `gh pr create` still refuses a second open PR of a branch.
+fn parse_pr(text: &str) -> Result<Pr, Error> {
+    if text.trim().is_empty() {
+        return Ok(Pr::Absent);
+    }
+    let v: Value = serde_json::from_str(text).map_err(|e| host(&format!("gh pr list: {e}")))?;
+    let Some(pr) = v.as_array().ok_or_else(|| host("gh pr list: not an array"))?.first() else {
+        return Ok(Pr::Absent);
+    };
+    match pr["state"].as_str() {
+        Some("OPEN") => match pr["url"].as_str() {
+            Some(url) if url.starts_with("https://github.com/") => Ok(Pr::Open(url.to_string())),
+            _ => Err(host("gh pr list: no PR URL")),
+        },
+        Some("MERGED" | "CLOSED") => Ok(Pr::Closed),
+        _ => Err(host("gh pr list: unknown PR state")),
     }
 }
 
@@ -664,4 +779,51 @@ fn spawn(mut c: Command, program: &str, stdin: Option<&str>) -> Result<(bool, St
 
 fn host(msg: &str) -> Error {
     Error::Host(msg.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_merge_is_the_pass_word_unless_the_line_stopped() {
+        assert_eq!(word(Some("mismatch"), false, true), MERGE_FAILED);
+        assert_eq!(word(Some("accepted"), false, true), MERGE_FAILED);
+        assert_eq!(word(None, false, true), MERGE_FAILED);
+        assert_eq!(word(Some("wrong"), true, true), "wrong stopped");
+        assert_eq!(word(None, true, true), "stopped");
+        assert_eq!(word(Some("mismatch"), false, false), "mismatch");
+        assert_eq!(word(None, false, false), "idle");
+    }
+
+    #[test]
+    fn a_branch_pr_is_absent_open_or_closed() {
+        const URL: &str = "https://github.com/scottrfrancis/agent-factory-data/pull/9";
+        assert_eq!(parse_pr("[]\n").unwrap(), Pr::Absent);
+        assert_eq!(parse_pr("").unwrap(), Pr::Absent);
+        let open = format!(r#"[{{"url":"{URL}","state":"OPEN"}}]"#);
+        assert_eq!(parse_pr(&open).unwrap(), Pr::Open(URL.into()));
+        for state in ["MERGED", "CLOSED"] {
+            let text = format!(r#"[{{"url":"{URL}","state":"{state}"}}]"#);
+            assert_eq!(parse_pr(&text).unwrap(), Pr::Closed, "{state}");
+        }
+        assert!(parse_pr(r#"[{"url":"http://elsewhere.example/pull/9","state":"OPEN"}]"#).is_err());
+        assert!(parse_pr(&format!(r#"[{{"url":"{URL}","state":"LOCKED"}}]"#)).is_err());
+        assert!(parse_pr("not json").is_err());
+    }
+
+    #[test]
+    fn an_issue_is_open_only_when_its_state_says_so() {
+        let issue = |n: u64, author: &str, state: &str| {
+            format!(r#"{{"number":{n},"title":"t",{state}"author":{{"login":"{author}"}},"labels":[],"body":"b","comments":[]}}"#)
+        };
+        let text = format!(
+            "[{},{},{}]",
+            issue(1, SCOTT_ACCOUNT, r#""state":"OPEN","#),
+            issue(2, HASAMI_ACCOUNT, r#""state":"CLOSED","#),
+            issue(3, SCOTT_ACCOUNT, "")
+        );
+        let open: Vec<(u64, bool)> = parse_issues(&text).unwrap().iter().map(|i| (i.number, i.open)).collect();
+        assert_eq!(open, vec![(1, true), (2, false), (3, false)]);
+    }
 }
