@@ -553,8 +553,8 @@ pub fn harness_version(harness: &str, stream: &str, dockerfile: Option<&str>) ->
         .unwrap_or_default()
 }
 
-/// The non-blank lines of every `.rs` file under `dir`, leaving out `target`
-/// and hidden directories. A directory that cannot be read counts 0.
+/// The non-blank lines of every `.rs` file under `dir`, leaving out `target`,
+/// `vendor` and hidden directories. A directory that cannot be read counts 0.
 pub fn lines_of_rust(dir: &std::path::Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
     let mut n = 0;
@@ -562,7 +562,7 @@ pub fn lines_of_rust(dir: &std::path::Path) -> u64 {
         let name = e.file_name().to_string_lossy().into_owned();
         let Ok(t) = e.file_type() else { continue };
         if t.is_dir() {
-            if name != "target" && !name.starts_with('.') {
+            if name != "target" && name != "vendor" && !name.starts_with('.') {
                 n += lines_of_rust(&e.path());
             }
         } else if t.is_file() && name.ends_with(".rs") {
