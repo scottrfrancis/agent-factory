@@ -239,6 +239,7 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-58 | An equivalent cost for the local lines: each row on a local model priced at the lowest hosted price of the same model, from `config/equivalent-prices.toml` | [Record](#record) | B-57 | |
 | B-59 | Every shipped answer needs two lines that agree, and a rejection holds the part, writes a feedback entry on the traveler and restarts every idle line with it | [Controller](#controller) | B-56 | |
 | B-60 | Publishing from the records the factory keeps: passing lines from the run records and the ledger, every `src/` from the data repo, `aoc-publish backfill DD`, the binary installed and the job armed | [Publish](#publish) | B-59 | |
+| B-61 | `aoc-publish` reads the run records as plain JSON, taking only the fields it uses, so the explainer's fields and `null` numbers do not fail a publication | [Publish](#publish) | B-60 | |
 
 B-10 is configuration, so its tests are smoke checks on hasami.
 
@@ -469,6 +470,10 @@ Tests for B-60 use a fixture data repo, a fixture ledger and a fake `gh`. They c
 - the nightly run publishing only the day just ended;
 - an accepted answer planted in a solution's `src/`, failing as `leak` with nothing published;
 - a missing ledger or data checkout, failing with nothing published.
+
+B-61 lets `aoc-publish` read the run records as they are (2026-12-06). Its first backfill of day 1 failed with nothing published: it read each record with the strict `RunRecord` parser, which refuses a field it does not know, and the rows on the data repo carry the explainer's and the plan check's fields, such as `category`, `principle`, `decision_*` and `plan_*`. Some rows also hold `null` where `RunRecord` expects a number. `aoc-publish` reads each row as plain JSON and takes only the fields it uses: `mode`, `answer`, `wall_seconds`, `tokens_input`, `tokens_output` and `cost_usd`, reading `null` or a missing number as no value. A line that is not JSON, or an empty record file, still fails the publication.
+
+Tests for B-61 cover a day whose records carry fields `RunRecord` does not know and `null` numbers, published with the right lines and a scoreboard showing a dash for each missing number; and a record file holding a line that is not JSON, failing with nothing published.
 
 ### Dry run
 
