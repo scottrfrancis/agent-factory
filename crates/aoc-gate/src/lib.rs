@@ -19,10 +19,14 @@
 //!
 //! A dry run ([`Gate::check_dry_run`]) replays a past puzzle: the same rebuild
 //! and run, then a comparison with the known answer in place of a submission.
+//! A rerun ([`Gate::check_rerun`]) does the same against the answer the
+//! ledger records as accepted, and so does any later result on an accepted
+//! part that reaches [`Gate::check_puzzle`].
 
 mod build;
 mod dryrun;
 mod puzzle;
+mod rerun;
 mod state;
 pub mod status;
 mod thread;
@@ -32,6 +36,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub use dryrun::{DryRunIntake, judge, known_answer};
+pub use rerun::RerunIntake;
 pub use build::{crates_changed, out_of_scope};
 pub use state::{LEDGER_FILE, RECORD_FILE, STOP_FILE};
 pub use thread::{ThreadComment, other_candidates, pending_result};
@@ -143,6 +148,13 @@ pub struct PuzzleOutcome {
     pub build_seconds: f64,
     pub run_seconds: f64,
     pub scores: Vec<Score>,
+}
+
+impl PuzzleOutcome {
+    /// No verdict, nothing submitted, nothing timed.
+    pub(crate) fn empty() -> Self {
+        PuzzleOutcome { verdict: None, submitted: false, stopped: false, build_seconds: 0.0, run_seconds: 0.0, scores: Vec::new() }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

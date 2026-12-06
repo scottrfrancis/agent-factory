@@ -9,6 +9,9 @@
 //! A dry-run issue (docs/plan.md#dry-run) is judged against the known answer
 //! in the data repo's `answers.json`, sends nothing to AoC, runs
 //! `aoc-intake dryrun-part2 YYYY DD` after part 1, and leaves the calendar alone.
+//! A rerun issue, labelled `rerun` (docs/plan.md#gate), is judged against the
+//! answer the ledger records as accepted, sends nothing to AoC, and runs
+//! `aoc-intake rerun DD 2` after part 1.
 //!
 //! Environment, from `~/.config/agent-factory/env`: `GH_TOKEN` (the bot
 //! account), `AOC_SESSION` and `AOC_USER_AGENT` for the puzzle path, and
@@ -30,13 +33,15 @@ use aoc_client::{Client, Curl, Fetch, Request, Response};
 use aoc_gate::status::{Checked, report};
 use aoc_gate::{
     BuildChecks, BuildJob, Change, ChangeKind, Checkout, DryRunIntake, DryRunJob, Error, Gate, Github, Intake, Mutant,
-    PuzzleJob, RunOutput, Sandbox, ThreadComment, known_answer, other_candidates, pending_result,
+    PuzzleJob, RerunIntake, RunOutput, Sandbox, ThreadComment, known_answer, other_candidates, pending_result,
 };
 use factory_core::{BuildIssue, HASAMI_ACCOUNT, PuzzleIssue, SCOTT_ACCOUNT};
 use serde_json::Value;
 
 const FACTORY_REPO: &str = "scottrfrancis/agent-factory";
 const DATA_REPO: &str = "scottrfrancis/agent-factory-data";
+/// The label `aoc-intake rerun DD P` gives a rerun's issue (docs/plan.md#gate).
+const RERUN_LABEL: &str = "rerun";
 const DEFAULT_IMAGE: &str = "af-toolchain:stage0";
 /// The puzzle toolchain image, whose vendored crates are the rigs' allowlist.
 const DEFAULT_PUZZLE_IMAGE: &str = "af-puzzle-toolchain:stage0";
@@ -155,10 +160,15 @@ fn puzzle_pass(env: &Env, checked: &mut Option<(Checked, String)>) -> Result<Str
         let work = workdir(&env.af, &format!("day-{:02}", body.day))?;
         git(&work, &["clone", "-q", &format!("https://github.com/{DATA_REPO}.git"), "."])?;
         let sandbox = DockerSandbox { repo: work.clone(), image: env.puzzle_image.clone(), issue: body.clone() };
-        let client = Client::new(Curl, &required("AOC_SESSION")?, &required("AOC_USER_AGENT")?);
         let gh = GhGithub { repo: DATA_REPO };
-        let intake = IntakeBin;
-        let out = gate.check_puzzle(&client, &sandbox, &gh, &intake, &job)?;
+        let out = if issue.labels.iter().any(|l| l == RERUN_LABEL) {
+            // A rerun never contacts AoC: its client refuses every request.
+            let client = Client::new(NoFetch, "", "agent-factory-gate rerun");
+            gate.check_rerun(&client, &sandbox, &gh, &IntakeBin, &job)?
+        } else {
+            let client = Client::new(Curl, &required("AOC_SESSION")?, &required("AOC_USER_AGENT")?);
+            gate.check_puzzle(&client, &sandbox, &gh, &IntakeBin, &job)?
+        };
         if let Some(v) = &out.verdict {
             *checked = Some((Checked::Part { day: body.day, part: body.part }, v.result.clone()));
         }
@@ -205,12 +215,12 @@ fn dry_run_pass(
     Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped))
 }
 
-/// The dry run's fetcher: it refuses every request.
+/// The fetcher of a dry run and a rerun: it refuses every request.
 struct NoFetch;
 
 impl Fetch for NoFetch {
     fn send(&self, _request: &Request) -> Result<Response, aoc_client::Error> {
-        Err(aoc_client::Error::Transport("a dry run sends no request".to_string()))
+        Err(aoc_client::Error::Transport("a dry run or a rerun sends no request".to_string()))
     }
 }
 
@@ -251,6 +261,7 @@ struct Issue {
     title: String,
     author: String,
     body: String,
+    labels: Vec<String>,
     comments: Vec<ThreadComment>,
 }
 
@@ -259,7 +270,7 @@ fn list_issues(repo: &str, label: &str, state: &str) -> Result<Vec<Issue>, Error
         "gh",
         &[
             "issue", "list", "--repo", repo, "--label", label, "--state", state, "--limit", "200", "--json",
-            "number,title,body,author,comments",
+            "number,title,body,author,labels,comments",
         ],
         None,
         None,
@@ -276,6 +287,12 @@ fn list_issues(repo: &str, label: &str, state: &str) -> Result<Vec<Issue>, Error
                 title: i["title"].as_str()?.to_string(),
                 author: login(i),
                 body: i["body"].as_str()?.to_string(),
+                labels: i["labels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|l| l["name"].as_str().map(str::to_string))
+                    .collect(),
                 comments: i["comments"]
                     .as_array()?
                     .iter()
@@ -338,6 +355,15 @@ impl Intake for IntakeBin {
         // unlock still opens its own day's part 2.
         let bin = std::env::var("AOC_INTAKE_BIN").unwrap_or_else(|_| "aoc-intake".to_string());
         cmd(&bin, &["part2", &format!("{day:02}")], None, None).map(drop)
+    }
+}
+
+impl RerunIntake for IntakeBin {
+    fn run_rerun(&self, day: u8, part: u8) -> Result<(), Error> {
+        // `aoc-intake rerun DD P`, a fixed form whose day and part the gate
+        // took from a validated rerun issue.
+        let bin = std::env::var("AOC_INTAKE_BIN").unwrap_or_else(|_| "aoc-intake".to_string());
+        cmd(&bin, &["rerun", &format!("{day:02}"), &part.to_string()], None, None).map(drop)
     }
 }
 

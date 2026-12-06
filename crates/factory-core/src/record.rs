@@ -16,9 +16,10 @@ use crate::thread::{VERDICT_RESULTS, is_answer};
 pub const INVALID_ANSWER: &str = "invalid-answer";
 
 /// The words a row's `mode` takes: a live night, a backfill of an earlier
-/// day, or a dry run on a past year's puzzle. A dry-run row says so on its
-/// scoreboard line and in its run directory's name, so reports keep it apart.
-pub const MODES: &[&str] = &["live", "backfill", "dry-run"];
+/// day, a rerun of a part AoC already accepted, or a dry run on a past
+/// year's puzzle. A dry-run or rerun row says so on its scoreboard line and in
+/// its run directory's name, so reports keep it apart.
+pub const MODES: &[&str] = &["live", "backfill", "rerun", "dry-run"];
 
 /// One run of one rig on one issue.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -63,7 +64,7 @@ pub struct RunRecord {
     pub build_seconds: f64,
     pub run_seconds: f64,
     pub lines_of_code: u64,
-    /// One of [`MODES`]: `live`, `backfill` or `dry-run`.
+    /// One of [`MODES`]: `live`, `backfill`, `rerun` or `dry-run`.
     pub mode: String,
 }
 
