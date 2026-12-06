@@ -144,7 +144,7 @@ The Rust toolchain lives in the build image and the gate image, and neither host
 
 ## Bootstrap: the factory builds itself
 
-The factory's first instantiation builds the factory ([ADR-0011](decisions/ADR-0011-factory-builds-itself.md)). Only a seed is built by hand. Every other component arrives as a build issue in the public repo and goes through the same loop as a puzzle: dev's validator writes the acceptance tests from the spec, a solver rig writes the code, dev comments the result, and hasami rebuilds, checks and merges. This is compiler bootstrapping, with a hand-built stage 0 that the system replaces with its own output. The seed retires one piece at a time as the components that replace it merge, following Martin Fowler's Strangler Fig.
+The factory's first instantiation builds the factory ([ADR-0011](decisions/ADR-0011-factory-builds-itself.md)). Only a seed is built by hand. Every other component arrives as a build issue in the public repo and goes through the same loop as a puzzle: dev's validator writes the acceptance tests from the spec, a solver rig writes the code, dev comments the result, and hasami rebuilds, checks and merges. This is compiler bootstrapping, with a hand-built stage 0 that the system replaces with its own output. The seed retires one piece at a time as the components that replace it merge, following Martin Fowler's Strangler Fig. B-00 to B-47 were built this way. From B-48 the components are built in a Studio session by Claude Code subagents on Scott's Claude subscription, and the factory runs them on dev and hasami ([ADR-0013](decisions/ADR-0013-builds-on-studio-subagents.md)).
 
 ### Stage 0, built by hand
 
@@ -159,6 +159,8 @@ Scott builds the seed with a Claude Code session on Studio. Later build issues d
 - `seed/studio-watch.sh` on hasami, under a systemd timer every five minutes: the Studio watchdog until B-10's units replace it.
 
 ### How a build issue runs
+
+B-00 to B-47 ran through the loop below. From B-48 the same two roles run as Claude Code subagents in a Studio session on Scott's Claude subscription, so builds spend nothing from the proxy's keys ([ADR-0013](decisions/ADR-0013-builds-on-studio-subagents.md)). The validator subagent, on Sonnet, writes the acceptance tests in a worktree, and they must fail on the base commit. The solver subagent, on Opus, writes the code until the whole workspace passes. Both run the tests on dev in the controller's toolchain container. The session then makes the gate's checks itself (the out-of-scope paths, existing test files unchanged, the whole workspace passing), runs cargo-mutants on the diff, merges a PR and deploys. No build issue is opened, so the controller's build pass stays idle.
 
 The workspace is a checkout of `agent-factory` at `main`, so the repo's own `CLAUDE.md` and `AGENTS.md` carry the contract, and the issue's `spec:` names the section of this plan to build. The rig reaches the LiteLLM proxy and nothing else, as for a puzzle.
 
@@ -238,7 +240,7 @@ The rigs build offline, so the factory's own crates are fixed before B-00 and ve
 
 ### Budget and fallback
 
-Each build issue runs the validator and one solver. The plan estimated $5 to $10 an issue on Opus 5.5, or $60 to $120 for the bootstrap; B-00 to B-02 cost $0.13 to $0.80 each. They run on the Anthropic credit, through the proxy with an API key from the `agent-factory` workspace (AI-018). B-00 is the bootstrap's metering check: once it merges, the workspace's spend in the Console is compared with the proxy's figure. If the built controller and gate have not merged by 18:00 Pacific on Monday 11/30, night one is not armed, and day 1 runs later as a backfill, which the Rigs section counts as clean as a live run.
+Each build issue runs the validator and one solver. The plan estimated $5 to $10 an issue on Opus 5.5, or $60 to $120 for the bootstrap; B-00 to B-02 cost $0.13 to $0.80 each. B-00 to B-47 ran on the Anthropic credit, through the proxy with an API key from the `agent-factory` workspace (AI-018). Later builds run on Scott's Claude subscription and spend nothing from the keys (ADR-0013). B-00 is the bootstrap's metering check: once it merges, the workspace's spend in the Console is compared with the proxy's figure. If the built controller and gate have not merged by 18:00 Pacific on Monday 11/30, night one is not armed, and day 1 runs later as a backfill, which the Rigs section counts as clean as a live run.
 
 ## Components
 
@@ -725,8 +727,8 @@ At the end of the event, a principles survey reads each rig's `principle` and `c
 - The [AoC FAQ](https://adventofcode.com/2025/about) asks that puzzle text and inputs stay out of repositories. Puzzle text, inputs, answers, rig tests built from the examples, the validator's suites, recorded pages and transcripts live only in the private data repo and its issues (ADR-0008). The solution code goes to the public repo: each passing solution's `src/`, once the day is over. This repo's `.gitignore` excludes `puzzle.md`, `input.txt`, the cache and run directories.
 - The factory submits with an AoC account linked to hasami's GitHub account, which sits on no private leaderboard ([ADR-0004](decisions/ADR-0004-aoc-account-on-hasami.md)). The author's own account stays free for solving by hand, on its own inputs.
 - `aoc-intake` fetches each page once, caches it, and identifies itself in the User-Agent, per the [subreddit's automation FAQ](https://www.reddit.com/r/adventofcode/wiki/faqs/automation).
-- Smoke and functional tests run on dev-ai.local. The API rigs are the explicit request for cloud models, one API run per rig before the first live night confirms the metering, and the bootstrap runs on the credit (AI-018).
-- Factory code follows red-green-refactor TDD and goes through branches and PRs. For a build issue the factory enforces it: the validator's acceptance tests must fail on the base commit before the solver starts.
+- Smoke and functional tests run on dev-ai.local. The API rigs are the explicit request for cloud models, one API run per rig before the first live night confirms the metering, B-00 to B-47 ran on the credit (AI-018), and later builds run on Scott's Claude subscription (ADR-0013).
+- Factory code follows red-green-refactor TDD and goes through branches and PRs. For a build the validator's acceptance tests must fail on the base commit before the solver starts: the factory enforced this for B-00 to B-47, and the Studio session enforces it from B-48.
 - Harness, OpenRig, OpenClaw, LiteLLM and model versions stay pinned for the event.
 - Secrets live in `~/.config/agent-factory/env` (mode 600) on the host that needs them, outside every checkout, with names listed in `.env.example`. The proxy on dev.local also loads `~/.config/llm/vllm.env`, the vLLM key's home on every host.
 

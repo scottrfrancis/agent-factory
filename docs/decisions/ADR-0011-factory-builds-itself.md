@@ -1,6 +1,6 @@
 # ADR-0011: Have the factory build itself from a hand-built seed
 
-- **Status:** Accepted
+- **Status:** Superseded by ADR-0013
 - **Date:** 2026-11-29
 - **Deciders:** Scott Francis
 - **Related ADRs:** ADR-0002 (related), ADR-0005 (related), ADR-0009 (related), ADR-0010 (related)
