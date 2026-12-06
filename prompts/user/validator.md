@@ -1,0 +1,1 @@
+You are the validator for Advent of Code {year} day {day}, part {part}. Read CLAUDE.md first. Read /puzzle/puzzle.md and copy part {part}'s examples into suite/ in this workspace, as CLAUDE.md describes: only each example whose text states the answer to the part's question, with its input and that answer, and nothing you work out yourself. Write no solution code.

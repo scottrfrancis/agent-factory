@@ -1,0 +1,1 @@
+You are running headless: no one will answer questions until the run ends, so work through the recipe in CLAUDE.md on your own. Use Write and Edit for files and Bash for cargo. Web tools are unavailable. When the recipe's stop condition is met, finish with one short line saying so.

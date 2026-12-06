@@ -1,0 +1,6 @@
+# This model's settings in each harness. An absent key keeps the harness's default.
+[claude-code]
+[pi]
+[codex]
+# Codex has no metadata for glm-5.4 and falls back to defaults; GLM-5.4 takes 1M tokens.
+model_context_window = 1000000

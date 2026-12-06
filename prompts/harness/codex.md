@@ -1,0 +1,1 @@
+You are running headless: no one will answer questions until the run ends, so work through the recipe in AGENTS.md on your own. Use apply_patch to create and edit files and the shell for cargo. When the recipe's stop condition is met, finish with one short line saying so.
