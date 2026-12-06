@@ -54,6 +54,8 @@ pub const DATA_REPO: &str = "scottrfrancis/agent-factory-data";
 const PUZZLE_LABEL: &str = "puzzle";
 /// The label intake gives a backfill day's issues (docs/plan.md#intake).
 const BACKFILL_LABEL: &str = "backfill";
+/// The label `aoc-intake rerun DD P` gives a rerun's issue (docs/plan.md#gate).
+const RERUN_LABEL: &str = "rerun";
 /// A solution's time limit on one case, and its memory.
 const SOLUTION_LIMIT: Duration = Duration::from_secs(60);
 const SOLUTION_MEMORY_MB: u64 = 4096;
@@ -144,11 +146,14 @@ fn list_puzzle_issues(state: &str) -> Result<Vec<Listed>, String> {
 }
 
 /// The record's mode for a puzzle issue's rows: `dry-run` for a dry run on a
-/// past year's puzzle, `backfill` when the issue carries the `backfill`
-/// label, else `live` (docs/plan.md#record).
+/// past year's puzzle, `rerun` when the issue carries the `rerun` label,
+/// `backfill` when it carries the `backfill` label, else `live`
+/// (docs/plan.md#record).
 fn mode_of(labels: &[String], dry_run: bool) -> &'static str {
     if dry_run {
         "dry-run"
+    } else if labels.iter().any(|l| l == RERUN_LABEL) {
+        "rerun"
     } else if labels.iter().any(|l| l == BACKFILL_LABEL) {
         "backfill"
     } else {
@@ -1117,7 +1122,9 @@ impl Part<'_> {
 
     /// The rig's own part 1 crate for this day, extracted into the round's
     /// work directory: from its last part 1 branch that holds a crate at the
-    /// part's crate path, merged or not, or else from `main`. A crate at
+    /// part's crate path, merged or not, or else from `main`. The last branch
+    /// is the one on the highest issue, so a rerun's part 2 starts from the
+    /// part 1 rerun's branch (a fresh issue), not the first run's. A crate at
     /// another path (another year's dry run, or the event's for a dry run)
     /// is never taken.
     fn part1_crate(&self, ctx: &Ctx, rig: &str) -> Result<Option<PathBuf>, String> {
@@ -1685,6 +1692,13 @@ mod tests {
         assert_eq!(mode_of(&l(&["puzzle", "day-03", "part-1"]), false), "live");
         assert_eq!(mode_of(&l(&["puzzle", "day-03", "part-1"]), true), "dry-run");
         assert_eq!(mode_of(&l(&["backfill-later"]), false), "live");
+    }
+
+    #[test]
+    fn a_rerun_label_makes_the_mode_rerun() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(mode_of(&l(&["puzzle", "day-03", "part-2", "rerun"]), false), "rerun");
+        assert_eq!(mode_of(&l(&["puzzle", "day-03", "part-1", "rerun-later"]), false), "live");
     }
 
     #[test]

@@ -3,7 +3,11 @@
 //! The ledger is an append-only text file, one fact per line, so a retried or
 //! duplicated job reads what earlier runs did:
 //!
-//! - `accepted <day> <part>`: AoC accepted the part; it is never submitted again;
+//! - `accepted <day> <part> <commit> <answer>`: AoC accepted the part with
+//!   that answer; it is never submitted again, and a rerun or a later result
+//!   on the part is answered from it;
+//! - `rerun-accepted <issue> <commit>`, `rerun-done <issue> <step>`: a rerun's
+//!   progress after it is accepted;
 //! - `wrong <day> <part>`: one wrong submission on the part;
 //! - `wait-until <unix seconds>`: AoC asked the client to wait until then;
 //! - `merged <issue>`: the build issue's branch was merged.
@@ -110,4 +114,14 @@ pub(crate) fn now() -> u64 {
 
 fn now_nanos() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+}
+
+impl Gate {
+    /// The answer AoC accepted for one part, as the ledger records it.
+    /// `None` when the part is not accepted, or when its ledger line predates
+    /// the answer being kept beside the commit.
+    pub fn accepted_answer(&self, day: u8, part: u8) -> Option<String> {
+        let (d, p) = (day.to_string(), part.to_string());
+        self.ledger_find(&["accepted", &d, &p]).and_then(|l| l.get(4).cloned())
+    }
 }

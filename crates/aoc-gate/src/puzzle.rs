@@ -2,7 +2,7 @@
 
 use aoc_client::{Client, Fetch, Verdict as AocVerdict};
 use factory_core::Verdict;
-use factory_core::thread::{is_answer, is_branch, is_hash, is_rig_name};
+use factory_core::thread::{is_branch, is_hash, is_rig_name, is_verdict_answer};
 use serde_json::json;
 
 use crate::state::now;
@@ -45,6 +45,10 @@ impl Gate {
             if line.get(3).map(String::as_str) == Some(job.result.commit.as_str()) {
                 let verdict = verdict(job, answer, "accepted", None);
                 out.scores = self.after_accept(sandbox, gh, intake, job, &verdict)?;
+            } else if let Some(known) = line.get(4) {
+                // Another result on the accepted part, a rerun's without its
+                // label among them: answered from the ledger, never dropped.
+                self.answer_from_ledger(sandbox, gh, job, answer, known, &mut out)?;
             }
             return Ok(out);
         }
@@ -107,7 +111,7 @@ impl Gate {
 
         let v = match submission.verdict {
             AocVerdict::Right => {
-                self.note(&["accepted", &day, &part, commit])?;
+                self.note(&["accepted", &day, &part, commit, answer])?;
                 let v = verdict(job, answer, "accepted", None);
                 out.scores = self.after_accept(sandbox, gh, intake, job, &v)?;
                 let scores: Vec<_> =
@@ -230,7 +234,7 @@ pub(crate) fn score_others(sandbox: &dyn Sandbox, job: &PuzzleJob, answer: &str)
 }
 
 /// Checks every field the gate passes on, and returns the answer.
-fn validate(job: &PuzzleJob) -> Result<&str, Error> {
+pub(crate) fn validate(job: &PuzzleJob) -> Result<&str, Error> {
     let r = &job.result;
     let bad = |what: &str| Err(Error::Invalid(what.to_string()));
     if r.kind != "puzzle" {
@@ -243,7 +247,7 @@ fn validate(job: &PuzzleJob) -> Result<&str, Error> {
         return bad("rig, branch or hash");
     }
     match r.answer.as_deref() {
-        Some(a) if is_answer(a) => Ok(a),
+        Some(a) if is_verdict_answer(a) => Ok(a),
         _ => bad("answer fails its pattern"),
     }
 }
