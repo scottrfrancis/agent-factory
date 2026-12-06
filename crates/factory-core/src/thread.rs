@@ -192,6 +192,31 @@ pub fn is_rig_name(s: &str) -> bool {
     (1..=32).contains(&b.len()) && b[0].is_ascii_lowercase() && b.iter().all(|&c| is_lower_or_digit(c) || c == b'-')
 }
 
+/// The prefix of a label that limits a rerun to one rig (B-56): `rig:<name>`.
+pub const RIG_LABEL_PREFIX: &str = "rig:";
+
+/// The label that limits a rerun to `rig`: `rig:<name>`.
+pub fn rig_label(rig: &str) -> String {
+    format!("{RIG_LABEL_PREFIX}{rig}")
+}
+
+/// The rigs an issue's `rig:<name>` labels name, in the labels' order; every
+/// other label is ignored. A `rig:` label whose name fails the rig-name
+/// pattern is an error, so no odd value reaches a command line.
+pub fn rig_labels(labels: &[String]) -> Result<Vec<String>, Error> {
+    labels
+        .iter()
+        .filter_map(|l| l.strip_prefix(RIG_LABEL_PREFIX))
+        .map(|name| {
+            if is_rig_name(name) {
+                Ok(name.to_string())
+            } else {
+                Err(Error::InvalidValue { field: "label", reason: format!("{RIG_LABEL_PREFIX}{name:?} names no rig") })
+            }
+        })
+        .collect()
+}
+
 /// A branch: `^(build|solve)/[A-Za-z0-9][A-Za-z0-9-]{0,62}$`.
 pub fn is_branch(s: &str) -> bool {
     let Some(rest) = s.strip_prefix("build/").or_else(|| s.strip_prefix("solve/")) else {
@@ -574,6 +599,30 @@ mod tests {
     use super::*;
 
     const H: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn labels(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_rig_label_is_the_prefix_and_the_name() {
+        assert_eq!(rig_label("rig-g"), "rig:rig-g");
+    }
+
+    #[test]
+    fn rig_labels_name_their_rigs_in_the_labels_order_and_other_labels_are_ignored() {
+        let l = labels(&["puzzle", "rig:rig-c", "day-03", "rerun", "rig:rig-a", "rigs:rig-b", "brig:rig-d", "part-1"]);
+        assert_eq!(rig_labels(&l).unwrap(), ["rig-c", "rig-a"]);
+        assert!(rig_labels(&labels(&["puzzle", "day-03", "part-1", "rerun"])).unwrap().is_empty());
+        assert!(rig_labels(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_rig_label_whose_name_fails_the_pattern_is_an_error() {
+        for bad in ["rig:", "rig:RIG-A", "rig:-x", "rig:rig a", "rig:rig-a\n"] {
+            assert!(rig_labels(&labels(&["puzzle", "rig:rig-a", bad])).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn a_live_parts_crate_lives_under_2026_rigs_and_a_dry_runs_under_dryrun() {

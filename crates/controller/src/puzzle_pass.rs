@@ -29,6 +29,10 @@
 //! rig with failing cases reruns on its own code with its own failing cases,
 //! and the validator does not rerun; a part with no run left, or with an
 //! empty suite and no two rigs that agree, is commented stuck once.
+//!
+//! A rerun whose issue carries `rig:<name>` labels (B-56) seats only the rigs
+//! they name, takes the part's suite from its newest earlier run in place of
+//! the validator's, and starts no explainer.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -172,6 +176,53 @@ fn mode_of(labels: &[String], dry_run: bool) -> &'static str {
     } else {
         "live"
     }
+}
+
+/// The rigs a rerun's `rig:<name>` labels limit it to (B-56), in the labels'
+/// order, or `None` for an issue that seats every rig: one without the
+/// `rerun` label, or a rerun with no `rig:` label.
+fn rerun_rigs(labels: &[String]) -> Result<Option<Vec<String>>, String> {
+    if !labels.iter().any(|l| l == RERUN_LABEL) {
+        return Ok(None);
+    }
+    let rigs = factory_core::thread::rig_labels(labels).map_err(|e| e.to_string())?;
+    Ok((!rigs.is_empty()).then_some(rigs))
+}
+
+/// The suite of the part's newest earlier run (B-56): the written suite
+/// directory in `suites` of the same day and part whose issue number is the
+/// highest below `below`, the rerun's own.
+fn newest_earlier_suite(suites: &Path, day: u8, part: u8, below: u64) -> Option<PathBuf> {
+    let prefix = format!("day-{day:02}-part-{part}-i");
+    fs::read_dir(suites)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // Digits only: `u64::from_str` would also take a leading `+`.
+            let digits = name.strip_prefix(&prefix).filter(|d| d.bytes().all(|b| b.is_ascii_digit()))?;
+            let n: u64 = digits.parse().ok()?;
+            (n < below && suite_written(&e.path())).then(|| (n, e.path()))
+        })
+        .max_by_key(|(n, _)| *n)
+        .map(|(_, path)| path)
+}
+
+/// Makes the part's newest earlier suite in `suites` the suite in
+/// `suite_dir`, once, in place of the validator's (B-56): its cases and its
+/// written marker. Returns where it came from and how many cases it holds,
+/// or `None` when `suite_dir` already holds a written suite. With no earlier
+/// suite it is an error, so a rerun limited to named rigs starts nothing.
+fn take_earlier_suite(suites: &Path, suite_dir: &Path, day: u8, part: u8, below: u64) -> Result<Option<(PathBuf, usize)>, String> {
+    if suite_written(suite_dir) {
+        return Ok(None);
+    }
+    let from = newest_earlier_suite(suites, day, part, below)
+        .ok_or_else(|| format!("no earlier suite of day {day} part {part} for a rerun limited to named rigs"))?;
+    let n = harvest_suite(&from, suite_dir)?;
+    fs::write(suite_dir.join(VALIDATED_MARKER), "").map_err(|e| e.to_string())?;
+    Ok(Some((from, n)))
 }
 
 /// The file in a run directory holding the run's times for its record:
@@ -408,6 +459,10 @@ struct Part<'a> {
     number: u64,
     issue: PuzzleIssue,
     rigs: &'a RigConfig,
+    /// The rigs a rerun's `rig:<name>` labels limit it to (B-56): only they
+    /// are seated, the suite is the part's newest earlier one, and neither the
+    /// validator nor the explainer starts. `None` seats every rig.
+    named: Option<Vec<String>>,
     /// The record's mode for every row of the part: `live` or `backfill`.
     mode: &'static str,
     /// The part's Control Tower, shared by the seats' threads.
@@ -427,9 +482,16 @@ impl<'a> Part<'a> {
                 return None;
             }
         };
+        let named = match rerun_rigs(&listed.labels) {
+            Ok(named) => named,
+            Err(e) => {
+                log(cfg, &format!("puzzle issue #{} ignored: {e}", listed.number));
+                return None;
+            }
+        };
         let mode = mode_of(&listed.labels, issue.dry_run_year().is_some());
         let tower = Mutex::new(PartTower::open(&cfg.home, issue.day, issue.part, issue.dry_run_year()));
-        Some(Part { cfg, number: listed.number, issue, rigs, mode, tower, versions })
+        Some(Part { cfg, number: listed.number, issue, rigs, named, mode, tower, versions })
     }
 }
 
@@ -474,11 +536,15 @@ impl Part<'_> {
         let suite_dir = self.suite_dir();
         fs::create_dir_all(&suite_dir).map_err(|e| e.to_string())?;
         write_atomic(&suite_dir.join("bounds.toml"), &bounds.render())?;
+        if self.named.is_some() {
+            let (day, part) = (self.issue.day, self.issue.part);
+            if let Some((from, n)) = take_earlier_suite(&cfg.home.join("suites"), &suite_dir, day, part, self.number)? {
+                log(cfg, &format!("{}: suite of {n} cases from {}", self.item(), from.display()));
+            }
+        }
 
-        let names: Vec<String> = self.rigs.rigs.iter().map(|r| r.name.clone()).collect();
         let mut state = PartState::from_json(&fs::read_to_string(self.state_path()).unwrap_or_default());
-        let suite_written = suite_has_cases(&suite_dir) || suite_dir.join(VALIDATED_MARKER).is_file();
-        let mut plan = plan_part(&thread, &names, &state, suite_written);
+        let mut plan = self.plan(&thread, &state);
         if self.skip_budget_out(&mut plan, &mut state) {
             self.save(&state)?;
         }
@@ -522,6 +588,28 @@ impl Part<'_> {
             seats.extend(self.solver_seat(&ctx, &state, name, &extra, &[], None)?);
         }
         self.round(&ctx, &seats, &gh, &mut state)
+    }
+
+    /// The rigs the part seats: every rig in `rigs.toml`, or only those a
+    /// rerun's `rig:` labels name.
+    fn seated(&self) -> Vec<String> {
+        self.rigs
+            .rigs
+            .iter()
+            .map(|r| r.name.clone())
+            .filter(|name| self.named.as_ref().is_none_or(|named| named.contains(name)))
+            .collect()
+    }
+
+    /// The runs to start on the part: [`plan_part`] over the seated rigs. A
+    /// rerun limited to named rigs checks them against the earlier suite, so
+    /// it never starts the validator.
+    fn plan(&self, thread: &PartThread, state: &PartState) -> PartPlan {
+        let mut plan = plan_part(thread, &self.seated(), state, suite_written(&self.suite_dir()));
+        if self.named.is_some() {
+            plan.validator = false;
+        }
+        plan
     }
 
     /// Takes out of `plan` each seat whose proxy key has less than $0.50
@@ -590,10 +678,7 @@ impl Part<'_> {
             return Ok(());
         }
         if open {
-            let names: Vec<String> = self.rigs.rigs.iter().map(|r| r.name.clone()).collect();
-            let suite_dir = self.suite_dir();
-            let suite_written = suite_has_cases(&suite_dir) || suite_dir.join(VALIDATED_MARKER).is_file();
-            if !plan_part(&thread, &names, &state, suite_written).is_empty() {
+            if !self.plan(&thread, &state).is_empty() {
                 log(self.cfg, &format!("{}: accepted, but a seat has a run to start; nothing goes to main yet", self.item()));
                 return Ok(());
             }
@@ -1824,6 +1909,11 @@ fn suite_has_cases(dir: &Path) -> bool {
     fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x == "input"))
 }
 
+/// A suite is written once it holds a case or the validator's marker.
+fn suite_written(dir: &Path) -> bool {
+    suite_has_cases(dir) || dir.join(VALIDATED_MARKER).is_file()
+}
+
 /// Is `name` a suite file the validator may write: `NN.input` or `NN.expected`?
 fn suite_file(name: &str) -> bool {
     let Some((stem, ext)) = name.split_once('.') else { return false };
@@ -1990,6 +2080,81 @@ mod tests {
         let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(mode_of(&l(&["puzzle", "day-03", "part-2", "rerun"]), false), "rerun");
         assert_eq!(mode_of(&l(&["puzzle", "day-03", "part-1", "rerun-later"]), false), "live");
+    }
+
+    #[test]
+    fn only_a_rerun_with_rig_labels_is_limited_to_the_rigs_they_name() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let limited = rerun_rigs(&l(&["puzzle", "rig:rig-g", "rerun", "rig:rig-a"])).unwrap();
+        assert_eq!(limited, Some(vec!["rig-g".to_string(), "rig-a".to_string()]));
+        assert_eq!(rerun_rigs(&l(&["puzzle", "day-03", "part-1", "rerun"])).unwrap(), None, "a plain rerun seats every rig");
+        assert_eq!(rerun_rigs(&l(&["puzzle", "day-03", "part-1", "rig:rig-g"])).unwrap(), None, "only a rerun is limited");
+        assert!(rerun_rigs(&l(&["puzzle", "rerun", "rig:RIG-G"])).is_err());
+    }
+
+    /// A suite directory of `$AF_HOME/suites`, written when it holds `.validated`.
+    fn suite_at(suites: &Path, slug: &str, written: bool) -> PathBuf {
+        let d = suites.join(slug);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("bounds.toml"), "").unwrap();
+        if written {
+            fs::write(d.join(VALIDATED_MARKER), "").unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn the_newest_earlier_suite_is_the_written_one_of_the_part_with_the_highest_issue_below() {
+        let s = tmp("earlier");
+        assert_eq!(newest_earlier_suite(&s, 5, 1, 12), None, "no suites at all");
+        let want = suite_at(&s, "day-05-part-1-i9", true);
+        suite_at(&s, "day-05-part-1-i3", true);
+        suite_at(&s, "day-05-part-1-i10", false); // newer, but never written
+        suite_at(&s, "day-05-part-1-i12", true); // the rerun's own
+        suite_at(&s, "day-05-part-1-i15", true); // a later issue
+        suite_at(&s, "day-05-part-2-i11", true); // another part
+        suite_at(&s, "day-15-part-1-i11", true); // another day
+        suite_at(&s, "day-05-part-1-i11x", true);
+        suite_at(&s, "day-05-part-1-i+11", true);
+        assert_eq!(newest_earlier_suite(&s, 5, 1, 12), Some(want));
+        // A suite with cases and no marker is written too.
+        let cased = suite_at(&s, "day-05-part-1-i11", false);
+        fs::write(cased.join("01.input"), "4\n").unwrap();
+        assert_eq!(newest_earlier_suite(&s, 5, 1, 12), Some(cased));
+        assert_eq!(newest_earlier_suite(&s, 5, 1, 3), None, "nothing below the oldest");
+    }
+
+    fn case_names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_rerun_takes_the_newest_earlier_suite_once_and_keeps_a_suite_already_written() {
+        let s = tmp("take");
+        let old = suite_at(&s, "day-05-part-1-i9", true);
+        fs::write(old.join("01.input"), "4\n").unwrap();
+        fs::write(old.join("01.expected"), "8\n").unwrap();
+        let own = suite_at(&s, "day-05-part-1-i12", false);
+        assert_eq!(take_earlier_suite(&s, &own, 5, 1, 12).unwrap(), Some((old.clone(), 1)));
+        assert_eq!(case_names(&own), [".validated", "01.expected", "01.input", "bounds.toml"]);
+        // Taken: a later pass keeps it, even once the earlier suite changes.
+        fs::write(old.join("02.input"), "5\n").unwrap();
+        fs::write(old.join("02.expected"), "10\n").unwrap();
+        assert_eq!(take_earlier_suite(&s, &own, 5, 1, 12).unwrap(), None);
+        assert_eq!(case_names(&own), [".validated", "01.expected", "01.input", "bounds.toml"]);
+    }
+
+    #[test]
+    fn an_earlier_suite_with_no_example_is_taken_as_written_and_no_earlier_suite_is_an_error() {
+        let s = tmp("take-empty");
+        let own = suite_at(&s, "day-05-part-2-i12", false);
+        assert!(take_earlier_suite(&s, &own, 5, 2, 12).is_err());
+        assert!(!suite_written(&own));
+        let old = suite_at(&s, "day-05-part-2-i9", true);
+        assert_eq!(take_earlier_suite(&s, &own, 5, 2, 12).unwrap(), Some((old, 0)));
+        assert!(suite_written(&own), "the validator's marker comes with it");
     }
 
     #[test]

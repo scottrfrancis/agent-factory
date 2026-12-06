@@ -11,7 +11,8 @@
 //! `aoc-intake dryrun-part2 YYYY DD` after part 1, and leaves the calendar alone.
 //! A rerun issue, labelled `rerun` (docs/plan.md#gate), is judged against the
 //! answer the ledger records as accepted, sends nothing to AoC, and runs
-//! `aoc-intake rerun DD 2` after part 1.
+//! `aoc-intake rerun DD 2` after part 1, followed by the rigs its `rig:<name>`
+//! labels name in their order when it is limited to named rigs (B-56).
 //! Before it takes a pending result, a puzzle pass finishes every accepted
 //! part whose steps after acceptance the ledger does not all mark done, from
 //! its issue, open or closed, with no request to AoC. A failed merge holds
@@ -41,6 +42,7 @@ use aoc_gate::{
     MERGE_FAILED, Mutant, PuzzleJob, RerunIntake, RunOutput, Sandbox, ThreadComment, known_answer, other_candidates,
     pending_result,
 };
+use factory_core::thread::rig_labels;
 use factory_core::{BuildIssue, HASAMI_ACCOUNT, PuzzleIssue, SCOTT_ACCOUNT};
 use serde_json::Value;
 
@@ -179,7 +181,9 @@ fn puzzle_pass(env: &Env, issues: &[Issue], checked: &mut Option<(Checked, Strin
         let out = if issue.labels.iter().any(|l| l == RERUN_LABEL) {
             // A rerun never contacts AoC: its client refuses every request.
             let client = Client::new(NoFetch, "", "agent-factory-gate rerun");
-            gate.check_rerun(&client, &sandbox, &gh, &IntakeBin, &job)?
+            // A rerun limited to named rigs opens part 2's for the same rigs (B-56).
+            let rigs = rig_labels(&issue.labels).map_err(|e| Error::Invalid(e.to_string()))?;
+            gate.check_rerun_rigs(&client, &sandbox, &gh, &IntakeBin, &job, &rigs)?
         } else {
             let client = Client::new(Curl, &required("AOC_SESSION")?, &required("AOC_USER_AGENT")?);
             gate.check_puzzle(&client, &sandbox, &gh, &IntakeBin, &job)?
@@ -475,10 +479,18 @@ impl Intake for IntakeBin {
 
 impl RerunIntake for IntakeBin {
     fn run_rerun(&self, day: u8, part: u8) -> Result<(), Error> {
-        // `aoc-intake rerun DD P`, a fixed form whose day and part the gate
-        // took from a validated rerun issue.
+        self.run_rerun_rigs(day, part, &[])
+    }
+
+    fn run_rerun_rigs(&self, day: u8, part: u8, rigs: &[String]) -> Result<(), Error> {
+        // `aoc-intake rerun DD P RIG...`, a fixed form whose day and part the
+        // gate took from a validated rerun issue, and whose rigs passed the
+        // rig-name pattern; intake checks each against the rig config.
         let bin = std::env::var("AOC_INTAKE_BIN").unwrap_or_else(|_| "aoc-intake".to_string());
-        cmd(&bin, &["rerun", &format!("{day:02}"), &part.to_string()], None, None).map(drop)
+        let (day, part) = (format!("{day:02}"), part.to_string());
+        let mut args = vec!["rerun", day.as_str(), part.as_str()];
+        args.extend(rigs.iter().map(String::as_str));
+        cmd(&bin, &args, None, None).map(drop)
     }
 }
 

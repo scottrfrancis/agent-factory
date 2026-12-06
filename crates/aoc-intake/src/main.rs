@@ -10,6 +10,10 @@
 //! `rerun DD P` opens a fresh issue for part `P` (`1` or `2`) of a day AoC
 //! has accepted, from the cache and the gate's ledger, with the `rerun`
 //! label; it sends nothing to AoC and is run by hand, one part at a time.
+//! `rerun DD P RIG...` limits the rerun to the rigs it names, with a
+//! `rig:<name>` label for each (B-56). Each name must match the rig-name
+//! pattern, or the form is `usage`, and be a rig in `config/rigs.toml`, or
+//! the run fails; the gate runs this form for part 2 of a limited rerun.
 //! `DD` is `1` to `25`, with or without a leading zero. It wires the real AoC
 //! client (through `curl`), the data repo (through `git` and `gh`) and the
 //! system clock into the library, and prints one validated word: the
@@ -28,8 +32,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use aoc_client::{Client, Curl, Fetch, Request, Response};
 use aoc_intake::{
     Config, DATA_REPO, DRYRUN_YEARS, DryRunRepo, Error, Outcome, Repo, run_backfill, run_dryrun,
-    run_dryrun_part2, run_part1, run_part2_on, run_rerun,
+    run_dryrun_part2, run_part1, run_part2_on, run_rerun, run_rerun_rigs,
 };
+use factory_core::RigConfig;
+use factory_core::thread::is_rig_name;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -43,8 +49,8 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         },
-        [a, d, p] if a == "rerun" => match (day_arg(d), part_arg(p)) {
-            (Some(day), Some(part)) => Mode::Rerun { day, part },
+        [a, d, p, rigs @ ..] if a == "rerun" => match (day_arg(d), part_arg(p)) {
+            (Some(day), Some(part)) if rigs.iter().all(|r| is_rig_name(r)) => Mode::Rerun { day, part, rigs: rigs.to_vec() },
             _ => {
                 println!("usage");
                 return ExitCode::from(2);
@@ -97,7 +103,8 @@ enum Mode {
     Backfill { day: u8 },
     DryRun { year: u16, day: u8 },
     DryRunPart2 { year: u16, day: u8 },
-    Rerun { day: u8, part: u8 },
+    /// `rigs` limits the rerun to those rigs (B-56); none is every rig.
+    Rerun { day: u8, part: u8, rigs: Vec<String> },
 }
 
 /// A part: exactly `1` or `2`.
@@ -151,12 +158,17 @@ fn run(mode: Mode) -> Result<Outcome, Error> {
         .duration_since(UNIX_EPOCH)
         .map_err(|_| setup("the clock is before 1970"))?
         .as_secs() as i64;
-    if let Mode::Rerun { day, part } = mode {
+    if let Mode::Rerun { day, part, rigs } = &mode {
         // A rerun works from the cache and the gate's ledger alone, so it
         // gets the fetcher that refuses every request and needs no session.
         let repo = GhRepo { checkout: PathBuf::from(env("AOC_DATA_DIR")?) };
         let client = Client::new(NoFetch, "", "agent-factory-intake rerun");
-        return run_rerun(&client, &repo, &config, day, part, now);
+        if rigs.is_empty() {
+            return run_rerun(&client, &repo, &config, *day, *part, now);
+        }
+        let known = load_rigs(&af)?;
+        let rigs: Vec<&str> = rigs.iter().map(String::as_str).collect();
+        return run_rerun_rigs(&client, &repo, &config, *day, *part, &rigs, &known, now);
     }
     let session = env("AOC_SESSION")?;
     let user_agent = env("AOC_USER_AGENT")?;
@@ -167,6 +179,17 @@ fn run(mode: Mode) -> Result<Outcome, Error> {
         Mode::Backfill { day } => run_backfill(&client, &repo, &config, day, now),
         _ => run_part1(&client, &repo, &config, now),
     }
+}
+
+/// The rig config a rerun's named rigs are checked against: the first
+/// `config/rigs.toml` in the working directory, under `$AF_HOME`, and in
+/// hasami's checkout of the factory repo, `$AF_HOME/agent-factory`.
+fn load_rigs(af: &Path) -> Result<RigConfig, Error> {
+    let candidates =
+        [PathBuf::from("config/rigs.toml"), af.join("config/rigs.toml"), af.join("agent-factory/config/rigs.toml")];
+    let path = candidates.iter().find(|p| p.is_file()).ok_or_else(|| setup("no config/rigs.toml"))?;
+    let text = std::fs::read_to_string(path).map_err(|e| setup(&format!("{}: {e}", path.display())))?;
+    RigConfig::parse(&text).map_err(|e| setup(&format!("{}: {e}", path.display())))
 }
 
 fn env(name: &str) -> Result<String, Error> {
@@ -315,5 +338,46 @@ impl Repo for GhRepo {
             args.push(label);
         }
         gh(&args, Some(body)).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ONE: &str = "[rigs.rig-a]\nharness = \"pi\"\nmodel = \"coder\"\nprovider = \"litellm\"\n";
+    const TWO: &str = "[rigs.rig-g]\nharness = \"omp\"\nmodel = \"qwen\"\nprovider = \"llama\"\n";
+
+    fn af(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("intake-rigs-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn names(c: &RigConfig) -> Vec<&str> {
+        c.rigs.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    #[test]
+    fn the_rig_config_is_found_in_hasamis_checkout_and_af_home_s_own_comes_first() {
+        let home = af("checkout");
+        write(&home.join("agent-factory/config/rigs.toml"), TWO);
+        assert_eq!(names(&load_rigs(&home).unwrap()), ["rig-g"]);
+        write(&home.join("config/rigs.toml"), ONE);
+        assert_eq!(names(&load_rigs(&home).unwrap()), ["rig-a"]);
+    }
+
+    #[test]
+    fn no_rig_config_or_one_that_does_not_parse_is_an_error() {
+        let home = af("none");
+        assert!(load_rigs(&home).is_err());
+        write(&home.join("config/rigs.toml"), "[rigs]\n");
+        assert!(load_rigs(&home).is_err());
     }
 }

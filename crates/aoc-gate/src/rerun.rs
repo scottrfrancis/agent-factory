@@ -7,7 +7,8 @@
 //! records as accepted for the day and part, and posts `accepted`,
 //! `too-high`, `too-low` or `wrong`, as it does for a dry run. A rerun never
 //! counts toward the line stop. Once a part 1 rerun is accepted, the gate
-//! scores the other rigs, closes the issue and runs `aoc-intake rerun DD 2`.
+//! scores the other rigs, closes the issue and runs `aoc-intake rerun DD 2`,
+//! naming the rigs a rerun limited by `rig:<name>` labels names (B-56).
 //!
 //! [`Gate::check_puzzle`] answers an unlabelled result on an accepted part
 //! the same way through [`Gate::answer_from_ledger`], so no issue waits for a
@@ -29,6 +30,17 @@ use crate::{Error, Gate, Github, PuzzleJob, PuzzleOutcome, Sandbox, Score};
 /// for an accepted part.
 pub trait RerunIntake {
     fn run_rerun(&self, day: u8, part: u8) -> Result<(), Error>;
+
+    /// `aoc-intake rerun DD P RIG...`, a rerun limited to `rigs` (B-56). With
+    /// no rigs it is [`RerunIntake::run_rerun`]. An intake that does not
+    /// override it cannot name a rig, so it refuses a list rather than rerun
+    /// every rig.
+    fn run_rerun_rigs(&self, day: u8, part: u8, rigs: &[String]) -> Result<(), Error> {
+        if rigs.is_empty() {
+            return self.run_rerun(day, part);
+        }
+        Err(Error::Host(format!("this intake cannot limit a rerun to {rigs:?}")))
+    }
 }
 
 /// A rerun's steps after it is accepted, each noted in the ledger once done.
@@ -39,11 +51,26 @@ impl Gate {
     /// used; it is taken so a caller cannot tell a rerun by its seams.
     pub fn check_rerun<F: Fetch>(
         &self,
+        client: &Client<F>,
+        sandbox: &dyn Sandbox,
+        gh: &dyn Github,
+        intake: &dyn RerunIntake,
+        job: &PuzzleJob,
+    ) -> Result<PuzzleOutcome, Error> {
+        self.check_rerun_rigs(client, sandbox, gh, intake, job, &[])
+    }
+
+    /// [`Gate::check_rerun`] for a rerun limited to `rigs`, the rigs its
+    /// issue's `rig:<name>` labels name in their order (B-56): once part 1 is
+    /// accepted, part 2's rerun is opened for the same rigs.
+    pub fn check_rerun_rigs<F: Fetch>(
+        &self,
         _client: &Client<F>,
         sandbox: &dyn Sandbox,
         gh: &dyn Github,
         intake: &dyn RerunIntake,
         job: &PuzzleJob,
+        rigs: &[String],
     ) -> Result<PuzzleOutcome, Error> {
         let mut out = PuzzleOutcome::empty();
         if self.stopped() {
@@ -56,7 +83,7 @@ impl Gate {
         if self.ledger_has(&["rerun-accepted", &issue, commit]) {
             // Accepted before: finish only the steps an earlier run left.
             let v = verdict(job, answer, "accepted", None);
-            out.scores = self.rerun_after_accept(sandbox, gh, intake, job, &v)?;
+            out.scores = self.rerun_after_accept(sandbox, gh, intake, job, rigs, &v)?;
             return Ok(out);
         }
         let known = self
@@ -68,7 +95,7 @@ impl Gate {
         let v = verdict(job, answer, word, None);
         if word == "accepted" {
             self.note(&["rerun-accepted", &issue, commit])?;
-            out.scores = self.rerun_after_accept(sandbox, gh, intake, job, &v)?;
+            out.scores = self.rerun_after_accept(sandbox, gh, intake, job, rigs, &v)?;
             let scores: Vec<_> = out.scores.iter().map(|s| json!({ "rig": s.rig, "correct": s.correct })).collect();
             self.ledger_record(job, answer, word, true, merge(times(&out, "ledger answer"), json!({ "scores": scores })))?;
         } else {
@@ -142,13 +169,15 @@ impl Gate {
     }
 
     /// Posts the verdict, scores the other rigs, closes the issue and, for
-    /// part 1, runs `aoc-intake rerun DD 2`, skipping any step already done.
+    /// part 1, runs `aoc-intake rerun DD 2` with the same `rigs`, skipping
+    /// any step already done.
     fn rerun_after_accept(
         &self,
         sandbox: &dyn Sandbox,
         gh: &dyn Github,
         intake: &dyn RerunIntake,
         job: &PuzzleJob,
+        rigs: &[String],
         v: &Verdict,
     ) -> Result<Vec<Score>, Error> {
         let issue = job.issue.to_string();
@@ -164,7 +193,7 @@ impl Gate {
             match step {
                 "verdict" => gh.post_comment(job.issue, &v.render())?,
                 "closed" => gh.close_issue(job.issue)?,
-                _ if job.part == 1 => intake.run_rerun(job.day, 2)?,
+                _ if job.part == 1 => intake.run_rerun_rigs(job.day, 2, rigs)?,
                 _ => {}
             }
             self.note(&["rerun-done", &issue, step])?;
@@ -211,4 +240,33 @@ impl Gate {
 
 fn times(out: &PuzzleOutcome, detail: &str) -> serde_json::Value {
     json!({ "build_seconds": out.build_seconds, "run_seconds": out.run_seconds, "detail": detail })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    /// An intake that knows only the plain rerun, as B-42's did.
+    #[derive(Default)]
+    struct PlainIntake {
+        reruns: RefCell<Vec<(u8, u8)>>,
+    }
+
+    impl RerunIntake for PlainIntake {
+        fn run_rerun(&self, day: u8, part: u8) -> Result<(), Error> {
+            self.reruns.borrow_mut().push((day, part));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_intake_that_names_no_rig_runs_a_plain_rerun_for_no_rigs_and_refuses_a_list() {
+        let intake = PlainIntake::default();
+        intake.run_rerun_rigs(7, 2, &[]).unwrap();
+        assert_eq!(*intake.reruns.borrow(), vec![(7, 2)]);
+        assert!(intake.run_rerun_rigs(7, 2, &["rig-a".to_string()]).is_err());
+        assert_eq!(*intake.reruns.borrow(), vec![(7, 2)], "a list never becomes a rerun of every rig");
+    }
 }
