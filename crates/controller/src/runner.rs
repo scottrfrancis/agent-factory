@@ -4,7 +4,8 @@
 //! internal network whose only other member is the LiteLLM proxy, and exactly
 //! two environment variables: the rig's proxy key and the proxy's base URL.
 //! Nothing else from the controller's environment enters it: no `GH_TOKEN`, no
-//! gh config and no Docker socket.
+//! gh config and no Docker socket. An omp rig also gets its config overlay
+//! ([`omp_config`]), mounted read-only at [`RIG_OMP`].
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -15,6 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use factory_core::Rig;
+use serde_json::Value;
 
 use crate::Error;
 use crate::stream::{Counters, StreamReader};
@@ -29,6 +31,16 @@ pub const PROMPT_FILE: &str = "prompt.md";
 pub const STREAM_FILE: &str = "stream.jsonl";
 /// The harness's stderr, written beside the stream.
 pub const STDERR_FILE: &str = "stderr.log";
+/// The directory of an omp run's directory that holds its config overlay. It is a directory,
+/// so the overlay stays out of the run's pushed files, which are the top-level files only.
+pub const OMP_DIR: &str = "omp";
+/// The overlay's file name, in [`OMP_DIR`] and under [`RIG_OMP`].
+pub const OMP_CONFIG_FILE: &str = "config.yml";
+/// Where an omp run's [`OMP_DIR`] is mounted, read-only.
+pub const RIG_OMP: &str = "/omp";
+/// The tools an omp rig is offered: no `web_search`, no `eval`, whose browser reaches the web,
+/// and no `task`, so the line is a single agent (docs/plan.md#line-g-on-bladerunner14).
+pub const OMP_TOOLS: &str = "read,edit,write,bash,grep,glob,todo";
 
 /// One rig container.
 #[derive(Debug, Clone)]
@@ -168,6 +180,10 @@ impl DockerRunner {
             argv.push("--mount".into());
             argv.push(format!("type=bind,src={},dst={},readonly", d.display(), crate::prompts::RIG_LAYERS));
         }
+        if let Some(d) = self.run_dir.as_ref().filter(|_| spec.rig.harness == "omp") {
+            argv.push("--mount".into());
+            argv.push(format!("type=bind,src={},dst={RIG_OMP},readonly", d.join(OMP_DIR).display()));
+        }
         argv.push("--env".into());
         argv.push(format!("{key_var}={}", spec.proxy_key));
         argv.push("--env".into());
@@ -202,6 +218,8 @@ fn proxy_vars(rig: &Rig) -> (&'static str, &'static str) {
 
 /// The harness run headless with streaming output, reading its prompt on stdin.
 fn harness_args(rig: &Rig) -> Result<Vec<String>, Error> {
+    let model_ref = format!("{}/{}", rig.provider, rig.model);
+    let config = format!("{RIG_OMP}/{OMP_CONFIG_FILE}");
     let args: Vec<&str> = match rig.harness.as_str() {
         "claude-code" => vec![
             "claude", "-p", "--model", &rig.model, "--output-format", "stream-json", "--verbose",
@@ -211,9 +229,37 @@ fn harness_args(rig: &Rig) -> Result<Vec<String>, Error> {
         // Codex reads the proxy, its only provider, from images/puzzle/codex-config.toml, and the
         // prompt from stdin (`-`); `--json` writes its events as JSONL.
         "codex" => vec!["codex", "exec", "--json", "--model", &rig.model, "--skip-git-repo-check", "-"],
+        // omp (oh-my-pi) with no session, extension, skill or rule of its own, the tools of
+        // [`OMP_TOOLS`], and the overlay of [`omp_config`]; the prompt comes on stdin.
+        "omp" => vec![
+            "omp", "-p", "--mode", "json", "--no-session", "--no-title", "--no-lsp", "--offline", "--no-extensions",
+            "--no-skills", "--no-rules", "--tools", OMP_TOOLS, "--model", &model_ref, "--config", &config,
+        ],
         other => return Err(Error::UnknownHarness(other.to_string())),
     };
     Ok(args.into_iter().map(String::from).collect())
+}
+
+/// A YAML double-quoted scalar holding `s`: a JSON string, which YAML reads as the same text.
+fn yaml_string(s: &str) -> String {
+    Value::String(s.to_string()).to_string()
+}
+
+/// The config overlay an omp run reads with `--config` (docs/plan.md#line-g-on-bladerunner14),
+/// as block-style YAML. Edits replace text (`edit.mode: replace`), since Qwen models fail omp's
+/// default hashline edits; tool calls are approved without asking (`yolo`), since the container
+/// is the sandbox; and the rig's provider is declared at `spec.proxy_base_url`, the model
+/// server's address on the rig's network, with the rig's model. `apiKey` names the variable
+/// that holds the key, as pi's provider file does, so the overlay holds no secret.
+pub fn omp_config(spec: &RunSpec) -> String {
+    let (key_var, _) = proxy_vars(&spec.rig);
+    format!(
+        "edit:\n  mode: replace\ntools:\n  approvalMode: yolo\nproviders:\n  {}:\n    baseUrl: {}\n    api: openai-completions\n    apiKey: {}\n    models:\n      - id: {}\n",
+        yaml_string(&spec.rig.provider),
+        yaml_string(&spec.proxy_base_url),
+        yaml_string(key_var),
+        yaml_string(&spec.rig.model),
+    )
 }
 
 impl Runner for DockerRunner {
@@ -227,7 +273,17 @@ impl DockerRunner {
     /// Control Tower can count a run in progress.
     pub fn run_observed(&self, spec: &RunSpec, limits: &Limits, on_line: &mut dyn FnMut(&str)) -> Result<RunResult, Error> {
         harness_args(&spec.rig)?;
-        let argv = self.command(spec);
+        let mut argv = self.command(spec);
+        if spec.rig.harness == "omp" {
+            // omp stops itself at the wall limit, as the runner would stop it.
+            argv.extend(["--max-time".to_string(), limits.wall.as_secs().to_string()]);
+            if let Some(dir) = &self.run_dir {
+                let dir = dir.join(OMP_DIR);
+                fs::create_dir_all(&dir).map_err(|e| Error::io(dir.display(), e))?;
+                let path = dir.join(OMP_CONFIG_FILE);
+                fs::write(&path, omp_config(spec)).map_err(|e| Error::io(path.display(), e))?;
+            }
+        }
         self.run_argv_observed(&argv, &spec.name, limits, on_line)
     }
 
@@ -361,6 +417,65 @@ mod tests {
         let limits = Limits { wall: Duration::from_secs(1), token_budget: 1 };
         let err = DockerRunner::for_run("/nonexistent").run(&spec, &limits).unwrap_err();
         assert!(matches!(err, Error::UnknownHarness(_)), "{err:?}");
+    }
+
+    fn omp_spec() -> RunSpec {
+        RunSpec {
+            name: "af-rig-g".into(),
+            image: "af-puzzle:omp".into(),
+            rig: Rig { name: "rig-g".into(), harness: "omp".into(), model: "m".into(), provider: "llama".into(), effort: None },
+            workspace: "/w".into(),
+            puzzle_dir: None,
+            network: "af-g".into(),
+            proxy_key: "sk-secret".into(),
+            proxy_base_url: "http://llama:8080/v1".into(),
+        }
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("runner-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn an_omp_run_mounts_its_overlay_directory_read_only_where_config_names_it() {
+        let dir = tmp("mount");
+        let argv = DockerRunner::for_run(&dir).command(&omp_spec());
+        let mount = format!("type=bind,src={},dst={RIG_OMP},readonly", dir.join(OMP_DIR).display());
+        let at = argv.iter().position(|a| *a == mount).unwrap_or_else(|| panic!("{mount} not in {argv:?}"));
+        assert_eq!(argv[at - 1], "--mount");
+        let config = argv.iter().position(|a| a == "--config").expect("--config");
+        assert_eq!(argv[config + 1], format!("{RIG_OMP}/{OMP_CONFIG_FILE}"));
+        assert!(at < argv.iter().position(|a| a == "af-puzzle:omp").unwrap(), "a docker option, before the image");
+    }
+
+    #[test]
+    fn another_harness_gets_no_overlay() {
+        let mut s = omp_spec();
+        s.rig.harness = "pi".into();
+        let argv = DockerRunner::for_run(tmp("pi-mount")).command(&s);
+        assert!(!argv.iter().any(|a| a.contains(RIG_OMP) || a == "--config" || a == "--max-time"), "{argv:?}");
+    }
+
+    #[test]
+    fn an_omp_run_writes_its_overlay_before_it_starts() {
+        let dir = tmp("write");
+        let limits = Limits { wall: Duration::from_secs(1), token_budget: 1 };
+        // No prompt file, so the run stops before any process starts.
+        assert!(DockerRunner::for_run(&dir).run(&omp_spec(), &limits).is_err());
+        assert_eq!(fs::read_to_string(dir.join(OMP_DIR).join(OMP_CONFIG_FILE)).unwrap(), omp_config(&omp_spec()));
+    }
+
+    #[test]
+    fn the_overlay_names_the_variable_that_holds_the_key() {
+        let text = omp_config(&omp_spec());
+        assert!(text.contains("    apiKey: \"OPENAI_API_KEY\"\n"), "{text}");
+        assert!(!text.contains("sk-secret"));
+        let mut s = omp_spec();
+        s.rig.provider = "litellm".into();
+        assert!(omp_config(&s).contains("    apiKey: \"LITELLM_API_KEY\"\n"));
     }
 
     #[test]

@@ -45,14 +45,14 @@ fn field(usage: &Value, key: &str) -> u64 {
     usage.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
-/// Sums a recorded stream's usage by type. `harness` is `claude-code` or
-/// `pi`; any other harness is an error.
+/// Sums a recorded stream's usage by type. `harness` is `claude-code`, `pi`
+/// or `omp`, a fork of pi with pi's events; any other harness is an error.
 ///
 /// Claude Code: the `usage` of the last `result` event that carries one, with
 /// thinking tokens from its `output_tokens_details.reasoning_tokens` (B-46).
 /// Each `assistant` event repeats the usage from the start of its message, so
 /// those undercount output; only a stream with no such `result` event falls
-/// back to the last `usage` of each assistant message id. pi: the
+/// back to the last `usage` of each assistant message id. pi and omp: the
 /// `usage` of each assistant `message_end`; `turn_end` repeats it and is not
 /// counted.
 pub fn summarize_stream(harness: &str, text: &str) -> Result<Usage, Error> {
@@ -103,15 +103,8 @@ pub fn summarize_stream(harness: &str, text: &str) -> Result<Usage, Error> {
                 total.add(u);
             }
         }
-        "pi" => {
-            for e in events {
-                if e.get("type").and_then(Value::as_str) != Some("message_end") {
-                    continue;
-                }
-                let Some(m) = e.get("message") else { continue };
-                if m.get("role").and_then(Value::as_str) != Some("assistant") {
-                    continue;
-                }
+        "pi" | "omp" => {
+            for m in assistant_messages(events) {
                 let Some(u) = m.get("usage") else { continue };
                 total.add(&Usage {
                     input: field(u, "input"),
@@ -125,6 +118,22 @@ pub fn summarize_stream(harness: &str, text: &str) -> Result<Usage, Error> {
         other => return Err(Error::UnknownHarness(other.to_string())),
     }
     Ok(total)
+}
+
+/// The assistant messages of a stream in pi's format (pi's and omp's): the `message` of
+/// each `message_end` event whose `role` is `assistant`.
+fn assistant_messages(events: impl Iterator<Item = Value>) -> impl Iterator<Item = Value> {
+    events
+        .filter(|e| e.get("type").and_then(Value::as_str) == Some("message_end"))
+        .filter_map(|mut e| e.get_mut("message").map(Value::take))
+        .filter(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+}
+
+/// The milliseconds under `key` of each assistant message of an omp stream that reports a
+/// figure that is not negative, in order.
+fn message_ms<'a>(stream: &'a str, key: &'a str) -> impl Iterator<Item = f64> + 'a {
+    let events = stream.lines().filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok());
+    assistant_messages(events).filter_map(move |m| m.get(key).and_then(Value::as_f64)).filter(|ms| *ms >= 0.0)
 }
 
 /// Sums a recorded Codex stream's usage by type: each `turn.completed`'s `input_tokens`,
@@ -309,7 +318,7 @@ impl Prices {
 /// What the stream does not say about a run.
 #[derive(Debug, Clone, Default)]
 pub struct RunContext {
-    /// The Claude Code version where the stream's init event names none. pi and Codex
+    /// The Claude Code version where the stream's init event names none. pi, omp and Codex
     /// rows ignore it and take theirs from the pass's [`HarnessVersions`].
     pub harness_version: String,
     pub controller_version: String,
@@ -443,21 +452,25 @@ pub fn unpriced_row(rig: &Rig, ctx: &RunContext, stream: &str) -> Result<(RunRec
 }
 
 /// The version a row starts with: the context's for Claude Code, whose stream or
-/// image names it. pi's and Codex's streams carry none, so their rows start empty and
+/// image names it. pi's, omp's and Codex's streams carry none, so their rows start empty and
 /// the pass fills them from its [`HarnessVersions`], read with `<harness> --version`
 /// in the rig's image (B-46). A row whose read failed stays empty and is still written.
 fn row_harness_version(harness: &str, ctx: &RunContext) -> String {
     match harness {
-        "pi" | "codex" => String::new(),
+        "pi" | "omp" | "codex" => String::new(),
         _ => ctx.harness_version.clone(),
     }
 }
 
 /// The run's model time in seconds, from the harness's own figure where it
-/// reports one: Claude Code's `duration_api_ms` on its last `result` event.
-/// `None` when the harness reports none (pi, Codex, or a Claude Code stream
-/// without `duration_api_ms`), and `Some(0.0)` only when it reports zero.
+/// reports one: Claude Code's `duration_api_ms` on its last `result` event,
+/// or the sum of omp's `duration` (milliseconds) over its assistant messages.
+/// `None` when the harness reports none (pi, Codex, or a stream without the
+/// figure), and `Some(0.0)` only when it reports zero.
 pub fn model_seconds_reported(harness: &str, stream: &str) -> Option<f64> {
+    if harness == "omp" {
+        return message_ms(stream, "duration").reduce(|a, b| a + b).map(|ms| ms / 1000.0);
+    }
     if harness != "claude-code" {
         return None;
     }
@@ -471,7 +484,17 @@ pub fn model_seconds_reported(harness: &str, stream: &str) -> Option<f64> {
         .map(|ms| ms / 1000.0)
 }
 
-/// The harness versions for one pass (B-46): pi's and Codex's streams carry no
+/// The run's time to first token in seconds: omp's `ttft` (milliseconds) on the
+/// first assistant message that carries one. `None` for any other harness, whose
+/// stream reports none, and for an omp stream without one.
+pub fn first_token_seconds_reported(harness: &str, stream: &str) -> Option<f64> {
+    if harness != "omp" {
+        return None;
+    }
+    message_ms(stream, "ttft").next().map(|ms| ms / 1000.0)
+}
+
+/// The harness versions for one pass (B-46): pi's, omp's and Codex's streams carry no
 /// version, so the controller reads `<harness> --version` in the rig's image
 /// once per harness for the pass and puts the answer in each such row. A read
 /// that fails leaves the version empty and is kept in [`Self::failures`] for
@@ -497,12 +520,14 @@ impl<F: FnMut(&str) -> Result<String, String>> HarnessVersions<F> {
         HarnessVersions { read, cache: HashMap::new(), failures: Vec::new() }
     }
 
-    /// The harness's version, trimmed, read on the first call for that harness
-    /// and cached for the pass. Empty when the read failed.
+    /// The harness's version, trimmed and without a leading `<harness>/` (omp
+    /// prints `omp/19.1.1`), read on the first call for that harness and cached
+    /// for the pass. Empty when the read failed.
     pub fn get(&mut self, harness: &str) -> String {
         if !self.cache.contains_key(harness) {
+            let prefix = format!("{harness}/");
             let read = (self.read)(harness)
-                .map(|v| v.trim().to_string())
+                .map(|v| v.trim().strip_prefix(prefix.as_str()).unwrap_or(v.trim()).to_string())
                 .map_err(|e| format!("reading the {harness} version: {e}"));
             if let Err(e) = &read {
                 self.failures.push(e.clone());
@@ -621,6 +646,32 @@ mod tests {
         assert_eq!(row_harness_version("pi", &ctx), "");
         assert_eq!(row_harness_version("codex", &ctx), "");
         assert_eq!(row_harness_version("claude-code", &ctx), "9");
+    }
+
+    #[test]
+    fn a_negative_figure_in_an_omp_stream_is_left_out() {
+        let s = "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"duration\":-500,\"ttft\":-1}}\n\
+                 {\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"duration\":1500,\"ttft\":250}}\n";
+        assert_eq!(model_seconds_reported("omp", s), Some(1.5));
+        assert_eq!(first_token_seconds_reported("omp", s), Some(0.25));
+        let only = "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"duration\":-500}}\n";
+        assert_eq!(model_seconds_reported("omp", only), None);
+    }
+
+    #[test]
+    fn an_omp_row_leaves_the_version_for_the_pass() {
+        let ctx = RunContext { harness_version: "9".into(), ..RunContext::default() };
+        assert_eq!(row_harness_version("omp", &ctx), "");
+    }
+
+    #[test]
+    fn a_version_printed_after_the_harness_name_and_a_slash_is_the_version_alone() {
+        let mut v = HarnessVersions::new(|h: &str| Ok::<_, String>(format!(" {h}/19.1.1\n")));
+        assert_eq!(v.get("omp"), "19.1.1");
+        let mut v = HarnessVersions::new(|_: &str| Ok::<_, String>("codex-cli 0.174.0".into()));
+        assert_eq!(v.get("codex"), "codex-cli 0.174.0", "only the harness's own name and a slash go");
+        let mut v = HarnessVersions::new(|_: &str| Ok::<_, String>("pi/2".into()));
+        assert_eq!(v.get("omp"), "pi/2");
     }
 
     #[test]

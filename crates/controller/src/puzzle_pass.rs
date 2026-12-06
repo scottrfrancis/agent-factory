@@ -215,12 +215,20 @@ pub(crate) fn load_rigs(cfg: &Config) -> Result<RigConfig, String> {
     RigConfig::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The rigs the pass seats in Docker on dev, and a log line for each rig that the config puts
+/// on a host of its own: it waits for the remote runner (B-55) and is not seated on dev.
+fn on_dev(config: RigConfig) -> (RigConfig, Vec<String>) {
+    let (remote, dev): (Vec<Rig>, Vec<Rig>) = config.rigs.iter().cloned().partition(|r| config.host(&r.name).is_some());
+    let lines = remote.iter().map(|r| format!("{} needs the remote runner (B-55)", r.name)).collect();
+    (RigConfig { rigs: dev, hosts: Default::default() }, lines)
+}
+
 /// The env-file name of a rig's proxy key.
 pub(crate) fn key_name(rig: &str) -> String {
     format!("LITELLM_KEY_{}", rig.to_uppercase().replace('-', "_"))
 }
 
-/// The pass's harness versions (B-46): pi's and Codex's streams carry no version, so
+/// The pass's harness versions (B-46): pi's, omp's and Codex's streams carry no version, so
 /// the pass reads `<harness> --version` in the rig's image once per harness, on the
 /// first row that needs it, and shares the answer with every seat's thread. pi prints
 /// its version on standard error (B-48), so the read takes both streams, and one
@@ -256,6 +264,10 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
         }
         Err(e) => return Err(e),
     };
+    let (rigs, remote) = on_dev(rigs);
+    for line in &remote {
+        log(cfg, line);
+    }
     let open = issues.len() as u64;
     let versions = pass_versions(cfg);
     let mut failed = Vec::new();
@@ -1625,7 +1637,7 @@ impl Part<'_> {
             log(cfg, &format!("{}: {} run not priced: {e}", self.item(), rig.name));
         }
         record.cost_usd = *cost.as_ref().unwrap_or(&0.0);
-        if matches!(rig.harness.as_str(), "pi" | "codex") {
+        if matches!(rig.harness.as_str(), "pi" | "omp" | "codex") {
             // Their streams carry no version: the pass reads it once (B-46). A failed read
             // leaves it empty and is logged against every row it leaves empty, since the
             // seats finish in any order (B-48); the run is unaffected.
@@ -1905,7 +1917,7 @@ fn copy_crate(from: &Path, to: &Path) -> Result<(), String> {
 /// GitHub's limit of 100 MB for a file.
 const PUSHED_FILE_LIMIT: u64 = 50_000_000;
 
-/// Copies the files of a run directory into its pushed copy (B-48). A pi stream
+/// Copies the files of a run directory into its pushed copy (B-48). A pi or omp stream
 /// goes without its `message_update` events (see [`thin_pi_stream`]), and a file
 /// still over `limit` bytes goes as `<name>.gz`. The run directory on the host keeps
 /// every file whole, and the row is measured from it.
@@ -1915,7 +1927,7 @@ fn copy_run_dir(from: &Path, to: &Path, harness: &str, limit: u64) -> Result<(),
             continue;
         }
         let dest = to.join(f.file_name());
-        if harness == "pi" && f.file_name() == controller::runner::STREAM_FILE {
+        if matches!(harness, "pi" | "omp") && f.file_name() == controller::runner::STREAM_FILE {
             let full = fs::read(f.path()).map_err(|e| format!("{}: {e}", f.path().display()))?;
             fs::write(&dest, thin_pi_stream(&full)).map_err(|e| format!("{}: {e}", dest.display()))?;
         } else {
@@ -2093,6 +2105,19 @@ mod tests {
         let to2 = tmp("rd-to2");
         copy_run_dir(&from, &to2, "claude-code", 1000).unwrap();
         assert_eq!(fs::read_to_string(to2.join(controller::runner::STREAM_FILE)).unwrap(), stream);
+    }
+
+    #[test]
+    fn a_rig_with_a_host_is_not_seated_on_dev_and_is_named_for_the_log() {
+        let text = "{ rigs = { rig-a = { harness = \"pi\", model = \"coder\", provider = \"litellm\" }, rig-g = { harness = \"omp\", model = \"m\", provider = \"llama\", host = \"bladerunner\" }, rig-h = { harness = \"omp\", model = \"m\", provider = \"llama\", host = \"other\" } } }";
+        let (dev, remote) = on_dev(RigConfig::parse(text).unwrap());
+        let names: Vec<&str> = dev.rigs.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["rig-a"]);
+        assert_eq!(remote, ["rig-g needs the remote runner (B-55)", "rig-h needs the remote runner (B-55)"]);
+        let all = RigConfig::parse("{ rigs = { rig-a = { harness = \"pi\", model = \"coder\", provider = \"litellm\" } } }").unwrap();
+        let (dev, remote) = on_dev(all.clone());
+        assert_eq!(dev, all, "a config without a host is seated whole");
+        assert!(remote.is_empty());
     }
 
     #[test]

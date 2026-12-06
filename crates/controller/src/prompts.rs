@@ -103,7 +103,7 @@ fn text(bytes: &[u8]) -> String {
 fn setting_keys(harness: &str) -> &'static [&'static str] {
     match harness {
         "claude-code" => &["effort"],
-        "pi" => &["thinking"],
+        "pi" | "omp" => &["thinking"],
         "codex" => &["model_reasoning_effort", "model_context_window"],
         _ => &[],
     }
@@ -254,7 +254,7 @@ fn toml_value(v: &toml::Value) -> Option<String> {
 
 /// The harness's flags for a seat's layers, placed among the harness's own
 /// arguments: Claude Code's `--append-system-prompt-file <append_file>` and
-/// `--effort`, pi's `--append-system-prompt <text>` and `--thinking`, and
+/// `--effort`, pi's and omp's `--append-system-prompt <text>` and `--thinking`, and
 /// Codex's `-c developer_instructions=<text>` and `-c <key>=<value>`
 /// overrides. `append_file` is the path, inside the container, of the file
 /// holding [`Layers::appended`]. An empty adapter and an absent setting pass
@@ -273,7 +273,7 @@ pub fn harness_flags(layers: &Layers, append_file: &str) -> Vec<String> {
                 }
             }
         }
-        "pi" => {
+        "pi" | "omp" => {
             if let Some(text) = appended {
                 out.extend(["--append-system-prompt".to_string(), text]);
             }
