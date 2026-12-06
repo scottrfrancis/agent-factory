@@ -19,7 +19,9 @@
 //! run's branch too, uncommented, and once the gate has accepted the part and
 //! every seat has ended, each rig's last branch goes to `main` by a merged PR,
 //! so `main` holds every rig's crate side by side. A part 1 workspace starts
-//! empty; a part 2 workspace starts from the rig's own last part 1 branch.
+//! empty; a part 2 workspace starts from the rig's own part 1 branch for the
+//! day's newest part 1 issue, or from `main` once the gate has merged that
+//! branch and deleted it.
 //!
 //! Each solver's last answer and the cases its binary failed, with what it
 //! printed, go into the part's state file. On a later pass with nothing to
@@ -897,7 +899,9 @@ impl Part<'_> {
     /// the bounds, unless that rig already went to the gate with it. The
     /// rigs of this round are updated in `solved`; a rig whose answer came
     /// from an earlier round is pushed from its last workspace, and returned
-    /// with what was done for the record.
+    /// with what was done for the record. A push or comment that fails is
+    /// logged for its rig and holds back no other rig, so the round still
+    /// writes every seat's row (B-49).
     fn by_consensus<'s>(
         &self,
         ctx: &Ctx,
@@ -933,10 +937,14 @@ impl Part<'_> {
                     if checked.gate_path.is_some() {
                         continue;
                     }
-                    let verdict = self.comment_consensus(seat, *run, ctx, gh, &answer, &checked.examples_failed)?;
-                    checked.verdict = verdict;
-                    checked.gate_path = Some("consensus");
-                    log(self.cfg, &format!("{}: {name} {}", self.item(), checked.verdict));
+                    match self.comment_consensus(seat, *run, ctx, gh, &answer, &checked.examples_failed) {
+                        Ok(verdict) => {
+                            checked.verdict = verdict;
+                            checked.gate_path = Some("consensus");
+                            log(self.cfg, &format!("{}: {name} {}", self.item(), checked.verdict));
+                        }
+                        Err(e) => log(self.cfg, &format!("{}: {name} consensus on {answer} not sent: {e}", self.item())),
+                    }
                     continue;
                 }
                 let Some(rig) = self.rigs.rigs.iter().find(|r| &r.name == name) else { continue };
@@ -960,7 +968,13 @@ impl Part<'_> {
                     base: self.branch_base(ctx, name)?.0,
                 };
                 let failed = examples_failed(&state.rigs.get(name).map(|s| s.failed.clone()).unwrap_or_default());
-                let verdict = self.comment_consensus(&seat, None, ctx, gh, &answer, &failed)?;
+                let verdict = match self.comment_consensus(&seat, None, ctx, gh, &answer, &failed) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        log(self.cfg, &format!("{}: {name} consensus on {answer} not sent: {e}", self.item()));
+                        continue;
+                    }
+                };
                 log(self.cfg, &format!("{}: {name} {verdict}", self.item()));
                 let checked = Checked {
                     verdict,
@@ -991,7 +1005,9 @@ impl Part<'_> {
             return Ok("answer does not fit the result format".into());
         }
         let path = GatePath { name: "consensus", failed };
-        let commit = self.push(seat, &ctx.data, &branch, Some(answer), run, "consensus", Some(path.name), path.failed)?;
+        let commit = self
+            .push(seat, &ctx.data, &branch, Some(answer), run, "consensus", Some(path.name), path.failed)
+            .map_err(|e| format!("push failed: {e}"))?;
         let comment = result_comment(&seat.rig.name, self.issue.part, &branch, &seat.base, &commit, answer)
             .ok_or("the result comment does not round-trip")?;
         let posted = post_result_with_retry(gh, self.number, &comment, &mut std::thread::sleep).map_err(|e| e.to_string())?;
@@ -1200,12 +1216,11 @@ impl Part<'_> {
 
 
     /// The rig's own part 1 crate for this day, extracted into the round's
-    /// work directory: from its last part 1 branch that holds a crate at the
-    /// part's crate path, merged or not, or else from `main`. The last branch
-    /// is the one on the highest issue, so a rerun's part 2 starts from the
-    /// part 1 rerun's branch (a fresh issue), not the first run's. A crate at
-    /// another path (another year's dry run, or the event's for a dry run)
-    /// is never taken.
+    /// work directory: from its part 1 branch for the day's newest part 1
+    /// issue (see [`Part::part1_branch`]), merged or not, or else from
+    /// `main`. So a rerun's part 2 starts from the part 1 rerun's branch (a
+    /// fresh issue), not the first run's. A crate at another path (another
+    /// year's dry run, or the event's for a dry run) is never taken.
     fn part1_crate(&self, ctx: &Ctx, rig: &str, branch: Option<&str>) -> Result<Option<PathBuf>, String> {
         let dir = self.crate_dir(rig);
         if let Some(branch) = branch {
@@ -1232,18 +1247,29 @@ impl Part<'_> {
         Ok((base, part1))
     }
 
-    /// The rig's last part 1 branch for this day that holds a crate at the
-    /// part's crate path, merged or not: the one on the highest issue.
+    /// The rig's part 1 branch for the day's newest part 1 issue, merged or
+    /// not, or `None` when it is gone: the newest issue is the highest among
+    /// every rig's part 1 branches that hold a crate at its crate path and
+    /// their run records on `main`, so the submitted rig, whose branch the
+    /// gate merged and deleted, starts from `main` and never from an older
+    /// issue's branch (B-49).
     fn part1_branch(&self, ctx: &Ctx, rig: &str) -> Result<Option<String>, String> {
-        let dir = self.crate_dir(rig);
+        let day = self.issue.day;
         let names = origin_solve_branches(&ctx.data)?;
         let holding: Vec<&str> = names
             .iter()
             .map(String::as_str)
-            .filter(|b| controller::solve_branch_run(b, self.issue.day, 1, rig).is_some())
-            .filter(|b| holds(&ctx.data, &format!("origin/{b}"), &dir))
+            .filter(|b| {
+                self.rigs.rigs.iter().any(|r| {
+                    controller::solve_branch_run(b, day, 1, &r.name).is_some()
+                        && holds(&ctx.data, &format!("origin/{b}"), &self.crate_dir(&r.name))
+                })
+            })
             .collect();
-        Ok(controller::last_branch(&holding, self.issue.day, 1, rig, None))
+        let records = git(&ctx.data, &["ls-tree", "-r", "--name-only", &ctx.base, "--", controller::RECORDS_DIR])?;
+        let records: Vec<&str> = records.lines().collect();
+        let rigs: Vec<&str> = self.rigs.rigs.iter().map(|r| r.name.as_str()).collect();
+        Ok(controller::part1_base(&holding, &records, day, &rigs, rig))
     }
 
     #[allow(clippy::too_many_arguments)]

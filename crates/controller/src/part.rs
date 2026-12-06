@@ -531,6 +531,52 @@ pub fn last_branch(branches: &[&str], day: u8, part: u8, rig: &str, issue: Optio
         .map(|(_, b)| b.to_string())
 }
 
+/// Where the data repo keeps each run's record, one file per run.
+pub const RECORDS_DIR: &str = "2026/records";
+
+/// The issue and run of a run record's path on the data repo,
+/// `2026/records/day-DD-part-P-iN-<rig>-rR.jsonl`, when it is `rig`'s on the
+/// day's part, else `None`.
+pub fn record_run(path: &str, day: u8, part: u8, rig: &str) -> Option<(u64, u32)> {
+    let rest = path.strip_prefix(&format!("{RECORDS_DIR}/day-{day:02}-part-{part}-i"))?.strip_suffix(".jsonl")?;
+    let (issue, rest) = rest.split_once('-')?;
+    let run = rest.strip_prefix(rig)?.strip_prefix("-r")?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(issue) || !digits(run) {
+        return None;
+    }
+    Some((issue.parse().ok()?, run.parse().ok()?))
+}
+
+/// A rig's last run record for the day's part among `paths`, as its issue
+/// and run: the highest run on `issue`, or, with no issue given, on the
+/// highest issue.
+pub fn last_record(paths: &[&str], day: u8, part: u8, rig: &str, issue: Option<u64>) -> Option<(u64, u32)> {
+    paths
+        .iter()
+        .filter_map(|p| record_run(p, day, part, rig))
+        .filter(|(i, _)| issue.is_none_or(|want| *i == want))
+        .max()
+}
+
+/// The part 1 branch a rig's part 2 seat starts from: the rig's last branch
+/// on the day's newest part 1 issue, the highest issue among every rig's part
+/// 1 `branches` and run `records`. `None` when the rig has no branch on that
+/// issue, as when the gate merged it into `main` and deleted it: the seat
+/// then starts from `main`, never from an older issue's branch. `branches`
+/// holds only those with a crate at their rig's crate path.
+pub fn part1_base(branches: &[&str], records: &[&str], day: u8, rigs: &[&str], rig: &str) -> Option<String> {
+    let newest = rigs
+        .iter()
+        .flat_map(|r| {
+            let on_branches = branches.iter().filter_map(move |b| solve_branch_run(b, day, 1, r));
+            on_branches.chain(records.iter().filter_map(move |p| record_run(p, day, 1, r)))
+        })
+        .map(|(issue, _)| issue)
+        .max()?;
+    last_branch(branches, day, 1, rig, Some(newest))
+}
+
 #[cfg(test)]
 mod plan_tests {
     use super::*;
@@ -607,6 +653,86 @@ mod plan_tests {
         assert_eq!(last_branch(&cands, 5, 1, "rig-a", None), Some(solve_branch(5, 1, "rig-a", 12, 10)));
         assert_eq!(last_branch(&cands, 5, 1, "rig-c", None), None);
         assert_eq!(last_branch(&cands, 5, 1, "rig-a", Some(9)), Some(solve_branch(5, 1, "rig-a", 9, 15)));
+    }
+
+    #[test]
+    fn a_record_path_names_its_rigs_issue_and_run_on_the_part() {
+        assert_eq!(record_run("2026/records/day-05-part-1-i12-rig-a-r3.jsonl", 5, 1, "rig-a"), Some((12, 3)));
+        assert_eq!(record_run("2026/records/day-05-part-2-i21-rig-a-r10.jsonl", 5, 2, "rig-a"), Some((21, 10)));
+        for (path, day, part, rig) in [
+            ("2026/records/day-05-part-1-i12-rig-a-x-r3.jsonl", 5, 1, "rig-a"),
+            ("2026/records/day-05-part-1-i12-rig-b-r3.jsonl", 5, 1, "rig-a"),
+            ("2026/records/day-05-part-1-i12-rig-a-r3.jsonl", 5, 2, "rig-a"),
+            ("2026/records/day-05-part-1-i12-rig-a-r3.jsonl", 4, 1, "rig-a"),
+            ("2026/records/day-05-part-1-i12-rig-a-r3.json", 5, 1, "rig-a"),
+            ("2026/records/day-05-part-1-i12-rig-a-r3.jsonl.gz", 5, 1, "rig-a"),
+            ("2026/runs/day-05-part-1-i12-rig-a-r3.jsonl", 5, 1, "rig-a"),
+            ("dryrun/2026/records/day-05-part-1-i12-rig-a-r3.jsonl", 5, 1, "rig-a"),
+            ("2026/records/day-05-part-1-iX-rig-a-r3.jsonl", 5, 1, "rig-a"),
+            ("2026/records/day-05-part-1-i-rig-a-r3.jsonl", 5, 1, "rig-a"),
+            ("2026/records/day-05-part-1-i12-rig-a-rX.jsonl", 5, 1, "rig-a"),
+            ("2026/records/day-05-part-1-i12-rig-a-r.jsonl", 5, 1, "rig-a"),
+            // A sign is no digit, though `parse` takes it.
+            ("2026/records/day-05-part-1-i+12-rig-a-r3.jsonl", 5, 1, "rig-a"),
+            ("2026/records/day-05-part-1-i12-rig-a-r+3.jsonl", 5, 1, "rig-a"),
+            ("2026/records/day-05-part-1-i12-rig-a-3.jsonl", 5, 1, "rig-a"),
+            ("2026/records/day-05-part-1-i12rig-a-r3.jsonl", 5, 1, "rig-a"),
+        ] {
+            assert_eq!(record_run(path, day, part, rig), None, "{path} as {rig}'s day {day} part {part}");
+        }
+    }
+
+    #[test]
+    fn a_rigs_last_record_is_its_highest_run_on_the_issue_or_on_the_highest_issue() {
+        let paths = [
+            "2026/records/day-05-part-1-i12-rig-a-r1.jsonl",
+            "2026/records/day-05-part-1-i12-rig-a-r2.jsonl",
+            "2026/records/day-05-part-1-i12-rig-a-r10.jsonl",
+            "2026/records/day-05-part-1-i9-rig-a-r15.jsonl",
+            "2026/records/day-05-part-1-i12-rig-a-x-r11.jsonl",
+            "2026/records/day-05-part-2-i30-rig-a-r12.jsonl",
+            "2026/records/day-04-part-1-i31-rig-a-r13.jsonl",
+            "2026/records/day-05-part-1-i32-rig-b-r14.jsonl",
+        ];
+        assert_eq!(last_record(&paths, 5, 1, "rig-a", Some(12)), Some((12, 10)));
+        assert_eq!(last_record(&paths, 5, 1, "rig-a", Some(9)), Some((9, 15)));
+        assert_eq!(last_record(&paths, 5, 1, "rig-a", Some(13)), None);
+        assert_eq!(last_record(&paths, 5, 1, "rig-a", None), Some((12, 10)));
+        assert_eq!(last_record(&paths, 5, 1, "rig-c", None), None);
+    }
+
+    #[test]
+    fn a_part_2_seat_starts_from_its_branch_on_the_days_newest_part_1_issue_or_from_main() {
+        let rigs = ["rig-a", "rig-b", "rig-c"];
+        let (a6, a12, a12r2, b6, c6) = (
+            solve_branch(5, 1, "rig-a", 6, 1),
+            solve_branch(5, 1, "rig-a", 12, 1),
+            solve_branch(5, 1, "rig-a", 12, 2),
+            solve_branch(5, 1, "rig-b", 6, 1),
+            solve_branch(5, 1, "rig-c", 6, 4),
+        );
+        // No record on main: the rig's last branch on the highest issue.
+        let branches = [a6.as_str(), a12.as_str(), a12r2.as_str(), b6.as_str(), c6.as_str()];
+        assert_eq!(part1_base(&branches, &[], 5, &rigs, "rig-a"), Some(a12r2.clone()));
+        // Another rig ran on issue 12 and rig-b did not: an older issue's branch is never taken.
+        assert_eq!(part1_base(&branches, &[], 5, &rigs, "rig-b"), None);
+        assert_eq!(part1_base(&[c6.as_str()], &[], 5, &rigs, "rig-c"), Some(c6.clone()));
+        // The gate merged rig-b's issue 12 branch and deleted it: its record on main names the issue.
+        let records = ["2026/records/day-05-part-1-i12-rig-b-r1.jsonl"];
+        assert_eq!(part1_base(&[b6.as_str(), c6.as_str()], &records, 5, &rigs, "rig-b"), None);
+        assert_eq!(part1_base(&[b6.as_str(), c6.as_str()], &records, 5, &rigs, "rig-c"), None);
+        assert_eq!(part1_base(&branches, &records, 5, &rigs, "rig-a"), Some(a12r2.clone()));
+        // Records and branches of another day, of part 2, or of a rig outside the list count for nothing.
+        let others = [
+            "2026/records/day-04-part-1-i40-rig-b-r1.jsonl",
+            "2026/records/day-05-part-2-i41-rig-b-r1.jsonl",
+            "2026/records/day-05-part-1-i42-rig-z-r1.jsonl",
+        ];
+        let (d4, p2, z) =
+            (solve_branch(4, 1, "rig-a", 43, 1), solve_branch(5, 2, "rig-a", 44, 1), solve_branch(5, 1, "rig-z", 45, 1));
+        let with_others = [b6.as_str(), d4.as_str(), p2.as_str(), z.as_str()];
+        assert_eq!(part1_base(&with_others, &others, 5, &rigs, "rig-b"), Some(b6.clone()));
+        assert_eq!(part1_base(&[], &[], 5, &rigs, "rig-a"), None);
     }
 
     #[test]
