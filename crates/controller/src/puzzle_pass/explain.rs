@@ -34,10 +34,10 @@ use controller::explainer::{self, LineState};
 use controller::runner::{PROMPT_FILE, STDERR_FILE, STREAM_FILE};
 use controller::usage::{Prices, RunContext, utc_rfc3339};
 use controller::github::GhCli;
-use controller::{Counters, FailureStep, Github, Limits, PartState, PartThread, RunStatus, plan_failure, plan_part};
+use controller::{Counters, FailureStep, Github, Limits, PartState, PartThread, RunStatus, plan_failure};
 use serde_json::{Value, json};
 
-use super::{DATA_REPO, Part, VALIDATED_MARKER, extract, holds, origin_solve_branches, suite_has_cases, write_atomic};
+use super::{DATA_REPO, Part, extract, holds, origin_solve_branches, suite_has_cases, write_atomic};
 use crate::{NETWORK, PROXY_IN_NETWORK, append, git, log, now, sh};
 
 /// The explainer's wall-clock limit, unless `AF_EXPLAINER_SECONDS` says otherwise.
@@ -200,6 +200,10 @@ impl Part<'_> {
     /// line has ended and no other explainer runs. A part already explained
     /// costs nothing.
     pub(super) fn explain(&self, may_start: bool) -> Result<(), String> {
+        // A rerun limited to named rigs starts no explainer, so it has none to advance (B-56).
+        if self.named.is_some() {
+            return Ok(());
+        }
         let path = self.explainer_marker();
         match Next::of(Marker::read(&path), may_start) {
             Next::Nothing => Ok(()),
@@ -384,10 +388,9 @@ impl Part<'_> {
         let comments = gh.comments(self.number).map_err(|e| e.to_string())?;
         let thread = PartThread::read(self.issue.part, &comments);
         let state = PartState::from_json(&fs::read_to_string(self.state_path()).unwrap_or_default());
-        let names: Vec<String> = self.rigs.rigs.iter().map(|r| r.name.clone()).collect();
+        let names = self.seated();
         let suite_dir = self.suite_dir();
-        let suite_written = suite_has_cases(&suite_dir) || suite_dir.join(VALIDATED_MARKER).is_file();
-        let plan = plan_part(&thread, &names, &state, suite_written);
+        let plan = self.plan(&thread, &state);
         if plan.validator {
             return Ok(false);
         }

@@ -20,6 +20,8 @@
 //! [`run_rerun`] opens a fresh issue for a part AoC has already accepted,
 //! from the cache alone, with the `rerun` label (B-40). It reads the gate's
 //! ledger for the part's `accepted` line and sends no request to AoC.
+//! [`run_rerun_rigs`] limits a rerun to named rigs with a `rig:<name>` label
+//! for each, every name checked against the rig config (B-56).
 //!
 //! [`run_dryrun`] and [`run_dryrun_part2`] open a dry run's issues from
 //! committed material and send nothing to AoC (docs/plan.md#dry-run).
@@ -32,7 +34,8 @@ pub mod page;
 use std::path::PathBuf;
 
 use aoc_client::{Client, Fetch};
-use factory_core::PuzzleIssue;
+use factory_core::thread::rig_label;
+use factory_core::{PuzzleIssue, RigConfig};
 
 use cache::Cache;
 pub use clock::unlock_day;
@@ -71,6 +74,8 @@ pub enum Error {
     InvalidPart(u8),
     #[error("day {0} part {1} has no accepted answer in the gate's ledger")]
     NotAccepted(u8, u8),
+    #[error("rig {0:?} is not a rig in the rig config")]
+    UnknownRig(String),
     #[error("the cache lacks day {0} part {1}'s page or the day's input")]
     NotCached(u8, u8),
     #[error("the issue body is {0} characters, over the cap")]
@@ -251,6 +256,37 @@ pub fn run_rerun<F: Fetch, R: Repo>(
     if config.stopped() {
         return Ok(Outcome::Stopped);
     }
+    rerun(repo, config, day, part, &[], now)
+}
+
+/// A rerun limited to `rigs` (B-56): [`run_rerun`], with a `rig:<name>` label
+/// for each rig named, in the order given. Each name must be the name of a
+/// rig in `known`, the parsed `config/rigs.toml`, exactly; an unknown rig is
+/// refused before anything is committed, labelled or opened. With no rigs it
+/// opens the same issue as [`run_rerun`].
+#[allow(clippy::too_many_arguments)]
+pub fn run_rerun_rigs<F: Fetch, R: Repo>(
+    _client: &Client<F>,
+    repo: &R,
+    config: &Config,
+    day: u8,
+    part: u8,
+    rigs: &[&str],
+    known: &RigConfig,
+    now: i64,
+) -> Result<Outcome, Error> {
+    if config.stopped() {
+        return Ok(Outcome::Stopped);
+    }
+    if let Some(unknown) = rigs.iter().find(|name| !known.rigs.iter().any(|r| r.name == **name)) {
+        return Err(Error::UnknownRig(unknown.to_string()));
+    }
+    let labels: Vec<String> = rigs.iter().map(|name| rig_label(name)).collect();
+    rerun(repo, config, day, part, &labels, now)
+}
+
+/// [`run_rerun`]'s checks and issue, with `rig_labels` after the `rerun` label.
+fn rerun<R: Repo>(repo: &R, config: &Config, day: u8, part: u8, rig_labels: &[String], now: i64) -> Result<Outcome, Error> {
     if !matches!(part, 1 | 2) {
         return Err(Error::InvalidPart(part));
     }
@@ -267,7 +303,9 @@ pub fn run_rerun<F: Fetch, R: Repo>(
     let (Some(statement), Some(input)) = (statement, input) else {
         return Err(Error::NotCached(day, part));
     };
-    publish(repo, day, part, &statement, &input, &[RERUN_LABEL])
+    let mut extra = vec![RERUN_LABEL];
+    extra.extend(rig_labels.iter().map(String::as_str));
+    publish(repo, day, part, &statement, &input, &extra)
 }
 
 /// True when the gate's ledger holds a line that starts `accepted <day> <part>`.
