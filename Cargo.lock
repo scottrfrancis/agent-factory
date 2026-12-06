@@ -57,6 +57,7 @@ dependencies = [
  "factory-core",
  "poller",
  "serde",
+ "serde_json",
  "thiserror",
  "toml",
 ]

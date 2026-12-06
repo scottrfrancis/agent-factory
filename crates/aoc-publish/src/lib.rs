@@ -2,12 +2,14 @@
 //!
 //! [`DayRuns`] reads a day as the factory keeps it: each line's newest run
 //! record on each part from the data repo, right when its answer is the one
-//! hasami's ledger records as accepted. A line passes the day when it is
-//! right on both parts. [`write_board`] keeps the scoreboard with answers in
-//! the private data repo. Once the day is over, [`run`] opens one PR in the
-//! public repo with every `src/` of each passing solution and the scoreboard
-//! without answers. [`Request`] is the helper's fixed allow list of
-//! arguments: the nightly run, or a backfill of a past day.
+//! hasami's ledger records as accepted. Each row is read as plain JSON into a
+//! [`Row`], which keeps only the fields publishing uses. A line passes the
+//! day when it is right on both parts. [`write_board`] keeps the scoreboard
+//! with answers in the private data repo. Once the day is over, [`run`]
+//! opens one PR in the public repo with every `src/` of each passing
+//! solution and the scoreboard without answers. [`Request`] is the helper's
+//! fixed allow list of arguments: the nightly run, or a backfill of a past
+//! day.
 //!
 //! [`stage`] is the data-diode filter: it lets only `src/` trees and the
 //! public scoreboard through, never follows a symlink, and refuses the whole
@@ -28,7 +30,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub use clock::{day_over_at, due_day};
-pub use day::{DayRuns, RECORDS_DIR, RecordName, Run, ledger_answers};
+pub use day::{DayRuns, RECORDS_DIR, RecordName, Row, Run, ledger_answers};
 pub use filter::{Solution, stage};
 pub use lines::parse_lines;
 pub use private::{accepted_answers, write_board, write_private};
