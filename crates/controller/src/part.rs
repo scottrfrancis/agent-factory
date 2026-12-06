@@ -144,6 +144,11 @@ pub struct PartState {
     /// A closed issue whose part the gate never accepted: nothing of it goes
     /// to `main`, and later passes skip it.
     pub closed_idle: bool,
+    /// The recipe hashes the solver seats on the part ran with, each once
+    /// (docs/plan.md#prompt-layers).
+    pub recipes: Vec<String>,
+    /// The solver seats on the part ran with different recipes.
+    pub recipe_mismatch: bool,
 }
 
 /// One solver run to start, with the rejections of the rig's earlier answers.
@@ -218,6 +223,8 @@ impl PartState {
             empty_suite: false,
             merged: Vec::new(),
             closed_idle: false,
+            recipes: Vec::new(),
+            recipe_mismatch: false,
         }
     }
 
@@ -233,6 +240,20 @@ impl PartState {
             st.runs += 1;
             merge(&mut st.handled, &s.verdicts);
         }
+    }
+
+    /// Records the recipe hash a solver seat on the part runs with, and
+    /// whether the part's solvers now hold more than one recipe. Says
+    /// whether this recipe made the mismatch.
+    pub fn ran_recipe(&mut self, hash: &str) -> bool {
+        if hash.is_empty() || self.recipes.iter().any(|h| h == hash) {
+            return false;
+        }
+        self.recipes.push(hash.to_string());
+        let all: Vec<&str> = self.recipes.iter().map(String::as_str).collect();
+        let was = self.recipe_mismatch;
+        self.recipe_mismatch = crate::prompts::recipe_mismatch(&all);
+        self.recipe_mismatch && !was
     }
 
     pub fn to_json(&self) -> String {
@@ -252,7 +273,8 @@ impl PartState {
         let rigs: serde_json::Map<String, serde_json::Value> =
             self.rigs.iter().map(|(k, v)| (k.clone(), seat(v))).collect();
         serde_json::json!({ "validator": seat(&self.validator), "rigs": rigs, "stuck": self.stuck, "empty_suite": self.empty_suite,
-            "merged": self.merged, "closed_idle": self.closed_idle }).to_string()
+            "merged": self.merged, "closed_idle": self.closed_idle,
+            "recipes": self.recipes, "recipe_mismatch": self.recipe_mismatch }).to_string()
     }
 
     /// Reads [`PartState::to_json`]; anything unreadable is a fresh state,
@@ -284,6 +306,8 @@ impl PartState {
             empty_suite: v["empty_suite"].as_bool().unwrap_or(false),
             merged: v["merged"].as_array().into_iter().flatten().filter_map(|m| m.as_str().map(str::to_string)).collect(),
             closed_idle: v["closed_idle"].as_bool().unwrap_or(false),
+            recipes: v["recipes"].as_array().into_iter().flatten().filter_map(|m| m.as_str().map(str::to_string)).collect(),
+            recipe_mismatch: v["recipe_mismatch"].as_bool().unwrap_or(false),
         }
     }
 }

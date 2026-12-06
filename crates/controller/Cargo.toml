@@ -19,4 +19,5 @@ factory-core = { path = "../factory-core" }
 acceptance = { path = "../acceptance" }
 poller = { path = "../poller" }
 serde_json = "1"
+toml = "1"
 thiserror = "2"

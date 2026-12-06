@@ -58,6 +58,7 @@ dependencies = [
  "poller",
  "serde_json",
  "thiserror",
+ "toml",
 ]
 
 [[package]]

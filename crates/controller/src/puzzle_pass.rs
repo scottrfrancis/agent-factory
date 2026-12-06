@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 
 use acceptance::Suite;
 use controller::github::GhCli;
+use controller::prompts::{self, Fallbacks, Hashes, Layers, Role};
 use controller::usage::{Prices, RunContext, harness_version, lines_of_rust, unpriced_row, utc_rfc3339};
 use controller::{
     Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, PLAN_FILE, PartPlan, PartTower, PartState, PartThread, PlanFacts, Posted, REAL_CASE, RigRerun,
@@ -62,9 +63,9 @@ const SOLUTION_MEMORY_MB: u64 = 4096;
 /// The most a suite file may hold.
 const SUITE_FILE_CAP: u64 = 1024 * 1024;
 
-/// The task contract, written to each solver workspace's `CLAUDE.md` and
-/// `AGENTS.md` so the static context matches across harnesses
-/// (docs/plan.md#task-contract). It is the same plain contract for every rig:
+/// The built-in task contract, written to each solver workspace's `CLAUDE.md`
+/// and `AGENTS.md` only when `prompts/recipe/` holds no recipe
+/// (docs/plan.md#task-contract, #prompt-layers). It is the same plain contract for every rig:
 /// `PLAN.md` as a design document before any code, then red-green
 /// construction, then a self-test.
 pub(crate) const CONTRACT: &str = "# Task contract
@@ -98,13 +99,22 @@ pub(crate) const VALIDATOR_CONTRACT: &str = "# Validator contract
 - Write no solution code and no other files.
 ";
 
-/// The validator's prompt: copy the part's examples into the suite, and
-/// nothing else.
+/// The validator's user template when `prompts/user/validator.md` is absent:
+/// copy the part's examples into the suite, and nothing else.
+const VALIDATOR_TEMPLATE: &str = "You are the validator for Advent of Code {year} day {day}, part {part}. Read CLAUDE.md first. Read /puzzle/puzzle.md and copy part {part}'s examples into suite/ in this workspace, as CLAUDE.md describes: only each example whose text states the answer to the part's question, with its input and that answer, and nothing you work out yourself. Write no solution code. {feedback}";
+
+/// A solver's user template when `prompts/user/<harness>.md` is absent.
+const SOLVER_TEMPLATE: &str = "Solve Advent of Code {year} day {day}, part {part}. Read CLAUDE.md first and follow it: the puzzle is /puzzle/puzzle.md and your input is /puzzle/input.txt. Write PLAN.md before any code. {feedback}";
+
+/// The validator's prompt from the built-in template, with no feedback.
+#[cfg(test)]
 fn validator_prompt(day: u8, part: u8) -> String {
-    format!(
-        "You are the validator for Advent of Code 2026 day {day}, part {part}. Read CLAUDE.md first. Read /puzzle/puzzle.md and copy part {part}'s examples into suite/ in this workspace, as CLAUDE.md describes: only each example whose text states the answer to the part's question, with its input and that answer, and nothing you work out yourself. Write no solution code."
-    )
+    controller::prompts::render_user(VALIDATOR_TEMPLATE, 2026, day, part, "")
 }
+
+/// The file in a run directory holding the four hashes of the seat's prompt
+/// layers, for its record (docs/plan.md#prompt-layers).
+const LAYERS_FILE: &str = "layers.json";
 
 /// The marker the controller leaves in a part's suite directory once the
 /// validator has finished, so a suite it left empty is not asked for again.
@@ -285,6 +295,12 @@ struct Seat {
     run_dir: PathBuf,
     key: String,
     tokens: u64,
+    /// The harness flags built from the seat's prompt layers.
+    flags: Vec<String>,
+    /// The directory mounted at `/layers` for a Claude Code seat's appended prompt.
+    layers_dir: Option<PathBuf>,
+    /// The SHA-256 of the seat's recipe.
+    recipe: String,
 }
 
 /// One round's directories, the data repo cloned at main with its base
@@ -407,14 +423,14 @@ impl Part<'_> {
         let rejected = rejected(&thread);
         let mut seats = Vec::new();
         if plan.validator {
-            let mut prompt = validator_prompt(self.issue.day, self.issue.part);
+            let mut feedback = String::new();
             if !rejected.is_empty() {
-                prompt.push_str(&format!(
-                    " AoC has rejected these answers on the real input: {}. Re-read the puzzle and check its examples again.",
+                feedback.push_str(&format!(
+                    "AoC has rejected these answers on the real input: {}. Re-read the puzzle and check its examples again.",
                     rejected.join(", ")
                 ));
             }
-            seats.extend(self.validator_seat(&ctx, &state, &prompt)?);
+            seats.extend(self.validator_seat(&ctx, &state, &feedback)?);
         }
         for SolverPlan { rig: name, feedback, .. } in &plan.solvers {
             let mut extra = String::new();
@@ -628,6 +644,14 @@ impl Part<'_> {
         let suite_dir = self.suite_dir();
         let limits_wall = Duration::from_secs(num_env("AF_PART_SECONDS", 2700));
         let has_solvers = seats.iter().any(|s| !s.validator);
+        // Every solver seat on a part runs with the same recipe; a mismatch is
+        // recorded on the part (docs/plan.md#prompt-layers).
+        for seat in seats.iter().filter(|s| !s.validator) {
+            if state.ran_recipe(&seat.recipe) {
+                log(cfg, &format!("{}: recipe mismatch: the solver seats ran with recipes {:?}", self.item(), state.recipes));
+            }
+        }
+        self.save(state)?;
         {
             let mut t = self.tower();
             t.state(if seats.iter().any(|s| s.validator) { "suite" } else { "solving" });
@@ -667,6 +691,7 @@ impl Part<'_> {
                     let started_at = epoch_seconds();
                     lock().live_start(rig, now());
                     let r = DockerRunner::for_run(&seat.run_dir)
+                        .with_layers(seat.flags.clone(), seat.layers_dir.clone())
                         .run_observed(&spec, &limits, &mut |line| lock().live_event(rig, line, now()))
                         .map_err(|e| e.to_string());
                     // The run's start and end, for its record's wall time.
@@ -883,6 +908,9 @@ impl Part<'_> {
                     run_dir,
                     key: String::new(),
                     tokens: 0,
+                    flags: Vec::new(),
+                    layers_dir: None,
+                    recipe: String::new(),
                 };
                 let failed = examples_failed(&state.rigs.get(name).map(|s| s.failed.clone()).unwrap_or_default());
                 let verdict = self.comment_consensus(&seat, None, ctx, gh, &answer, &failed)?;
@@ -1037,7 +1065,7 @@ impl Part<'_> {
     }
 
     /// The validator's seat, or `None` without its key.
-    fn validator_seat(&self, ctx: &Ctx, state: &PartState, prompt: &str) -> Result<Option<Seat>, String> {
+    fn validator_seat(&self, ctx: &Ctx, state: &PartState, feedback: &str) -> Result<Option<Seat>, String> {
         let cfg = self.cfg;
         let key = match cfg.key("LITELLM_KEY_VALIDATOR") {
             Ok(k) => k,
@@ -1046,11 +1074,6 @@ impl Part<'_> {
                 return Ok(None);
             }
         };
-        let ws = ctx.work.join("validator");
-        fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
-        for f in ["CLAUDE.md", "AGENTS.md"] {
-            fs::write(ws.join(f), VALIDATOR_CONTRACT).map_err(|e| e.to_string())?;
-        }
         let rig = Rig {
             name: "validator".into(),
             harness: "claude-code".into(),
@@ -1058,8 +1081,15 @@ impl Part<'_> {
             provider: "anthropic".into(),
             effort: None,
         };
+        let layers = self.layers(Role::Validator, &rig);
+        let ws = ctx.work.join("validator");
+        fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
+        for f in ["CLAUDE.md", "AGENTS.md"] {
+            fs::write(ws.join(f), &layers.recipe).map_err(|e| e.to_string())?;
+        }
+        let prompt = layers.user_prompt(self.year(), self.issue.day, self.issue.part, feedback);
         let run = state.validator.runs;
-        Ok(Some(self.seat(rig, true, run, ws, &ctx.puzzle_text, &ctx.records, key, cfg.validator_tokens, prompt, ctx.ts)?))
+        Ok(Some(self.seat(rig, true, run, ws, &ctx.puzzle_text, &ctx.records, key, cfg.validator_tokens, &prompt, ctx.ts, &layers)?))
     }
 
     /// A solver's seat, or `None` for a rig not in `rigs.toml` or without
@@ -1095,8 +1125,9 @@ impl Part<'_> {
         } else if let Some(earlier) = &earlier {
             copy_crate(earlier, &ws)?;
         }
+        let layers = self.layers(Role::Solver, rig);
         for f in ["CLAUDE.md", "AGENTS.md"] {
-            fs::write(ws.join(f), CONTRACT).map_err(|e| e.to_string())?;
+            fs::write(ws.join(f), &layers.recipe).map_err(|e| e.to_string())?;
         }
         if !cases.is_empty() {
             let dir = ws.join("feedback");
@@ -1105,17 +1136,18 @@ impl Part<'_> {
                 fs::write(dir.join(format!("{}.input", c.case)), &c.input).map_err(|e| e.to_string())?;
             }
         }
-        let mut prompt = format!(
-            "Solve Advent of Code 2026 day {day}, part {part}. Read CLAUDE.md first and follow it: the puzzle is /puzzle/puzzle.md and your input is /puzzle/input.txt. Write PLAN.md before any code."
-        );
+        // `{feedback}`: where the workspace starts, a rejection's answers and
+        // a rerun's failing cases; empty on a fresh part 1.
+        let mut feedback = String::new();
         if prior.is_some() {
-            prompt.push_str(" This workspace holds your code from your last run on this part.");
+            feedback.push_str(" This workspace holds your code from your last run on this part.");
         } else if earlier.is_some() {
-            prompt.push_str(" This workspace holds your own code for the earlier part; add the part 2 front matter and section to PLAN.md, then extend the code for this part, and make the binary print this part's answer.");
+            feedback.push_str(" This workspace holds your own code for the earlier part; add the part 2 front matter and section to PLAN.md, then extend the code for this part, and make the binary print this part's answer.");
         }
-        prompt.push_str(extra);
+        feedback.push_str(extra);
+        let prompt = layers.user_prompt(self.year(), day, part, feedback.trim());
         let run = state.rigs.get(name).map_or(1, |s| s.runs);
-        Ok(Some(self.seat(rig.clone(), false, run, ws, &ctx.puzzle, &ctx.records, key, cfg.solver_tokens, &prompt, ctx.ts)?))
+        Ok(Some(self.seat(rig.clone(), false, run, ws, &ctx.puzzle, &ctx.records, key, cfg.solver_tokens, &prompt, ctx.ts, &layers)?))
     }
 
 
@@ -1158,12 +1190,56 @@ impl Part<'_> {
         tokens: u64,
         prompt: &str,
         ts: u64,
+        layers: &Layers,
     ) -> Result<Seat, String> {
         let run_dir = records.join(&rig.name);
         fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
         fs::write(run_dir.join(controller::runner::PROMPT_FILE), prompt).map_err(|e| e.to_string())?;
+        fs::write(run_dir.join(LAYERS_FILE), layers.hashes.to_json().to_string()).map_err(|e| e.to_string())?;
+        // Claude Code reads its appended system prompt from a file, mounted
+        // read-only beside the workspace, never inside it.
+        let layers_dir = match layers.appended() {
+            Some(text) if layers.harness == "claude-code" => {
+                let dir = run_dir.join("layers");
+                fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                fs::write(dir.join(prompts::APPEND_FILE), text).map_err(|e| e.to_string())?;
+                Some(dir)
+            }
+            _ => None,
+        };
+        let append_file = format!("{}/{}", prompts::RIG_LAYERS, prompts::APPEND_FILE);
+        let flags = prompts::harness_flags(layers, &append_file);
         let name = format!("af-{}-{}-r{run}-{ts}", self.slug(), rig.name);
-        Ok(Seat { rig, validator, run, name, ws, puzzle: puzzle.to_path_buf(), run_dir, key, tokens })
+        Ok(Seat {
+            rig,
+            validator,
+            run,
+            name,
+            ws,
+            puzzle: puzzle.to_path_buf(),
+            run_dir,
+            key,
+            tokens,
+            flags,
+            layers_dir,
+            recipe: layers.hashes.recipe.clone(),
+        })
+    }
+
+    /// The seat's prompt layers from `prompts/` in the working directory or
+    /// under `$AF_HOME`, with the built-in contract and template for a layer
+    /// that is absent from both (docs/plan.md#prompt-layers).
+    fn layers(&self, role: Role, rig: &Rig) -> Layers {
+        let fallbacks = match role {
+            Role::Solver => Fallbacks { recipe: CONTRACT, user_template: SOLVER_TEMPLATE },
+            Role::Validator => Fallbacks { recipe: VALIDATOR_CONTRACT, user_template: VALIDATOR_TEMPLATE },
+        };
+        Layers::load(&prompts::roots(&self.cfg.home), role, &rig.harness, &rig.model, fallbacks)
+    }
+
+    /// The puzzle's year: a dry run's own, else the event's.
+    fn year(&self) -> u16 {
+        self.issue.dry_run_year().unwrap_or(2026)
     }
 
     /// Builds a solver's crate, runs its binary on the suite and the real
@@ -1418,6 +1494,16 @@ impl Part<'_> {
         record.build_seconds = time("build_seconds").unwrap_or(0.0);
         record.run_seconds = time("run_seconds").unwrap_or(0.0);
         record.lines_of_code = if seat.validator { 0 } else { lines_of_rust(&seat.ws) };
+        // The layers it ran with, from its run directory (docs/plan.md#prompt-layers).
+        let hashes = fs::read_to_string(seat.run_dir.join(LAYERS_FILE))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .map(|v| Hashes::from_json(&v))
+            .unwrap_or_default();
+        record.recipe_sha256 = hashes.recipe;
+        record.harness_adapter_sha256 = hashes.harness_adapter;
+        record.model_adapter_sha256 = hashes.model_adapter;
+        record.user_template_sha256 = hashes.user_template;
         let mut row = serde_json::to_value(&record).unwrap_or_else(|_| json!({}));
         row["tokens_cache_write"] = json!(usage.cache_write);
         if cost.is_err() {

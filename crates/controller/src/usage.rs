@@ -415,6 +415,7 @@ pub fn unpriced_row(rig: &Rig, ctx: &RunContext, stream: &str) -> Result<(RunRec
         run_seconds: 0.0,
         lines_of_code: 0,
         mode: ctx.mode.clone(),
+        ..RunRecord::default()
     };
     RunRecord::from_jsonl(&row.to_jsonl()).map_err(|e| Error::Usage(format!("the row would not read back: {e}")))?;
     Ok((row, usage, priced))

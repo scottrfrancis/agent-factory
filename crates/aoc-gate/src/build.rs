@@ -15,7 +15,7 @@ const SEED_RETIREMENT: &str = "B-11";
 /// The build that may replace earlier acceptance tests.
 const TEST_EDIT_EXCEPTION: &str = "B-15";
 /// Directories that decide what runs on the hosts and what the rigs are told.
-const PROTECTED_DIRS: [&str; 4] = [".github/", "seed/", "images/", "docs/"];
+const PROTECTED_DIRS: [&str; 5] = [".github/", "seed/", "images/", "docs/", "prompts/"];
 /// Single files with the same role.
 const PROTECTED_FILES: [&str; 5] =
     ["CLAUDE.md", "AGENTS.md", ".gitignore", "config/litellm.yaml", "config/proxy-compose.yaml"];
