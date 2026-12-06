@@ -683,7 +683,11 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if !may_start_run(&cfg.home) {
-        // The line is stopped: the Control Tower still shows it, every component `stopped`.
+        // The line is stopped: no run starts, but a running explainer is still advanced (B-51),
+        // and the Control Tower still shows the line, every component `stopped`.
+        if let Err(e) = puzzle_pass::explainers_pass(&cfg) {
+            log(&cfg, &format!("explainers: {e}"));
+        }
         tower_pass(&cfg);
         return ExitCode::SUCCESS;
     }

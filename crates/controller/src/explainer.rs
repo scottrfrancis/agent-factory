@@ -768,10 +768,19 @@ pub fn mounts_note() -> String {
     )
 }
 
+/// Where the explainer's prompt is mounted, read-only. The container runs
+/// detached and takes no stdin, so its shell feeds this file to Claude Code.
+pub const PROMPT_PATH: &str = "/prompt.md";
+
 /// The explainer's container, program first: Claude Code on [`MODEL`] on the
 /// rigs' network, with the explainer's own proxy key and the proxy's address
-/// as its only environment, the evidence read-only at [`EVIDENCE_DIR`] and the
-/// output directory at [`OUT_DIR`]. The prompt goes in on stdin.
+/// as its only environment, the evidence read-only at [`EVIDENCE_DIR`], the
+/// output directory at [`OUT_DIR`] and the `prompt` file read-only at
+/// [`PROMPT_PATH`]. It starts detached, with a name and no `--rm`, so the pass
+/// goes on and a later pass reads its log and removes it (B-51). The image's
+/// shell feeds the prompt to Claude Code on stdin, so the prompt never
+/// appears in the argv.
+#[allow(clippy::too_many_arguments)]
 pub fn container_command(
     image: &str,
     name: &str,
@@ -780,9 +789,10 @@ pub fn container_command(
     base_url: &str,
     evidence: &Path,
     out: &Path,
+    prompt: &Path,
 ) -> Vec<String> {
     let mut argv: Vec<String> = [
-        "docker", "run", "--rm", "-i", "--name", name, "--network", network, "--memory", "8g", "--cpus", "6",
+        "docker", "run", "-d", "--name", name, "--network", network, "--memory", "8g", "--cpus", "6",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--workdir", OUT_DIR,
     ]
     .iter()
@@ -792,17 +802,19 @@ pub fn container_command(
     argv.push(format!("type=bind,src={},dst={EVIDENCE_DIR},readonly", evidence.display()));
     argv.push("--mount".into());
     argv.push(format!("type=bind,src={},dst={OUT_DIR}", out.display()));
+    argv.push("--mount".into());
+    argv.push(format!("type=bind,src={},dst={PROMPT_PATH},readonly", prompt.display()));
     argv.push("--env".into());
     argv.push(format!("ANTHROPIC_API_KEY={key}"));
     argv.push("--env".into());
     argv.push(format!("ANTHROPIC_BASE_URL={base_url}"));
     argv.push(image.into());
-    for a in [
+    let claude = [
         "claude", "-p", "--model", MODEL, "--output-format", "stream-json", "--verbose",
         "--dangerously-skip-permissions", "--bare", "--add-dir", EVIDENCE_DIR,
-    ] {
-        argv.push(a.into());
-    }
+    ]
+    .join(" ");
+    argv.extend(["sh".into(), "-c".into(), format!("exec {claude} < {PROMPT_PATH}")]);
     argv
 }
 
@@ -861,13 +873,23 @@ mod tests {
     }
 
     #[test]
-    fn the_container_has_its_key_its_model_and_read_only_evidence() {
-        let argv = container_command("img", "n", "net", "k", "http://p", Path::new("/e"), Path::new("/o"));
+    fn the_container_is_detached_with_its_key_its_model_read_only_evidence_and_its_prompt_as_a_file() {
+        let argv =
+            container_command("img", "n", "net", "k", "http://p", Path::new("/e"), Path::new("/o"), Path::new("/r/prompt.md"));
         let line = argv.join(" ");
-        assert!(line.starts_with("docker run --rm"), "{line}");
+        // B-51: detached, named, and kept until a later pass reads its log and removes it.
+        assert!(line.starts_with("docker run -d --name n "), "{line}");
+        assert!(!argv.iter().any(|a| a == "--rm" || a == "-i"), "{line}");
         assert!(line.contains("type=bind,src=/e,dst=/evidence,readonly"), "{line}");
         assert!(line.contains("type=bind,src=/o,dst=/out ") && !line.contains("dst=/out,readonly"), "{line}");
-        assert!(line.contains("ANTHROPIC_API_KEY=k") && line.contains("--model claude-sonnet-5-5"), "{line}");
+        assert!(line.contains("type=bind,src=/r/prompt.md,dst=/prompt.md,readonly"), "{line}");
+        assert!(line.contains("ANTHROPIC_API_KEY=k") && line.contains(&format!("--model {MODEL}")), "{line}");
+        // The image's shell feeds the prompt file to Claude Code, so the prompt is never in the argv.
+        let n = argv.len();
+        assert_eq!(argv[n - 4..n - 1], ["img", "sh", "-c"], "{line}");
+        let script = &argv[n - 1];
+        assert!(script.starts_with(&format!("exec claude -p --model {MODEL} ")), "{script}");
+        assert!(script.contains(" --add-dir /evidence ") && script.ends_with(" < /prompt.md"), "{script}");
     }
 
     #[test]
