@@ -59,6 +59,8 @@ use crate::{Config, DockerCargo, NETWORK, PROXY_IN_NETWORK, VALIDATOR_MODEL, app
 
 mod explain;
 
+pub(crate) use explain::running_explainer;
+
 pub const DATA_REPO: &str = "scottrfrancis/agent-factory-data";
 const PUZZLE_LABEL: &str = "puzzle";
 /// The label intake gives a backfill day's issues (docs/plan.md#intake).

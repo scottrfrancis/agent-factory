@@ -154,20 +154,45 @@ impl Next {
     }
 }
 
-/// Every part's explainer marker in `home/state`.
-fn markers(home: &Path) -> Vec<Marker> {
+/// Every part's explainer marker in `home/state`, with its file's name.
+fn named_markers(home: &Path) -> Vec<(String, Marker)> {
     fs::read_dir(home.join("state"))
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("explainer-") && n.ends_with(".json")))
-        .filter_map(|e| Marker::read(&e.path()))
+        .filter_map(|e| Some((e.file_name().to_str()?.to_string(), e.path())))
+        .filter(|(n, _)| n.starts_with("explainer-") && n.ends_with(".json"))
+        .filter_map(|(n, p)| Some((n, Marker::read(&p)?)))
         .collect()
+}
+
+/// Every part's explainer marker in `home/state`.
+fn markers(home: &Path) -> Vec<Marker> {
+    named_markers(home).into_iter().map(|(_, m)| m).collect()
+}
+
+/// The part's item a marker's file names, `explainer-day-05-part-1-i12.json` naming
+/// `day-05-part-1`, if the name holds a valid one.
+fn marker_item(file: &str) -> Option<String> {
+    let slug = file.strip_prefix("explainer-")?.strip_suffix(".json")?;
+    let (item, _) = slug.rsplit_once("-i")?;
+    factory_core::status::is_part_item(item).then(|| item.to_string())
+}
+
+/// A marker whose container runs: started, and not yet collected.
+fn is_running(m: &Marker) -> bool {
+    !m.collected && !m.published
 }
 
 /// Does a part's explainer container run: started, and not yet collected?
 fn explainer_running(home: &Path) -> bool {
-    markers(home).iter().any(|m| !m.collected && !m.published)
+    markers(home).iter().any(is_running)
+}
+
+/// The item of the part whose explainer container runs, for the Control Tower's
+/// `af_run_active` (B-53).
+pub(crate) fn running_explainer(home: &Path) -> Option<String> {
+    named_markers(home).into_iter().filter(|(_, m)| is_running(m)).find_map(|(n, _)| marker_item(&n))
 }
 
 /// Has a part's explainer started without its files reaching `main` yet?
@@ -687,6 +712,25 @@ mod tests {
         // A container gone with no log is published without being collected.
         Marker { published: true, ..running("af-x") }.write(&path).unwrap();
         assert!(!explainer_running(&home) && !explainer_pending(&home));
+    }
+
+    #[test]
+    fn the_running_explainer_is_named_by_its_parts_item() {
+        let home = tmp("item");
+        assert_eq!(running_explainer(&home), None);
+        Marker { collected: true, ..running("af-x") }.write(&home.join("state/explainer-day-04-part-2-i9.json")).unwrap();
+        assert_eq!(running_explainer(&home), None, "a collected explainer no longer runs");
+        running("af-y").write(&home.join("state/explainer-day-05-part-1-i12.json")).unwrap();
+        assert_eq!(running_explainer(&home).as_deref(), Some("day-05-part-1"));
+    }
+
+    #[test]
+    fn a_marker_names_a_part_only_through_a_valid_slug() {
+        assert_eq!(marker_item("explainer-day-05-part-1-i12.json").as_deref(), Some("day-05-part-1"));
+        assert_eq!(marker_item("explainer-day-25-part-2-i3.json").as_deref(), Some("day-25-part-2"));
+        for bad in ["explainer-day-05-part-1.json", "explainer-day-26-part-1-i1.json", "day-05-part-1-i12.json", "explainer-day-05-part-1-i12.txt"] {
+            assert_eq!(marker_item(bad), None, "{bad}");
+        }
     }
 
     #[test]

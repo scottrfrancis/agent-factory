@@ -188,6 +188,93 @@ pub fn items_pass(home: &Path) {
     let _ = w.set_items(items_from_record(&text));
 }
 
+/// The puzzle path's run record, under the controller's home.
+pub const PUZZLE_RECORD: &str = "records/puzzle.jsonl";
+/// The quantiles of a rig's wall time exported as `af_rig_wall_seconds`, each as its label and
+/// its fraction.
+pub const WALL_QUANTILES: [(&str, u64, u64); 2] = [("0.5", 1, 2), ("0.9", 9, 10)];
+/// The fewest solver rows that give a rig its wall-time quantiles, so the slow-run alarm judges
+/// a rig only once it has them (B-53).
+pub const WALL_MIN_ROWS: usize = 5;
+/// The explainer's seat: the `rig` label of its run and the name of its proxy key.
+pub const EXPLAINER: &str = "explainer";
+
+/// The seats whose proxy keys the Control Tower reads: the validator, the explainer and each
+/// rig in `rigs`. A key's seats are what the alarms helper excuses its spend with (B-53).
+pub fn key_seats<'a>(rigs: &[&'a str]) -> Vec<&'a str> {
+    ["validator", EXPLAINER].into_iter().chain(rigs.iter().copied()).collect()
+}
+
+/// Each rig's wall times from the puzzle record's text: the solver rows that are not dry runs,
+/// each read for its `rig`, `role`, `mode` and `wall_seconds` alone, since the controller's rows
+/// carry more fields than the run record defines. A row that fails to parse, or whose wall time
+/// is not a number of seconds, is skipped.
+pub fn solver_wall_times(text: &str) -> BTreeMap<String, Vec<f64>> {
+    let mut out: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let solver = v.get("role").and_then(Value::as_str) == Some("solver");
+        let dry_run = v.get("mode").and_then(Value::as_str) == Some("dry-run");
+        let (Some(rig), Some(wall)) = (v.get("rig").and_then(Value::as_str), v.get("wall_seconds").and_then(Value::as_f64))
+        else {
+            continue;
+        };
+        if solver && !dry_run && wall.is_finite() && wall >= 0.0 {
+            out.entry(rig.to_string()).or_default().push(wall);
+        }
+    }
+    out
+}
+
+/// The nearest-rank quantile `num / den` of `sorted`: the value at rank `ceil(n * num / den)`,
+/// counted from 1. `None` for no values.
+pub fn nearest_rank(sorted: &[f64], num: u64, den: u64) -> Option<f64> {
+    let n = sorted.len() as u64;
+    let rank = (n * num).div_ceil(den).max(1);
+    sorted.get(usize::try_from(rank - 1).ok()?).copied()
+}
+
+/// Rewrites `af_rig_wall_seconds` in `home/status` from `home/records/puzzle.jsonl`: the median
+/// and the 90th percentile of each rig's solver wall times, for a rig with at least
+/// [`WALL_MIN_ROWS`] rows. A rig with fewer, or a missing record, has no samples.
+pub fn rig_wall_pass(home: &Path) {
+    let text = std::fs::read_to_string(home.join(PUZZLE_RECORD)).unwrap_or_default();
+    let mut w = StatusWriter::new(&home.join(STATUS_DIR), "dev");
+    w.hold();
+    let _ = w.clear_metric("af_rig_wall_seconds");
+    for (rig, mut walls) in solver_wall_times(&text) {
+        if walls.len() < WALL_MIN_ROWS {
+            continue;
+        }
+        walls.sort_by(f64::total_cmp);
+        for (q, num, den) in WALL_QUANTILES {
+            if let Some(v) = nearest_rank(&walls, num, den) {
+                let _ = w.set_metric("af_rig_wall_seconds", &[("rig", &rig), ("quantile", q)], v);
+            }
+        }
+    }
+    let _ = w.release();
+}
+
+/// Writes the explainer's run in `home/status`: `af_run_active` with `rig="explainer"` for
+/// `running`, as `(item, harness, model)`, or no explainer sample for `None`. Every other
+/// seat's sample stays.
+pub fn explainer_pass(home: &Path, running: Option<(&str, &str, &str)>) {
+    let mut w = StatusWriter::new(&home.join(STATUS_DIR), "dev");
+    w.hold();
+    for (labels, _) in w.samples("af_run_active") {
+        if labels.iter().any(|(k, v)| *k == "rig" && v == EXPLAINER) {
+            let pairs: Vec<(&str, &str)> = labels.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let _ = w.remove_metric("af_run_active", &pairs);
+        }
+    }
+    if let Some((item, harness, model)) = running {
+        let labels = [("item", item), ("rig", EXPLAINER), ("harness", harness), ("model", model)];
+        let _ = w.set_metric("af_run_active", &labels, 1.0);
+    }
+    let _ = w.release();
+}
+
 /// What one pass learnt from the probes: each local backend's answer, vLLM's gauges, and each
 /// key's `(name, spend, budget)` from the proxy.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -786,5 +873,60 @@ mod items_tests {
         let items = items_from_record(&text.join("\n"));
         assert_eq!(items.len(), 30);
         assert_eq!(items[0].item, "B-11");
+    }
+}
+
+#[cfg(test)]
+mod alarm_feed_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn the_nearest_rank_quantile_takes_the_value_at_the_rank_rounded_up() {
+        let five = [100.0, 200.0, 300.0, 400.0, 500.0];
+        assert_eq!(nearest_rank(&five, 1, 2), Some(300.0));
+        assert_eq!(nearest_rank(&five, 9, 10), Some(500.0));
+        let ten = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+        assert_eq!(nearest_rank(&ten, 1, 2), Some(5.0));
+        assert_eq!(nearest_rank(&ten, 9, 10), Some(9.0));
+        assert_eq!(nearest_rank(&[4.0], 1, 2), Some(4.0));
+        assert_eq!(nearest_rank(&[], 1, 2), None);
+    }
+
+    #[test]
+    fn a_rigs_wall_times_come_from_its_solver_rows_as_the_controller_writes_them() {
+        // The controller's rows carry fields the run record does not define and may hold a null cost.
+        let text = [
+            r#"{"rig":"rig-a","role":"solver","mode":"live","wall_seconds":120.5,"cost_usd":null,"tokens_cache_write":7}"#,
+            r#"{"rig":"rig-a","role":"solver","mode":"backfill","wall_seconds":60}"#,
+            r#"{"rig":"rig-a","role":"solver","wall_seconds":30}"#,
+            r#"{"rig":"rig-a","role":"solver","mode":"rerun","wall_seconds":0}"#,
+            r#"{"rig":"rig-a","role":"solver","mode":"dry-run","wall_seconds":999}"#,
+            r#"{"rig":"rig-a","role":"validator","mode":"live","wall_seconds":999}"#,
+            r#"{"rig":"rig-b","role":"solver","mode":"live","wall_seconds":-1}"#,
+            r#"{"rig":"rig-b","role":"solver","mode":"live"}"#,
+            "not json",
+        ]
+        .join("\n");
+        let walls = solver_wall_times(&text);
+        assert_eq!(walls.get("rig-a"), Some(&vec![120.5, 60.0, 30.0, 0.0]));
+        assert_eq!(walls.get("rig-b"), None, "{walls:?}");
+    }
+
+    #[test]
+    fn the_explainers_key_is_read_beside_the_validators_and_each_rigs() {
+        assert_eq!(key_seats(&["rig-a", "rig-b"]), ["validator", "explainer", "rig-a", "rig-b"]);
+    }
+
+    #[test]
+    fn an_explainer_seen_on_another_part_replaces_the_one_before() {
+        let home = std::env::temp_dir().join(format!("controller-explainer-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        explainer_pass(&home, Some(("day-05-part-1", "claude-code", "claude-fable-5-2")));
+        explainer_pass(&home, Some(("day-05-part-2", "claude-code", "claude-fable-5-2")));
+        let m = fs::read_to_string(home.join("status/metrics")).unwrap();
+        assert_eq!(m.matches("rig=\"explainer\"").count(), 1, "{m}");
+        assert!(m.contains("af_run_active{item=\"day-05-part-2\",rig=\"explainer\""), "{m}");
+        let _ = fs::remove_dir_all(&home);
     }
 }

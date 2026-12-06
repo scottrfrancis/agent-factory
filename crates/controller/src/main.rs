@@ -607,7 +607,7 @@ fn tower_pass(cfg: &Config) {
 
     // Each key's spend, for the proxy's station and for the seats whose key is spent.
     let mut p = controller::tower::Probed::default();
-    for name in std::iter::once("validator").chain(names.iter().copied()) {
+    for name in controller::tower::key_seats(&names) {
         let Ok(key) = cfg.key(&puzzle_pass::key_name(name)) else { continue };
         if let Some((spend, budget)) = key_info(&key) {
             p.keys.push((name.to_string(), spend, budget));
@@ -615,6 +615,12 @@ fn tower_pass(cfg: &Config) {
     }
 
     controller::tower::idle_pass(&cfg.home, &names);
+    // After the idle pass, which clears every run: the explainer runs detached across passes, and
+    // the alarms helper excuses its key's spend by it (B-53).
+    let explaining = puzzle_pass::running_explainer(&cfg.home);
+    let explainer = explaining.as_deref().map(|item| (item, controller::tower::HARNESS, controller::explainer::MODEL));
+    controller::tower::explainer_pass(&cfg.home, explainer);
+    controller::tower::rig_wall_pass(&cfg.home);
     let floor: Vec<(&str, &str, &str)> = seats.iter().map(|(r, h, m)| (r.as_str(), h.as_str(), m.as_str())).collect();
     controller::tower::floor_pass(&cfg.home, &floor);
     // A seat whose key is spent shows as stopped, labelled `budget-out` (B-41).

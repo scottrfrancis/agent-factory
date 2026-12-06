@@ -1,0 +1,10 @@
+[Unit]
+Description=agent-factory alarms on hasami: judge the rules over Prometheus and post each raise and clear to #factory-talk
+Documentation=https://github.com/scottrfrancis/agent-factory/blob/main/docs/plan.md#control-tower
+
+[Service]
+Type=oneshot
+# Runs outside OpenClaw, and runs while STOP exists, since the stopped-line alarm reads it.
+# Reads PROMETHEUS_URL and FACTORY_SLACK_CHANNEL from ~/.config/agent-factory/env.
+Environment=AF_ALARMS_CONFIG=%h/af/agent-factory/config/alarms.toml
+ExecStart=%h/af/bin/alarms
