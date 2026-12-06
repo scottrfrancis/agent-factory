@@ -21,6 +21,11 @@
 //! explainer::check_pointers` treats a backticked `D<n>` in a decision record as a pointer to the
 //! entry of that rig's `PLAN.md` (in its crate), and `PLAN.md:<line>` as a line of that file.
 //! The prompt names `PLAN.md:` line pointers and `D3`-style numbers.
+//!
+//! B-43 (Scott, 2026-12-05) makes PLAN.md a plain design document for every rig, with no decision
+//! log, reasoning section or cues, since Anthropic's API refused the Opus rigs under that
+//! contract. The tests that pinned those parts were removed with B-43's spec; the ones here
+//! still hold.
 
 #![allow(dead_code)]
 
@@ -652,45 +657,6 @@ fn solver_contracts() -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn the_contract_asks_for_a_decisions_log_with_numbered_entries_appended_as_choices_are_made() {
-    for claude in solver_contracts() {
-        let t = claude.to_lowercase();
-        assert!(claude.contains("Decisions") && claude.contains("PLAN.md"), "{claude}");
-        for needle in ["append", "d1", "d2", "set aside", "course", "why", "chose"] {
-            assert!(t.contains(needle), "{needle:?} missing from {claude}");
-        }
-        let d = claude.find("Decisions").unwrap();
-        let plan = claude.find("PLAN.md").unwrap();
-        assert!(plan < d, "the log is asked for after PLAN.md is introduced");
-    }
-}
-
-#[test]
-fn the_contract_has_the_log_written_as_the_rig_works_and_part_two_continuing_it() {
-    for claude in solver_contracts() {
-        let t = claude.to_lowercase();
-        let d = t.find("decisions").expect("Decisions named");
-        let tail = &t[d..];
-        assert!(
-            ["at that moment", "as you go", "as you work", "when you make", "whenever"].iter().any(|n| t.contains(n)),
-            "the entry is written when the choice is made: {claude}"
-        );
-        assert!(tail.contains("part 2") || t[..d].contains("part 2") && tail.contains("continue"), "{claude}");
-        assert!(t.contains("continue"), "part 2 continues the same log: {claude}");
-    }
-}
-
-#[test]
-fn the_contract_keeps_its_earlier_phases() {
-    for claude in solver_contracts() {
-        let t = claude.to_lowercase();
-        for needle in ["before any code", "see it fail", "self-test", "reasoning", "cues"] {
-            assert!(t.contains(needle), "{needle:?} missing from {claude}");
-        }
-    }
-}
-
 // ---- the coverage check ---------------------------------------------------------------------
 
 #[test]
@@ -704,43 +670,9 @@ fn a_plan_without_a_self_test_section_names_it() {
 }
 
 #[test]
-fn a_plan_without_a_decisions_section_names_it() {
-    check("cov-no-decisions", &plan(FM, REASONING, "", SELF_TEST), false, &["decisions"]);
-}
-
-#[test]
-fn a_decisions_section_without_an_entry_is_missing() {
-    let empty = "## Decisions\n\nNothing was decided yet.\n\n";
-    check("cov-empty-decisions", &plan(FM, REASONING, empty, SELF_TEST), false, &["decisions"]);
-}
-
-#[test]
-fn an_unnumbered_entry_is_not_an_entry() {
-    let loose = "## Decisions\n\n### I chose a heap\n\nbecause.\n\n";
-    check("cov-unnumbered", &plan(FM, REASONING, loose, SELF_TEST), false, &["decisions"]);
-}
-
-#[test]
 fn one_entry_is_enough() {
     let one = "## Decisions\n\n### D1: chose a heap\n\nwhy.\n\n";
     check("cov-one-entry", &plan(FM, REASONING, one, SELF_TEST), true, &[]);
-}
-
-#[test]
-fn a_d_number_outside_the_decisions_section_is_not_an_entry() {
-    let text = plan(FM, &format!("{REASONING}### D1: chose a heap\n\n"), "", SELF_TEST);
-    check("cov-d-elsewhere", &text, false, &["decisions"]);
-}
-
-#[test]
-fn a_plan_without_a_reasoning_section_names_it() {
-    check("cov-no-reasoning", &plan(FM, "", DECISIONS, SELF_TEST), false, &["reasoning"]);
-}
-
-#[test]
-fn a_plan_without_cues_names_them() {
-    let fm = "---\nprinciple: doubling\ncategory: number theory\n---\n\n";
-    check("cov-no-cues", &plan(fm, REASONING, DECISIONS, SELF_TEST), false, &["cues"]);
 }
 
 #[test]
@@ -763,12 +695,6 @@ fn a_plan_without_front_matter_names_it() {
         assert!(m.contains(&"front_matter".to_string()), "{m:?}");
         assert!(!m.contains(&"reasoning".to_string()) && !m.contains(&"decisions".to_string()), "{m:?}");
     }
-}
-
-#[test]
-fn a_plan_missing_several_parts_names_each() {
-    let text = format!("{FM}# Plan\n");
-    check("cov-several", &text, false, &["reasoning", "decisions", "self_test"]);
 }
 
 #[test]
@@ -841,19 +767,6 @@ fn repo(cites_beta: &str) -> PathBuf {
 
 fn any(problems: &[String], needle: &str) -> bool {
     problems.iter().any(|p| p.contains(needle))
-}
-
-#[test]
-fn the_prompt_names_plan_md_as_the_source_of_the_reasoning() {
-    let p = prompt(3, 1, &RIGS);
-    let lower = p.to_lowercase();
-    for rig in RIGS {
-        assert!(p.contains(&format!("{}/PLAN.md", crate_dir(rig))), "{rig}'s PLAN.md named: {p}");
-    }
-    assert!(lower.contains("why"), "the why comes from PLAN.md: {p}");
-    assert!(p.contains("PLAN.md:"), "PLAN.md:line pointers are asked for: {p}");
-    assert!(p.contains("D3") || lower.contains("decision number"), "decision numbers are asked for: {p}");
-    assert!(lower.contains("decisions"), "the Decisions log is named: {p}");
 }
 
 #[test]
