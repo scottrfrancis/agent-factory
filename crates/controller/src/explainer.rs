@@ -19,7 +19,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::plan::split_front_matter;
+use crate::plan::{decision_entries, split_front_matter};
 
 /// The explainer's own proxy key, so its spend shows apart from the rigs'.
 pub const KEY_ENV: &str = "LITELLM_KEY_EXPLAINER";
@@ -31,8 +31,25 @@ const YEAR: u16 = 2026;
 pub const DECISION_FILE: &str = "DECISION.md";
 
 /// The headings every decision record holds, at any level.
-pub const REQUIRED_SECTIONS: [&str; 6] =
-    ["Cues", "Design decisions", "Alternatives", "Departures", "Tests and self-test", "Limits"];
+pub const REQUIRED_SECTIONS: [&str; 7] =
+    [PLAN_CHECK, "Cues", "Design decisions", "Alternatives", "Departures", "Tests and self-test", "Limits"];
+
+/// The plan check's heading in a decision record (B-45).
+pub const PLAN_CHECK: &str = "Plan check";
+
+/// The sections of a rig's `PLAN.md` that the plan check marks one by one.
+pub const PLAN_SECTIONS: [&str; 5] = ["Approach", "Input", "Data structures", "Algorithm", "Edge cases"];
+
+/// The plan check's counts in a run's row, in the order of the chapter's
+/// plan-check table.
+pub const PLAN_CHECK_FIELDS: [&str; 6] = [
+    "plan_sections_followed",
+    "plan_sections_departed",
+    "plan_tests_found",
+    "plan_tests_added",
+    "plan_unreported_departures",
+    "plan_gaps",
+];
 
 /// The front matter keys every decision record holds.
 pub const REQUIRED_FIELDS: [&str; 3] = ["principle", "category", "catalog_version"];
@@ -102,7 +119,21 @@ pub fn prompt_in(root: &str, day: u8, part: u8, rigs: &[&str]) -> String {
          Write one decision record per rig, `{DECISION_FILE}` in that rig's crate. Its YAML front matter holds \
          `principle` (the general principle the design rests on), `category` (from the category list of the task \
          contract, the reason catalog) and `catalog_version`; for Part 2, also `principle_part2` and \
-         `category_part2`. Its body has these headings: `Cues` (what the rig took from the puzzle), \
+         `category_part2`.\n\n\
+         The body opens with a `Plan check` heading. Read the rig's `PLAN.md` first, then hold its code, its \
+         tests, its self-test and its transcript against it, section by section. Under `Plan check`, write these \
+         sub-headings, each followed by `- ` bullets:\n\n\
+         - `Sections`: one bullet per section of the plan, `{sections}`, marked `followed`, `departed` or \
+         `not done`, each with a pointer to the plan and one to the code, such as `PLAN.md:12` and \
+         `day01/src/main.rs:30`. `Algorithm` covers its cost too.\n\
+         - `Planned tests`: one bullet per test the plan lists, marked `found` or `not found`, with its result and \
+         a pointer to it.\n\
+         - `Added tests`: one bullet per test the build added that the plan did not list, with its result.\n\
+         - `Departures`: each departure the build's `Self-test` section reports, as a bullet beginning \
+         `Reported:`, beside each departure the check finds, with any the build left unreported as a bullet \
+         beginning `Unreported:`, each with its pointers.\n\
+         - `Gaps`: one bullet per gap in the plan, a choice the builder had to make that the plan left open.\n\n\
+         After the plan check, the body has these headings: `Cues` (what the rig took from the puzzle), \
          `Design decisions`, `Alternatives` (what it weighed and why it set them aside), `Departures` (where its \
          work left its PLAN.md), `Tests and self-test` (with their results) and `Limits` (what the evidence does \
          not show, such as reasoning a transcript withheld).\n\n\
@@ -115,12 +146,15 @@ pub fn prompt_in(root: &str, day: u8, part: u8, rigs: &[&str]) -> String {
          Write the `Part {part}` section of `{chapter}` from the decision records alone, like a computer-science \
          textbook, and never quote the puzzle. Teach the principle first, in general: what it is, a small worked \
          example and its cost. Then show how the puzzle poses the principle, and present each rig's design as a \
-         worked variation: its data structures, its algorithm and cost, and the run's lines of code, tokens, time \
-         and result, side by side in a table. Say where the rigs read the puzzle differently. Cross-reference \
+         worked variation drawn from its plan: its data structures, its algorithm and cost, and the run's lines \
+         of code, tokens, time and result, side by side in a table. Set the rigs' plan checks side by side in one \
+         more table: sections followed and departed, planned tests found, tests added beyond the plan, unreported \
+         departures and gaps. Say where the rigs read the puzzle differently. Cross-reference \
          earlier chapters that share the principle or the category, with relative links.\n\n\
          Diagrams carry as much of the explanation as they can: put at least {MIN_DIAGRAMS} ```mermaid diagram \
          blocks in the section, for the algorithm's steps or states, the data structures, and the path from input \
-         to answer.\n"
+         to answer.\n",
+        sections = PLAN_SECTIONS.join("`, `")
     ));
     if part == 2 {
         p.push_str(
@@ -364,6 +398,15 @@ fn diagrams_by_part(text: &str) -> BTreeMap<u8, usize> {
     out
 }
 
+/// Does the plan check apply to a rig's `PLAN.md`? It holds the work against
+/// a design document written under the plain contract (B-43). A crate with no
+/// `PLAN.md` has nothing to check against, and a plan that keeps B-38's
+/// decision log was written under the earlier contract, before the plan
+/// check (B-45), so its record is not asked for one.
+pub fn plan_check_applies(plan: &str) -> bool {
+    decision_entries(split_front_matter(plan).1).is_empty()
+}
+
 /// The coverage check: each rig's decision record holds every required
 /// section and front matter field, and the chapter has a `Part N` section for
 /// each part up to `part`, each with at least two Mermaid diagrams. An empty
@@ -388,7 +431,12 @@ pub fn check_coverage(root: &Path, year: u16, day: u8, part: u8, rigs: &[&str]) 
             }
         }
         let headings: Vec<String> = prose_lines(body).filter_map(heading).map(str::to_lowercase).collect();
+        let needs_plan_check = std::fs::read_to_string(root.join(crate_rel(year, rig, day)).join("PLAN.md"))
+            .is_ok_and(|plan| plan_check_applies(&plan));
         for section in REQUIRED_SECTIONS {
+            if section == PLAN_CHECK && !needs_plan_check {
+                continue;
+            }
             if !headings.iter().any(|h| *h == section.to_lowercase()) {
                 problems.push(format!("{rig}: {record_rel} lacks the section {section}"));
             }
@@ -431,6 +479,114 @@ pub fn row_fields(decision: &str, part: u8, pointers_ok: bool, coverage_ok: bool
     m.insert("decision_pointers_ok".into(), json!(pointers_ok));
     m.insert("decision_coverage_ok".into(), json!(coverage_ok));
     m
+}
+
+/// The heading level of a Markdown heading line, `## x` is 2.
+fn heading_level(line: &str) -> usize {
+    line.trim_start().chars().take_while(|c| *c == '#').count()
+}
+
+/// The `- ` bullets under each sub-heading of a decision record's
+/// `Plan check`, keyed by the sub-heading in lower case. The plan check runs
+/// from its heading to the next heading at its level or above; a bullet
+/// belongs to the nearest sub-heading above it.
+fn plan_check_bullets(decision: &str) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut level: Option<usize> = None;
+    let mut current: Option<String> = None;
+    for line in prose_lines(decision) {
+        if let Some(h) = heading(line) {
+            let n = heading_level(line);
+            match level {
+                None if h.eq_ignore_ascii_case(PLAN_CHECK) => level = Some(n),
+                Some(l) if n <= l => break,
+                Some(_) => current = Some(h.to_lowercase()),
+                None => {}
+            }
+            continue;
+        }
+        if level.is_none() {
+            continue;
+        }
+        if let (Some(sub), Some(bullet)) = (&current, line.trim_start().strip_prefix("- ")) {
+            out.entry(sub.clone()).or_default().push(bullet.trim().to_string());
+        }
+    }
+    out
+}
+
+/// The plan check's counts, read from a decision record into the run's row:
+/// sections followed and departed, planned tests found, tests added beyond
+/// the plan, unreported departures and gaps. A record without a plan check
+/// counts zero in each.
+pub fn plan_check_fields(decision: &str) -> Map<String, Value> {
+    let bullets = plan_check_bullets(decision);
+    let under = |sub: &str| bullets.get(sub).map(Vec::as_slice).unwrap_or_default();
+    let lower = |s: &String| s.to_lowercase();
+    let sections: Vec<String> = under("sections").iter().map(lower).collect();
+    let departed = sections.iter().filter(|b| !b.contains("not done") && b.contains("departed")).count();
+    let followed = sections.iter().filter(|b| !b.contains("not done") && !b.contains("departed") && b.contains("followed")).count();
+    let found = under("planned tests").iter().map(lower).filter(|b| !b.contains("not found")).count();
+    let unreported = under("departures").iter().map(lower).filter(|b| b.starts_with("unreported")).count();
+    let counts = [followed, departed, found, under("added tests").len(), unreported, under("gaps").len()];
+    PLAN_CHECK_FIELDS.iter().zip(counts).map(|(k, n)| (k.to_string(), json!(n))).collect()
+}
+
+/// The chapter's plan-check table: one row per rig with its plan check's
+/// counts, from `(rig, decision record)` pairs. A rig whose record holds no
+/// plan check still has a row, of zeros.
+pub fn plan_check_table(rigs: &[(&str, &str)]) -> String {
+    let mut t = String::from(
+        "| Rig | Sections followed | Sections departed | Planned tests found | Tests added | Unreported departures | Gaps |\n\
+         |---|---:|---:|---:|---:|---:|---:|\n",
+    );
+    for (rig, decision) in rigs {
+        let m = plan_check_fields(decision);
+        let cells: Vec<String> = PLAN_CHECK_FIELDS.iter().map(|k| m.get(*k).map_or("0".into(), Value::to_string)).collect();
+        t.push_str(&format!("| {rig} | {} |\n", cells.join(" | ")));
+    }
+    t
+}
+
+/// The chapter with the rigs' plan-check table at the end of its `Part N`
+/// section, under a heading `Plan check, Part N`. A chapter that already
+/// holds that heading, or has no `Part N` section, is returned unchanged.
+pub fn with_plan_check_table(chapter: &str, part: u8, rigs: &[(&str, &str)]) -> String {
+    let title = format!("{PLAN_CHECK}, Part {part}");
+    let lines: Vec<&str> = chapter.lines().collect();
+    let mut fenced = false;
+    let (mut start, mut end) = (None, lines.len());
+    for (i, line) in lines.iter().enumerate() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let Some(h) = heading(line) else { continue };
+        if h.eq_ignore_ascii_case(&title) {
+            return chapter.to_string();
+        }
+        match (start, part_heading(h)) {
+            (None, Some(p)) if p == part => start = Some(i),
+            (Some(_), Some(p)) if p != part => {
+                end = i;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let Some(start) = start else { return chapter.to_string() };
+    let level = "#".repeat(heading_level(lines[start]) + 1);
+    let mut before = lines[..end].join("\n").trim_end().to_string();
+    before.push_str(&format!("\n\n{level} {title}\n\n{}", plan_check_table(rigs)));
+    if end < lines.len() {
+        before.push('\n');
+        before.push_str(&lines[end..].join("\n"));
+        before.push('\n');
+    }
+    before
 }
 
 const BY_DAY: &str = "## By day";
@@ -715,5 +871,25 @@ mod tests {
         let c = diagrams_by_part(text);
         assert_eq!(c.get(&1), Some(&1));
         assert_eq!(c.get(&2), Some(&1));
+    }
+
+    #[test]
+    fn the_plan_check_applies_to_a_plain_plan_and_not_to_a_decision_log() {
+        assert!(plan_check_applies("---\nprinciple: x\n---\n\n## Approach\n\nscan\n\n## Self-test\n\nran\n"));
+        assert!(!plan_check_applies("# Plan\n\n## Decisions\n\n### D1: chose u64\n\n## Self-test\n"));
+    }
+
+    #[test]
+    fn the_plan_check_table_lands_at_the_end_of_its_part() {
+        let record = "## Plan check\n\n### Sections\n\n- `Approach`: followed\n";
+        let chapter = "# Day 3\n\n## Part 1\n\nOne.\n\n## Part 2\n\nTwo.\n";
+        let one = with_plan_check_table(chapter, 1, &[("alpha", record)]);
+        let (head, tail) = one.split_once("## Part 2").unwrap();
+        assert!(head.contains("### Plan check, Part 1") && head.contains("| alpha | 1 | 0 |"), "{one}");
+        assert!(tail.contains("Two."));
+        assert_eq!(with_plan_check_table(&one, 1, &[("alpha", record)]), one, "added once");
+        let two = with_plan_check_table(chapter, 2, &[("alpha", record)]);
+        assert!(two.split_once("## Part 2").unwrap().1.contains("### Plan check, Part 2"), "{two}");
+        assert_eq!(with_plan_check_table("# Day 3\n", 1, &[]), "# Day 3\n", "no Part 1 section");
     }
 }
