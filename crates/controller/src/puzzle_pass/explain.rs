@@ -3,7 +3,8 @@
 //! Once every rig's line on a part has ended, passing or failing, the pass
 //! starts one explainer container for the part: Claude Code on Sonnet 5.5
 //! with the explainer's own proxy key, the rigs' crates, `PLAN.md` files and
-//! run files from their last branches for the part mounted read-only at
+//! run files from their last branches for the part, or from `main` for a rig
+//! whose branch the gate merged and deleted, mounted read-only at
 //! `/evidence`, and a writable output directory at `/out`. When it ends, the
 //! program puts each rig's `DECISION.md` and its own short `README.md` into
 //! the rig's crate and the chapter and table of contents into the book, runs
@@ -260,8 +261,10 @@ impl Part<'_> {
 
     /// Lays out the evidence as the data repo is, in `work/evidence`: each
     /// rig's crate from its last branch for the part, with that run's files
-    /// and record, and the book and any decision record already on `main`.
-    /// Returns the rigs that left a crate, and names them in `work/rigs.txt`.
+    /// and record, and the book and any decision record already on `main`. A
+    /// rig with no branch for the part's issue whose run record for it is on
+    /// `main` is taken from `main`, at its highest run. Returns the rigs that
+    /// left a crate, and names them in `work/rigs.txt`.
     fn gather_evidence(&self, work: &Path) -> Result<Vec<String>, String> {
         let (day, part) = (self.issue.day, self.issue.part);
         let clone = work.join("data");
@@ -269,6 +272,8 @@ impl Part<'_> {
         let evidence = work.join("evidence");
         fs::create_dir_all(&evidence).map_err(|e| e.to_string())?;
         let all = origin_solve_branches(&clone)?;
+        let records = git(&clone, &["ls-tree", "-r", "--name-only", "origin/main", "--", controller::RECORDS_DIR])?;
+        let records: Vec<&str> = records.lines().collect();
         let mut rigs = Vec::new();
         for rig in &self.rigs.rigs {
             let dir = self.crate_dir(&rig.name);
@@ -278,15 +283,22 @@ impl Part<'_> {
                 .filter(|b| controller::solve_branch_run(b, day, part, &rig.name).is_some_and(|(i, _)| i == self.number))
                 .filter(|b| holds(&clone, &format!("origin/{b}"), &dir))
                 .collect();
-            let Some(branch) = controller::last_branch(&holding, day, part, &rig.name, Some(self.number)) else { continue };
-            let rev = format!("origin/{branch}");
+            // The rig's last branch for the issue, or else `main` at its last
+            // run record for the issue when `main` holds its crate: the gate
+            // merged the submitted rig's branch into `main` and deleted it (B-49).
+            let found = match controller::last_branch(&holding, day, part, &rig.name, Some(self.number)) {
+                Some(branch) => controller::solve_branch_run(&branch, day, part, &rig.name)
+                    .map(|(_, run)| (format!("origin/{branch}"), run)),
+                None => controller::last_record(&records, day, part, &rig.name, Some(self.number))
+                    .filter(|_| holds(&clone, "origin/main", &dir))
+                    .map(|(_, run)| ("origin/main".to_string(), run)),
+            };
+            let Some((rev, run)) = found else { continue };
             extract(&clone, &rev, &dir, &evidence)?;
-            if let Some((_, run)) = controller::solve_branch_run(&branch, day, part, &rig.name) {
-                let run_id = format!("{}-{}-r{run}", self.slug(), rig.name);
-                for p in [format!("2026/runs/{run_id}"), format!("2026/records/{run_id}.jsonl")] {
-                    if git_has(&clone, &rev, &p) {
-                        extract(&clone, &rev, &p, &evidence)?;
-                    }
+            let run_id = format!("{}-{}-r{run}", self.slug(), rig.name);
+            for p in [format!("2026/runs/{run_id}"), format!("2026/records/{run_id}.jsonl")] {
+                if git_has(&clone, &rev, &p) {
+                    extract(&clone, &rev, &p, &evidence)?;
                 }
             }
             // An earlier part's decision record, which this part's extends.
