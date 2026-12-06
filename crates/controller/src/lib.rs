@@ -11,9 +11,13 @@
 //! [`post_then_mutate`] runs the mutation report on the lines the build
 //! changed (the [`mutation`] module). The binary in `main.rs` wires
 //! the real `gh`, Docker and clock into these pieces.
+//!
+//! The explainer runs alongside the next puzzle (B-51): [`detached::Detached`]
+//! is the Strategy that keeps a container the pass does not wait for.
 
 pub mod budget;
 pub mod build;
+pub mod detached;
 pub mod error;
 pub mod explainer;
 pub mod github;

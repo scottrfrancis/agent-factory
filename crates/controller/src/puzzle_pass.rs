@@ -275,8 +275,9 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
             }
         }
         // Every seat of this pass has ended, since a pass waits for its runs,
-        // and its result comments are posted: the explainer delays none.
-        if let Err(e) = part.explain() {
+        // and its result comments are posted. The explainer runs detached
+        // (B-51), so it delays neither them nor the next issue's seats.
+        if let Err(e) = part.explain(true) {
             log(cfg, &format!("{}: explainer: {e}", part.item()));
             failed.push(e);
         }
@@ -294,14 +295,20 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
     if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
 }
 
-/// Puts every rig's crate of each closed, accepted part on `main`. A closed
-/// part already handled, or never accepted, costs nothing after the first look.
+/// Puts every rig's crate of each closed, accepted part on `main`, and
+/// advances the explainer of a part whose explainer started before the gate
+/// closed its issue; a closed part starts none (B-51). A closed part already
+/// handled, or never accepted, costs nothing after the first look.
 fn closed_pass(cfg: &Config, rigs: &RigConfig, versions: &PassVersions) -> Result<(), String> {
     let closed = list_puzzle_issues("closed")?;
     let mut heads = None;
     let mut failed = Vec::new();
     for listed in closed {
         let Some(part) = Part::of(cfg, &listed, rigs, versions) else { continue };
+        if let Err(e) = part.explain(false) {
+            log(cfg, &format!("{}: explainer: {e}", part.item()));
+            failed.push(e);
+        }
         let state = PartState::from_json(&fs::read_to_string(part.state_path()).unwrap_or_default());
         if state.closed_idle {
             continue;
@@ -312,6 +319,27 @@ fn closed_pass(cfg: &Config, rigs: &RigConfig, versions: &PassVersions) -> Resul
         // A part that fails to reach main holds back no other part.
         if let Err(e) = part.to_main(heads.as_deref().unwrap_or_default(), false) {
             log(cfg, &format!("{}: to main: {e}", part.item()));
+            failed.push(e);
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+}
+
+/// The puzzle pass when no run may start, with `STOP` set: an explainer that
+/// started on an earlier pass is still advanced, collected and published,
+/// open or closed, and none starts (B-51). With no explainer pending it costs
+/// nothing.
+pub fn explainers_pass(cfg: &Config) -> Result<(), String> {
+    if !explain::explainer_pending(&cfg.home) {
+        return Ok(());
+    }
+    let rigs = load_rigs(cfg)?;
+    let versions = pass_versions(cfg);
+    let mut failed = Vec::new();
+    for listed in list_puzzle_issues("open")?.into_iter().chain(list_puzzle_issues("closed")?) {
+        let Some(part) = Part::of(cfg, &listed, &rigs, &versions) else { continue };
+        if let Err(e) = part.explain(false) {
+            log(cfg, &format!("{}: explainer: {e}", part.item()));
             failed.push(e);
         }
     }

@@ -1,29 +1,40 @@
-//! The explainer in the puzzle pass (docs/plan.md#explainer, B-39).
+//! The explainer in the puzzle pass (docs/plan.md#explainer, B-39, B-51).
 //!
 //! Once every rig's line on a part has ended, passing or failing, the pass
-//! starts one explainer container for the part: Claude Code on Sonnet 5.5
-//! with the explainer's own proxy key, the rigs' crates, `PLAN.md` files and
-//! run files from their last branches for the part, or from `main` for a rig
-//! whose branch the gate merged and deleted, mounted read-only at
-//! `/evidence`, and a writable output directory at `/out`. When it ends, the
-//! program puts each rig's `DECISION.md` and its own short `README.md` into
-//! the rig's crate and the chapter and table of contents into the book, runs
-//! the pointer and coverage checks into each rig's record row, and opens and
-//! merges a PR of the files into the data repo's `main`.
+//! starts one explainer container for the part: Claude Code on
+//! [`explainer::MODEL`] with the explainer's own proxy key, the rigs' crates,
+//! `PLAN.md` files and run files from their last branches for the part, or
+//! from `main` for a rig whose branch the gate merged and deleted, mounted
+//! read-only at `/evidence`, a writable output directory at `/out`, and the
+//! prompt read-only at `/prompt.md`. The container runs detached (B-51), so
+//! the pass goes on to the next issue, and only one runs at a time, since a
+//! day's two parts share its chapter. Each later pass looks at it
+//! ([`controller::detached::look`]): it is stopped past its wall limit or
+//! its token budget, and once it has ended its log is saved as the run's
+//! `stream.jsonl`, its row is written with the container's own times, and it
+//! is removed. Then the program puts each rig's `DECISION.md` and its own
+//! short `README.md` into the rig's crate and the chapter and table of
+//! contents into the book, runs the pointer and coverage checks into each
+//! rig's record row, and opens and merges a PR of the files into the data
+//! repo's `main`. The closed pass, and a pass with `STOP` set, advance a
+//! started explainer the same way and start none.
 //!
-//! The marker file in `$AF_HOME/state` is written before the container
-//! starts, so a restart never starts the explainer twice; a publish that
-//! failed after the container ended is tried again on the next pass.
+//! The marker file in `$AF_HOME/state` names the container and is written
+//! before it starts, so a restart never starts the explainer twice and finds
+//! the container by its name; a publish that failed after the container ended
+//! is tried again on the next pass.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use controller::detached::{Detached, DockerDetached, Look, look};
 use controller::explainer::{self, LineState};
+use controller::runner::{PROMPT_FILE, STDERR_FILE, STREAM_FILE};
 use controller::usage::{Prices, RunContext, utc_rfc3339};
 use controller::github::GhCli;
-use controller::{DockerRunner, FailureStep, Github, Limits, PartState, PartThread, plan_failure, plan_part};
+use controller::{Counters, FailureStep, Github, Limits, PartState, PartThread, RunStatus, plan_failure, plan_part};
 use serde_json::{Value, json};
 
 use super::{DATA_REPO, Part, VALIDATED_MARKER, extract, holds, origin_solve_branches, suite_has_cases, write_atomic};
@@ -36,8 +47,21 @@ const EXPLAINER_WALL: Duration = Duration::from_secs(2700);
 const RIGS_FILE: &str = "rigs.txt";
 
 /// What the marker file remembers of a part's explainer.
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Marker {
     work: PathBuf,
+    /// The detached container's name; empty in a marker from before B-51,
+    /// whose container the pass waited for.
+    name: String,
+    /// The run directory: the prompt, and the log once the container ends.
+    run_dir: PathBuf,
+    /// When the pass started the container, in seconds since the epoch.
+    started: f64,
+    /// The limit a pass stopped the container at, `WallClock` or `TokenBudget`.
+    stopped: Option<String>,
+    /// The container's row is written and the container removed: only the
+    /// publish is left.
+    collected: bool,
     published: bool,
 }
 
@@ -45,8 +69,15 @@ impl Marker {
     fn read(path: &Path) -> Option<Marker> {
         let text = fs::read_to_string(path).ok()?;
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let name = v["name"].as_str().unwrap_or_default().to_string();
         Some(Marker {
             work: PathBuf::from(v["work"].as_str().unwrap_or_default()),
+            run_dir: PathBuf::from(v["run_dir"].as_str().unwrap_or_default()),
+            started: v["started"].as_f64().unwrap_or_default(),
+            stopped: v["stopped"].as_str().map(String::from),
+            // A marker from before B-51 has no container left to look at.
+            collected: v["collected"].as_bool().unwrap_or(name.is_empty()),
+            name,
             published: v["published"].as_bool().unwrap_or(false),
         })
     }
@@ -55,9 +86,93 @@ impl Marker {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let v = json!({ "started": now(), "work": self.work.display().to_string(), "published": self.published });
+        let v = json!({
+            "work": self.work.display().to_string(), "name": self.name, "run_dir": self.run_dir.display().to_string(),
+            "started": self.started, "stopped": self.stopped, "collected": self.collected, "published": self.published,
+        });
         write_atomic(path, &v.to_string())
     }
+
+    /// The marker of a part no rig left a crate for: nothing to explain, so
+    /// published at once.
+    fn nothing() -> Marker {
+        Marker { published: true, ..Marker::default() }
+    }
+
+    /// The marker of a container that starts now.
+    fn start_now(work: PathBuf, name: String, run_dir: PathBuf) -> Marker {
+        Marker { work, name, run_dir, started: super::epoch_seconds(), ..Marker::default() }
+    }
+
+    /// The marker once a pass has stopped the container at `status`.
+    fn stopped_at(self, status: &RunStatus) -> Marker {
+        Marker { stopped: Some(format!("{status:?}")), ..self }
+    }
+
+    fn collected(self) -> Marker {
+        Marker { collected: true, ..self }
+    }
+
+    fn published(self) -> Marker {
+        Marker { published: true, ..self }
+    }
+
+    /// The run's status for its row: the limit this pass stopped the container
+    /// at, else the one an earlier pass stopped it at, else `Finished`.
+    fn status(&self, stopped_now: Option<RunStatus>) -> String {
+        stopped_now
+            .map(|s| format!("{s:?}"))
+            .or_else(|| self.stopped.clone())
+            .unwrap_or_else(|| format!("{:?}", RunStatus::Finished))
+    }
+}
+
+/// What a pass does with a part's explainer.
+#[derive(Debug, PartialEq)]
+enum Next {
+    Nothing,
+    /// The container ended on an earlier pass and its files did not reach `main`.
+    Publish(Marker),
+    /// The container started on an earlier pass and is not collected yet.
+    Advance(Marker),
+    Start,
+}
+
+impl Next {
+    /// From the part's marker, if it has one, and whether the pass may start
+    /// a run: only a pass that may start one starts an explainer.
+    fn of(marker: Option<Marker>, may_start: bool) -> Next {
+        match marker {
+            Some(m) if m.published => Next::Nothing,
+            Some(m) if m.collected => {
+                if m.work.join("out").is_dir() { Next::Publish(m) } else { Next::Nothing }
+            }
+            Some(m) => Next::Advance(m),
+            None if may_start => Next::Start,
+            None => Next::Nothing,
+        }
+    }
+}
+
+/// Every part's explainer marker in `home/state`.
+fn markers(home: &Path) -> Vec<Marker> {
+    fs::read_dir(home.join("state"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("explainer-") && n.ends_with(".json")))
+        .filter_map(|e| Marker::read(&e.path()))
+        .collect()
+}
+
+/// Does a part's explainer container run: started, and not yet collected?
+fn explainer_running(home: &Path) -> bool {
+    markers(home).iter().any(|m| !m.collected && !m.published)
+}
+
+/// Has a part's explainer started without its files reaching `main` yet?
+pub(super) fn explainer_pending(home: &Path) -> bool {
+    markers(home).iter().any(|m| !m.published)
 }
 
 impl Part<'_> {
@@ -79,20 +194,30 @@ impl Part<'_> {
         }
     }
 
-    /// Starts the part's explainer once every rig's line has ended, once per
-    /// part, and publishes what it wrote. A part already explained costs
-    /// nothing.
-    pub(super) fn explain(&self) -> Result<(), String> {
-        let cfg = self.cfg;
-        let marker_path = self.explainer_marker();
-        if let Some(m) = Marker::read(&marker_path) {
-            if m.published || !m.work.join("out").is_dir() {
-                return Ok(());
+    /// Advances the part's explainer: looks at its running container,
+    /// collects one that has ended and publishes what it wrote. When
+    /// `may_start`, it starts the container, once per part, once every rig's
+    /// line has ended and no other explainer runs. A part already explained
+    /// costs nothing.
+    pub(super) fn explain(&self, may_start: bool) -> Result<(), String> {
+        let path = self.explainer_marker();
+        match Next::of(Marker::read(&path), may_start) {
+            Next::Nothing => Ok(()),
+            Next::Publish(m) => {
+                self.publish(&m.work)?;
+                m.published().write(&path)
             }
-            // The container ended on an earlier pass and its files did not reach main.
-            return self.publish(&m.work).and_then(|()| Marker { published: true, ..m }.write(&marker_path));
+            Next::Advance(m) => self.advance_explainer(m, &path),
+            Next::Start => self.start_explainer(&path),
         }
-        if !self.lines_ended()? {
+    }
+
+    /// Starts the part's explainer detached, once every rig's line has ended
+    /// and no other explainer runs.
+    fn start_explainer(&self, marker_path: &Path) -> Result<(), String> {
+        let cfg = self.cfg;
+        // A part whose lines end while another explainer runs starts its own on a later pass.
+        if explainer_running(&cfg.home) || !self.lines_ended()? {
             return Ok(());
         }
         let key = match cfg.key(explainer::KEY_ENV) {
@@ -125,10 +250,8 @@ impl Part<'_> {
         let rigs = self.gather_evidence(&work)?;
         if rigs.is_empty() {
             log(cfg, &format!("{}: no rig left a crate; nothing to explain", self.item()));
-            return Marker { work, published: true }.write(&marker_path);
+            return Marker::nothing().write(marker_path);
         }
-        // Recorded before the container starts, so a restart never starts it twice.
-        Marker { work: work.clone(), published: false }.write(&marker_path)?;
         let out = work.join("out");
         fs::create_dir_all(&out).map_err(|e| e.to_string())?;
         // The container's user may not be the controller's.
@@ -139,7 +262,9 @@ impl Part<'_> {
         let names: Vec<&str> = rigs.iter().map(String::as_str).collect();
         let mut prompt = explainer::prompt_in(&self.book_root(), self.issue.day, self.issue.part, &names);
         prompt.push_str(&explainer::mounts_note());
-        fs::write(run_dir.join(controller::runner::PROMPT_FILE), &prompt).map_err(|e| e.to_string())?;
+        let prompt_path = run_dir.join(PROMPT_FILE);
+        fs::write(&prompt_path, &prompt).map_err(|e| e.to_string())?;
+        let _ = fs::set_permissions(&prompt_path, fs::Permissions::from_mode(0o644));
         let name = format!("af-{}-explainer-{ts}", self.slug());
         let argv = explainer::container_command(
             &cfg.puzzle_image,
@@ -149,31 +274,64 @@ impl Part<'_> {
             PROXY_IN_NETWORK,
             &work.join("evidence"),
             &out,
+            &prompt_path,
         );
+        // Recorded before the container starts, so a restart never starts it twice and finds it
+        // by its name. A container that did not start is found gone on the next pass.
+        Marker::start_now(work, name.clone(), run_dir).write(marker_path)?;
+        DockerDetached.start(&argv).map_err(|e| format!("explainer {name}: {e}"))?;
+        log(cfg, &format!("{}: explainer started on {names:?}, detached as {name}", self.item()));
+        Ok(())
+    }
+
+    /// Looks at the part's running explainer: stops it past its limits, and
+    /// once it has ended writes its row from its log, removes it and
+    /// publishes what it wrote. One gone with no log is recorded failed with
+    /// its explanation missing, and marked published, so no pass waits on it.
+    fn advance_explainer(&self, m: Marker, marker_path: &Path) -> Result<(), String> {
+        let cfg = self.cfg;
         let wall = std::env::var("AF_EXPLAINER_SECONDS").ok().and_then(|v| v.parse().ok()).map_or(EXPLAINER_WALL, Duration::from_secs);
         let limits = Limits { wall, token_budget: cfg.validator_tokens };
-        log(cfg, &format!("{}: explainer started on {names:?}", self.item()));
-        let started = super::epoch_seconds();
-        let result = DockerRunner::for_run(&run_dir).run_argv_observed(&argv, &name, &limits, &mut |_| {});
-        let ended = super::epoch_seconds().max(started);
-        let mut row = match &result {
-            Ok(r) => json!({
-                "kind": "explainer", "issue": self.number, "day": self.issue.day, "part": self.issue.part,
-                "model": explainer::MODEL, "status": format!("{:?}", r.status), "turns": r.counters.turns,
-                "tool_calls": r.counters.tool_calls, "tokens": r.counters.tokens, "ended": now(),
-            }),
-            Err(e) => json!({
-                "kind": "explainer", "issue": self.number, "day": self.issue.day, "part": self.issue.part,
-                "model": explainer::MODEL, "status": format!("failed: {e}"), "ended": now(),
-            }),
+        let mut row = json!({
+            "kind": "explainer", "issue": self.number, "day": self.issue.day, "part": self.issue.part,
+            "model": explainer::MODEL, "ended": now(),
+        });
+        let (logs, started, finished, stopped) = match look(&DockerDetached, &m.name, &limits, m.started, super::epoch_seconds()) {
+            Look::Running => return Ok(()),
+            Look::Stopping(status) => {
+                log(cfg, &format!("{}: explainer {} stopped at {status:?}", self.item(), m.name));
+                return m.stopped_at(&status).write(marker_path);
+            }
+            Look::Gone => {
+                row["status"] = json!("failed: the container is gone with no log");
+                row["explanation"] = json!("missing");
+                append(&cfg.home.join("records/explainer.jsonl"), &row.to_string())?;
+                log(cfg, &format!("{}: explainer {} is gone with no log: the explanation is missing", self.item(), m.name));
+                return m.published().write(marker_path);
+            }
+            Look::Ended { logs, started, finished, stopped } => (logs, started, finished, stopped),
         };
-        if let (Value::Object(m), Some(Value::Object(full))) = (&mut row, self.explainer_record(&run_dir, started, ended)) {
-            m.extend(full);
+        let status = m.status(stopped);
+        fs::write(m.run_dir.join(STREAM_FILE), &logs.stdout).map_err(|e| format!("{}: {e}", m.run_dir.display()))?;
+        let _ = fs::write(m.run_dir.join(STDERR_FILE), &logs.stderr);
+        let counters = Counters::from_stream(&logs.stdout);
+        row["status"] = json!(status);
+        row["turns"] = json!(counters.turns);
+        row["tool_calls"] = json!(counters.tool_calls);
+        row["tokens"] = json!(counters.tokens);
+        // The container's own times, or the controller's when the daemon reports none.
+        let started = started.unwrap_or(m.started);
+        let ended = finished.unwrap_or_else(super::epoch_seconds).max(started);
+        if let (Value::Object(r), Some(Value::Object(full))) = (&mut row, self.explainer_record(&m.run_dir, started, ended)) {
+            r.extend(full);
         }
         append(&cfg.home.join("records/explainer.jsonl"), &row.to_string())?;
-        log(cfg, &format!("{}: explainer {}", self.item(), row["status"].as_str().unwrap_or_default()));
-        self.publish(&work)?;
-        Marker { work, published: true }.write(&marker_path)
+        log(cfg, &format!("{}: explainer {status}", self.item()));
+        let m = m.collected();
+        m.write(marker_path)?;
+        DockerDetached.remove(&m.name);
+        self.publish(&m.work)?;
+        m.published().write(marker_path)
     }
 
     /// The explainer run's full record row (B-46), from its own stream, priced
@@ -475,4 +633,99 @@ fn write_file(root: &Path, rel: &str, text: &str) -> Result<(), String> {
 /// Does `rev` hold `path`, a file or a directory?
 fn git_has(clone: &Path, rev: &str, path: &str) -> bool {
     git(clone, &["ls-tree", "-r", "--name-only", rev, "--", path]).is_ok_and(|t| !t.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("explain-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("state")).unwrap();
+        d
+    }
+
+    fn running(name: &str) -> Marker {
+        Marker { work: "/w".into(), name: name.into(), run_dir: "/r".into(), started: 1_796_000_000.5, ..Marker::default() }
+    }
+
+    #[test]
+    fn a_marker_reads_back_as_written() {
+        let path = tmp("roundtrip").join("state/explainer-a.json");
+        for m in [running("af-x"), Marker { stopped: Some("WallClock".into()), collected: true, published: true, ..running("af-y") }] {
+            m.write(&path).unwrap();
+            assert_eq!(Marker::read(&path), Some(m));
+        }
+    }
+
+    #[test]
+    fn a_marker_from_before_b51_names_no_container_and_has_only_its_publish_left() {
+        let path = tmp("legacy").join("state/explainer-a.json");
+        fs::write(&path, r#"{"started":1796000000,"work":"/w","published":false}"#).unwrap();
+        assert_eq!(Marker::read(&path), Some(Marker { work: "/w".into(), started: 1_796_000_000.0, collected: true, ..Marker::default() }));
+    }
+
+    #[test]
+    fn only_a_started_uncollected_explainer_runs_and_only_an_unpublished_one_is_pending() {
+        let home = tmp("scan");
+        assert!(!explainer_running(&home) && !explainer_pending(&home));
+        // Neither the missing explanation's state file nor the part's state is a marker.
+        fs::write(home.join("state/explanation-missing-day-05-part-1-i12.json"), r#"{"name":"x"}"#).unwrap();
+        fs::write(home.join("state/puzzle-day-05-part-1-i12.json"), "{}").unwrap();
+        assert!(!explainer_running(&home) && !explainer_pending(&home));
+        let path = home.join("state/explainer-day-05-part-1-i12.json");
+        running("af-x").write(&path).unwrap();
+        assert!(explainer_running(&home) && explainer_pending(&home));
+        Marker { collected: true, ..running("af-x") }.write(&path).unwrap();
+        assert!(!explainer_running(&home) && explainer_pending(&home));
+        Marker { collected: true, published: true, ..running("af-x") }.write(&path).unwrap();
+        assert!(!explainer_running(&home) && !explainer_pending(&home));
+        // A container gone with no log is published without being collected.
+        Marker { published: true, ..running("af-x") }.write(&path).unwrap();
+        assert!(!explainer_running(&home) && !explainer_pending(&home));
+    }
+
+    #[test]
+    fn a_pass_starts_an_explainer_only_for_a_part_with_no_marker_and_only_when_it_may_start() {
+        assert_eq!(Next::of(None, true), Next::Start);
+        assert_eq!(Next::of(None, false), Next::Nothing);
+    }
+
+    #[test]
+    fn a_started_explainer_is_advanced_whether_or_not_the_pass_may_start() {
+        for may_start in [true, false] {
+            assert_eq!(Next::of(Some(running("af-x")), may_start), Next::Advance(running("af-x")));
+        }
+    }
+
+    #[test]
+    fn a_collected_explainer_is_published_once_its_output_exists_and_a_published_one_is_left_alone() {
+        let work = tmp("next");
+        let m = Marker { work: work.clone(), ..running("af-x") }.collected();
+        assert_eq!(Next::of(Some(m.clone()), true), Next::Nothing, "no output directory, nothing to publish");
+        fs::create_dir_all(work.join("out")).unwrap();
+        assert_eq!(Next::of(Some(m.clone()), false), Next::Publish(m.clone()), "a publish that failed is tried again");
+        assert_eq!(Next::of(Some(m.published()), true), Next::Nothing);
+        assert_eq!(Next::of(Some(running("af-x").published()), true), Next::Nothing, "a container gone with no log");
+        assert_eq!(Next::of(Some(Marker::nothing()), true), Next::Nothing, "a part no rig left a crate for");
+    }
+
+    #[test]
+    fn a_started_marker_names_its_container_and_when_it_started() {
+        let before = super::super::epoch_seconds();
+        let m = Marker::start_now("/w".into(), "af-x".into(), "/r".into());
+        assert!(m.started >= before && m.started <= super::super::epoch_seconds(), "{m:?}");
+        assert_eq!(m, Marker { started: m.started, ..running("af-x") });
+    }
+
+    #[test]
+    fn the_row_records_the_limit_a_container_was_stopped_at_on_this_pass_or_an_earlier_one() {
+        assert_eq!(running("af-x").status(None), "Finished");
+        assert_eq!(running("af-x").status(Some(RunStatus::TokenBudget)), "TokenBudget");
+        let earlier = running("af-x").stopped_at(&RunStatus::WallClock);
+        assert_eq!(earlier.stopped.as_deref(), Some("WallClock"));
+        assert_eq!(earlier.status(None), "WallClock");
+        assert_eq!(earlier.status(Some(RunStatus::TokenBudget)), "TokenBudget");
+    }
 }
