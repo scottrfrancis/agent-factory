@@ -55,6 +55,23 @@ pub const JOB_OUTCOMES: &[&str] = &["ok", "failed", "skipped", "stopped"];
 /// The controller's own words for a build attempt, beside the verdict words of
 /// [`VERDICT_RESULTS`].
 pub const ATTEMPT_WORDS: &[&str] = &["green", "red", "rejected", "stopped"];
+/// The alarms of the `alarms` helper on hasami (docs/plan.md#control-tower, B-53).
+pub const ALARMS: &[&str] = &[
+    "budget-warning",
+    "budget-critical",
+    "budget-spent",
+    "projection",
+    "outside-purpose",
+    "slow-run",
+    "backend-waiting",
+    "line-stopped",
+    "no-answer",
+    "blind",
+];
+/// An alarm's priorities: `high` asks for action at Scott's next sitting, `low` for review.
+pub const PRIORITIES: &[&str] = &["low", "high"];
+/// The quantiles of a rig's wall time that the controller exports.
+pub const QUANTILES: &[&str] = &["0.5", "0.9"];
 
 /// Why the writer dropped a value or could not write.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -100,6 +117,9 @@ enum Pattern {
     Outcome,
     Component,
     Backend,
+    Alarm,
+    Priority,
+    Quantile,
 }
 
 impl Pattern {
@@ -117,6 +137,9 @@ impl Pattern {
             Pattern::Outcome => JOB_OUTCOMES.contains(&v),
             Pattern::Component => is_rig_name(v),
             Pattern::Backend => BACKENDS.contains(&v),
+            Pattern::Alarm => ALARMS.contains(&v),
+            Pattern::Priority => PRIORITIES.contains(&v),
+            Pattern::Quantile => QUANTILES.contains(&v),
         }
     }
 }
@@ -150,6 +173,11 @@ const METRICS: &[(&str, &[(&str, Pattern)])] = &[
     ("af_month_cap_usd", &[]),
     ("af_stars", &[]),
     ("af_job_last_run", &[("job", P::Rig), ("outcome", P::Outcome)]),
+    // B-53: each rig's wall-time quantiles on dev, and each active alarm on hasami. An alarm's
+    // subject is a key, a rig, a backend, a host, a part's item or `prometheus`, all of which
+    // pass the rig-name pattern.
+    ("af_rig_wall_seconds", &[("rig", P::Rig), ("quantile", P::Quantile)]),
+    ("af_alarm_active", &[("alarm", P::Alarm), ("subject", P::Rig), ("priority", P::Priority)]),
 ];
 
 /// The metrics the writer keeps for its own host; [`StatusWriter::set_metric`] refuses them.
@@ -476,7 +504,8 @@ fn value_holds(name: &str, v: f64) -> bool {
         "af_item_code" => whole && (v as usize) < STATES.len(),
         "af_backend_up" => v == 0.0 || v == 1.0,
         "af_live_turns" | "af_live_tool_calls" | "af_live_tokens" | "af_backend_waiting" => whole,
-        "af_live_seconds" => v >= 0.0,
+        "af_live_seconds" | "af_rig_wall_seconds" => v >= 0.0,
+        "af_alarm_active" => v == 1.0,
         _ => true,
     }
 }
@@ -954,6 +983,51 @@ mod tests {
         let w = StatusWriter::new(&d, "hasami");
         assert_eq!(w.metrics_text(), metrics);
         assert_eq!(w.status_json(), status);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_alarm_sample_takes_only_a_listed_alarm_a_name_and_a_priority() {
+        let d = dir("alarm");
+        let mut w = StatusWriter::new(&d, "hasami");
+        let ok = [("alarm", "budget-critical"), ("subject", "rig-a"), ("priority", "high")];
+        w.set_metric("af_alarm_active", &ok, 1.0).unwrap();
+        w.set_metric("af_alarm_active", &[("alarm", "no-answer"), ("subject", "day-05-part-1"), ("priority", "low")], 1.0).unwrap();
+        assert!(w.metrics_text().contains("af_alarm_active{alarm=\"budget-critical\",subject=\"rig-a\",priority=\"high\"} 1"));
+        for bad in [
+            [("alarm", "made-up"), ("subject", "rig-a"), ("priority", "high")],
+            [("alarm", "blind"), ("subject", "Rig A"), ("priority", "high")],
+            [("alarm", "blind"), ("subject", "prometheus"), ("priority", "urgent")],
+        ] {
+            assert!(w.set_metric("af_alarm_active", &bad, 1.0).is_err(), "{bad:?}");
+        }
+        assert!(w.set_metric("af_alarm_active", &ok, 2.0).is_err(), "an active alarm is 1");
+        assert!(w.set_metric("af_alarm_active", &ok, 0.0).is_err(), "a cleared alarm is removed, never 0");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_live_count_or_a_waiting_count_is_a_whole_number() {
+        let d = dir("counts");
+        let mut w = StatusWriter::new(&d, "dev");
+        for (name, label) in
+            [("af_live_turns", ("rig", "rig-a")), ("af_live_tokens", ("rig", "rig-a")), ("af_backend_waiting", ("backend", "anthropic"))]
+        {
+            w.set_metric(name, &[label], 2.0).unwrap();
+            assert!(w.set_metric(name, &[label], 2.5).is_err(), "{name}");
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_wall_time_sample_takes_only_the_median_or_the_ninetieth_percentile() {
+        let d = dir("wall");
+        let mut w = StatusWriter::new(&d, "dev");
+        w.set_metric("af_rig_wall_seconds", &[("rig", "rig-a"), ("quantile", "0.5")], 300.0).unwrap();
+        w.set_metric("af_rig_wall_seconds", &[("rig", "rig-a"), ("quantile", "0.9")], 0.0).unwrap();
+        assert!(w.metrics_text().contains("af_rig_wall_seconds{rig=\"rig-a\",quantile=\"0.5\"} 300"));
+        assert!(w.set_metric("af_rig_wall_seconds", &[("rig", "rig-a"), ("quantile", "0.99")], 1.0).is_err());
+        assert!(w.set_metric("af_rig_wall_seconds", &[("rig", "rig-a"), ("quantile", "0.9")], -1.0).is_err());
         let _ = fs::remove_dir_all(&d);
     }
 

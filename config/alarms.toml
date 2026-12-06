@@ -1,0 +1,24 @@
+# The thresholds of the alarms helper on hasami (docs/plan.md#control-tower, B-53).
+# Every table and field is required; the helper refuses a file with a missing or unknown one.
+
+# A key's spend as a fraction of its budget: the low alarm at the first, the high at the second.
+# A key that has spent its whole budget raises a high alarm of its own.
+[budget]
+warning = 0.5
+critical = 0.8
+
+# A key's spend over the last 24 hours is carried forward to the end of this date (UTC).
+[projection]
+until = "2026-12-25"
+
+# A rise in a key's spend, in dollars over 15 minutes, while none of its seats runs.
+[outside_purpose]
+usd = 0.5
+
+# A run slower than this many times its rig's 90th percentile of wall time.
+[slow_run]
+factor = 2.0
+
+# Hours between the posts of a high alarm that holds.
+[repeat]
+high_hours = 12
