@@ -272,12 +272,14 @@ impl Part<'_> {
         let mut paths = Vec::new();
 
         let mut records = Vec::new();
+        let mut rig_records: Vec<(String, String)> = Vec::new();
         for rig in &rigs {
             let dir = self.crate_dir(rig);
             let record_rel = format!("{dir}/{}", explainer::DECISION_FILE);
             if let Some(text) = read_out(&out, &record_rel) {
                 write_file(&evidence, &record_rel, &text)?;
                 paths.push(record_rel.clone());
+                rig_records.push((rig.clone(), text.clone()));
                 records.push(text);
             }
             let readme_rel = format!("{dir}/README.md");
@@ -285,6 +287,9 @@ impl Part<'_> {
             paths.push(readme_rel);
         }
         if let Some(chapter) = read_out(&out, &chapter_rel) {
+            // The rigs' plan checks side by side, from the decision records.
+            let pairs: Vec<(&str, &str)> = rig_records.iter().map(|(r, d)| (r.as_str(), d.as_str())).collect();
+            let chapter = explainer::with_plan_check_table(&chapter, part, &pairs);
             write_file(&evidence, &chapter_rel, &chapter)?;
             paths.push(chapter_rel.clone());
             let base = read_out(&out, &toc_rel)
@@ -309,7 +314,9 @@ impl Part<'_> {
                 log(cfg, &format!("{}: explainer check: {p}", self.item()));
             }
             let record = fs::read_to_string(evidence.join(self.crate_dir(rig)).join(explainer::DECISION_FILE)).unwrap_or_default();
-            fields.push((rig.clone(), explainer::row_fields(&record, part, pointers.is_empty(), coverage.is_empty())));
+            let mut row = explainer::row_fields(&record, part, pointers.is_empty(), coverage.is_empty());
+            row.extend(explainer::plan_check_fields(&record));
+            fields.push((rig.clone(), row));
         }
         self.write_row_fields(&fields)?;
 
