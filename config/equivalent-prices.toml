@@ -1,0 +1,20 @@
+# What a local model's run would cost on the lowest-priced hosted version of the same model, in
+# dollars per million tokens (B-58). Scott, 2026-12-06: the lowest hosted price, because the local
+# copies are quantized and partly offloaded. Prices read on OpenRouter on 2026-12-06. A provider
+# that lists no cache-read price is charged its input price for cached tokens.
+
+# Rigs C and D: Qwen3.8-Flash-Next on Studio's oMLX, served as `coder`.
+[models.coder]
+hosted = "qwen/qwen3.8-flash"
+provider = "Alibaba Cloud Int. (OpenRouter)"
+input = 0.15
+output = 0.47
+cache_read = 0.016
+
+# Rig G: Qwen3.6-35B-A3B Q4_K_M with MTP on BladeRunner14's llama.cpp.
+[models."qwen3.6-35b-a3b-mtp"]
+hosted = "qwen/qwen3.6-35b-a3b"
+provider = "Prime Intellect (OpenRouter)"
+input = 0.056
+output = 0.418
+cache_read = 0.056
