@@ -505,7 +505,8 @@ fn an_idle_pass_writes_the_state_and_label_of_every_station_the_controller_owns(
         assert!(is_station_label(st, &l), "{st}: {l}");
     }
     assert_eq!(floor_label(&w, "thread"), "Issue thread · 0 open");
-    assert_eq!(floor_label(&w, "controller"), "Controller · dev · idle");
+    // B-57: the idle label ends with the time of the write.
+    assert!(floor_label(&w, "controller").starts_with("Controller · dev · idle · as of "), "{}", floor_label(&w, "controller"));
     assert_eq!(floor_label(&w, "validator"), "Validator · idle");
     assert_eq!(floor_label(&w, "result"), "Result comment · 0 pending");
     for (rig, label) in rig_labels() {

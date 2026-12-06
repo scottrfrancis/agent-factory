@@ -57,7 +57,14 @@ fn templates(station: &str) -> Vec<String> {
         "aoc_in" => &["AoC 2026 · day {day} unlocked {time}"],
         "intake" => &["Intake · hasami · last run {time}, {outcome}"],
         "thread" => &["Issue thread · {count} open"],
-        "controller" => &["Controller · dev · idle", "Controller · dev · {item}", "Controller · dev · {item}, rerun {count}"],
+        "controller" => &[
+            "Controller · dev · idle",
+            "Controller · dev · {item}",
+            "Controller · dev · {item}, rerun {count}",
+            "Controller · dev · idle · as of {hhmm}",
+            "Controller · dev · {item} · as of {hhmm}",
+            "Controller · dev · {item}, rerun {count} · as of {hhmm}",
+        ],
         "validator" => &["Validator · {activity}", "Validator · {activity} · {count} tests", "Validator · budget-out"],
         "check" => &[
             "Suite check · last: {rig} passed {count} of {count}",
@@ -123,6 +130,12 @@ pub fn floor_label_controller(item: Option<&str>, rerun: u32) -> String {
         Some(i) => format!("Controller · dev · {i}"),
     };
     checked("controller", label)
+}
+
+/// The controller's label as [`floor_label_controller`] builds it, ending with ` · as of HH:MM`,
+/// the time `now` (Unix seconds) in Pacific time, so a panel shows how old the floor is.
+pub fn floor_label_controller_at(item: Option<&str>, rerun: u32, now: u64) -> String {
+    checked("controller", format!("{} · as of {}", floor_label_controller(item, rerun), pacific_hhmm(now)))
 }
 
 /// A rig's label: `{rig} · {harness} · {model} · {activity}`, with
@@ -212,6 +225,37 @@ pub fn floor_time(unix_seconds: u64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", secs / 3600, secs % 3600 / 60)
+}
+
+/// `HH:MM` in Pacific time, 24 hours, from Unix seconds: UTC-7 in daylight time, else UTC-8.
+fn pacific_hhmm(unix_seconds: u64) -> String {
+    let offset = if pacific_daylight(unix_seconds) { 7 } else { 8 };
+    let local = unix_seconds as i64 - offset * 3_600;
+    format!("{:02}:{:02}", local.rem_euclid(86_400) / 3_600, local.rem_euclid(3_600) / 60)
+}
+
+/// Is `unix_seconds` in Pacific daylight time? The US rule: from 02:00 PST on the second Sunday
+/// of March, 10:00 UTC, to 02:00 PDT on the first Sunday of November, 09:00 UTC.
+fn pacific_daylight(unix_seconds: u64) -> bool {
+    let t = unix_seconds as i64;
+    // The year by 365-day years from 1970. It runs ahead of the calendar only in the last days
+    // of December, which are outside daylight time in either year.
+    let year = 1970 + t / 86_400 / 365;
+    let march_1 = march_1(year);
+    let start = (sunday_on_or_after(march_1) + 7) * 86_400 + 10 * 3_600;
+    let end = sunday_on_or_after(march_1 + 245) * 86_400 + 9 * 3_600;
+    (start..end).contains(&t)
+}
+
+/// Days from 1970-01-01 to 1 March of `year`, for 1970 to 2099, where every fourth year is a
+/// leap year. 1 November is 245 days later.
+fn march_1(year: i64) -> i64 {
+    (year - 1970) * 365 + (year - 1968) / 4 + 59
+}
+
+/// The first Sunday on or after `days` from 1970-01-01, which was a Thursday.
+fn sunday_on_or_after(days: i64) -> i64 {
+    days + (3 - days).rem_euclid(7)
 }
 
 /// The unlock of 2026's day 1: 2026-12-01 05:00 UTC, midnight EST.
@@ -319,6 +363,7 @@ fn hole_holds(kind: &str, v: &str) -> bool {
     match kind {
         "day" => is_count(v) && v.parse::<u8>().is_ok_and(|d| (1..=25).contains(&d)),
         "time" => is_time(v),
+        "hhmm" => is_hhmm(v),
         "outcome" => JOB_OUTCOMES.contains(&v),
         "count" => is_count(v),
         "percent" => is_count(v) && v.parse::<u8>().is_ok_and(|p| p <= 100),
@@ -348,18 +393,20 @@ fn is_money(v: &str) -> bool {
 
 /// A time: `HH:MM`, or `YYYY-MM-DD HH:MM`.
 fn is_time(v: &str) -> bool {
-    let hm = |s: &str| {
-        let b = s.as_bytes();
-        b.len() == 5
-            && b[2] == b':'
-            && s[..2].parse::<u8>().is_ok_and(|h| h < 24)
-            && s[3..].parse::<u8>().is_ok_and(|m| m < 60)
-            && s.bytes().enumerate().all(|(i, c)| i == 2 || c.is_ascii_digit())
-    };
     match v.split_once(' ') {
-        None => hm(v),
-        Some((d, t)) => crate::status::is_date(d) && hm(t),
+        None => is_hhmm(v),
+        Some((d, t)) => crate::status::is_date(d) && is_hhmm(t),
     }
+}
+
+/// A time of day: `HH:MM`, 24 hours, two digits each.
+fn is_hhmm(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 5
+        && b[2] == b':'
+        && s[..2].parse::<u8>().is_ok_and(|h| h < 24)
+        && s[3..].parse::<u8>().is_ok_and(|m| m < 60)
+        && s.bytes().enumerate().all(|(i, c)| i == 2 || c.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -396,6 +443,41 @@ mod tests {
         assert_eq!(floor_label_validator_budget_out(), "Validator · budget-out");
         assert!(!is_station_label("rig-b", "rig-b · pi · claude-opus-5-5 · broke"));
         assert_eq!(floor_label_rig_budget_out("controller", "pi", "x"), "");
+    }
+
+    #[test]
+    fn a_dated_time_needs_both_a_valid_date_and_a_valid_clock() {
+        assert!(is_station_label("intake", "Intake · hasami · last run 2026-12-05 21:00, ok"));
+        assert!(!is_station_label("intake", "Intake · hasami · last run 2026-12-05 24:00, ok"));
+        assert!(!is_station_label("intake", "Intake · hasami · last run 2026-13-05 21:00, ok"));
+    }
+
+    #[test]
+    fn pacific_time_springs_forward_at_two_on_the_second_sunday_of_march() {
+        // 2026: March 1 is a Sunday, so the second Sunday is March 8.
+        assert_eq!(pacific_hhmm(1_772_963_999), "01:59");
+        assert_eq!(pacific_hhmm(1_772_964_000), "03:00");
+        // 2027: March 1 is a Monday, so the second Sunday is March 14.
+        assert_eq!(pacific_hhmm(1_805_018_399), "01:59");
+        assert_eq!(pacific_hhmm(1_805_018_400), "03:00");
+    }
+
+    #[test]
+    fn pacific_time_falls_back_at_two_on_the_first_sunday_of_november() {
+        // 2026: November 1 is a Sunday.
+        assert_eq!(pacific_hhmm(1_793_523_599), "01:59");
+        assert_eq!(pacific_hhmm(1_793_523_600), "01:00");
+        // 2027: November 1 is a Monday, so the first Sunday is November 7.
+        assert_eq!(pacific_hhmm(1_825_577_999), "01:59");
+        assert_eq!(pacific_hhmm(1_825_578_000), "01:00");
+    }
+
+    #[test]
+    fn pacific_time_is_zero_padded_on_a_24_hour_clock() {
+        assert_eq!(pacific_hhmm(1_800_000_300), "00:05", "2027-01-15 08:05 UTC");
+        assert_eq!(pacific_hhmm(1_800_048_300), "13:25", "2027-01-15 21:25 UTC");
+        assert_eq!(pacific_hhmm(1_815_682_020), "13:07", "2027-07-15 20:07 UTC");
+        assert_eq!(pacific_hhmm(1_798_790_340), "23:59", "2027-01-01 07:59 UTC, still 2026 in Pacific time");
     }
 
     #[test]

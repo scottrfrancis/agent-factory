@@ -24,8 +24,8 @@ use crate::thread::{VERDICT_RESULTS, is_build_id, is_rig_name};
 
 pub use crate::floor::{
     BACKENDS, STATION_STATES, backend_for_model, backend_waiting, floor_label_backend, floor_label_controller,
-    floor_label_aoc_in, floor_label_aoc_out, floor_label_check, floor_label_gate, floor_label_intake, floor_label_proxy,
-    floor_label_result, floor_label_rig, floor_label_rig_budget_out, floor_label_submit, floor_label_thread,
+    floor_label_controller_at, floor_label_aoc_in, floor_label_aoc_out, floor_label_check, floor_label_gate,
+    floor_label_intake, floor_label_proxy, floor_label_result, floor_label_rig, floor_label_rig_budget_out, floor_label_submit, floor_label_thread,
     floor_label_validator, floor_label_validator_budget_out, floor_time,
     unlocked_day,
 };
