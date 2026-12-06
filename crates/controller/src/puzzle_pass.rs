@@ -39,7 +39,7 @@ use acceptance::Suite;
 use controller::github::GhCli;
 use controller::usage::{Prices, RunContext, harness_version, lines_of_rust, unpriced_row, utc_rfc3339};
 use controller::{
-    Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, PLAN_FILE, PartTower, PartState, PartThread, PlanFacts, Posted, REAL_CASE, RigRerun,
+    Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, PLAN_FILE, PartPlan, PartTower, PartState, PartThread, PlanFacts, Posted, REAL_CASE, RigRerun,
     RunResult, RunSpec, RunStatus, SolverPlan, may_start_run, plan_failure, plan_part, post_result_with_retry,
     post_stuck, puzzle_result, rerun_feedback, run_suite_timed, solve_branch,
 };
@@ -379,7 +379,10 @@ impl Part<'_> {
         let names: Vec<String> = self.rigs.rigs.iter().map(|r| r.name.clone()).collect();
         let mut state = PartState::from_json(&fs::read_to_string(self.state_path()).unwrap_or_default());
         let suite_written = suite_has_cases(&suite_dir) || suite_dir.join(VALIDATED_MARKER).is_file();
-        let plan = plan_part(&thread, &names, &state, suite_written);
+        let mut plan = plan_part(&thread, &names, &state, suite_written);
+        if self.skip_budget_out(&mut plan, &mut state) {
+            self.save(&state)?;
+        }
         if plan.is_empty() {
             // Every seat of the last pass has finished, since a pass waits
             // for its runs. With no answer at the gate, nothing passed the
@@ -420,6 +423,32 @@ impl Part<'_> {
             seats.extend(self.solver_seat(&ctx, &state, name, &extra, &[], None)?);
         }
         self.round(&ctx, &seats, &gh, &mut state)
+    }
+
+    /// Takes out of `plan` each seat whose proxy key has less than $0.50
+    /// left, and records it `budget-out` on the part, so it is never started
+    /// or rerun there (docs/plan.md#controller, B-41). The other seats start
+    /// as planned. Says whether any seat was taken out.
+    fn skip_budget_out(&self, plan: &mut PartPlan, state: &mut PartState) -> bool {
+        let cfg = self.cfg;
+        let mut skipped = Vec::new();
+        if plan.validator && !crate::has_budget(cfg, "LITELLM_KEY_VALIDATOR") {
+            plan.validator = false;
+            state.validator.budget_out = true;
+            skipped.push("validator".to_string());
+        }
+        plan.solvers.retain(|s| {
+            if crate::has_budget(cfg, &key_name(&s.rig)) {
+                return true;
+            }
+            state.rigs.entry(s.rig.clone()).or_default().budget_out = true;
+            skipped.push(s.rig.clone());
+            false
+        });
+        for seat in &skipped {
+            log(cfg, &format!("{}: {seat} skipped, {}: its key has less than $0.50 left", self.item(), controller::budget::BUDGET_OUT));
+        }
+        !skipped.is_empty()
     }
 
     /// Once the gate has accepted the part and every seat's run on it has
@@ -554,8 +583,13 @@ impl Part<'_> {
     /// main, and the puzzle as the rigs see it.
     fn prepare(&self) -> Result<Ctx, String> {
         let cfg = self.cfg;
-        let ts = now();
         let slug = self.slug();
+        // Two rounds of a part in the same second (a pass whose seats all end at
+        // once) each get their own directories: the later takes the next second.
+        let mut ts = now();
+        while cfg.home.join(format!("work/{slug}-{ts}")).exists() || cfg.home.join(format!("records/{slug}-{ts}")).exists() {
+            ts += 1;
+        }
         let work = cfg.home.join(format!("work/{slug}-{ts}"));
         let records = cfg.home.join(format!("records/{slug}-{ts}"));
         fs::create_dir_all(&work).map_err(|e| e.to_string())?;
@@ -662,7 +696,7 @@ impl Part<'_> {
                 let Some(seat) = seats.get(i) else { continue };
                 outcomes[i] = Some(r);
                 if seat.validator {
-                    self.take_suite(seat, outcomes[i].as_ref().expect("just set"), &suite_dir)?;
+                    self.take_suite(seat, outcomes[i].as_ref().expect("just set"), &suite_dir, state)?;
                     suite_ready = true;
                     for j in std::mem::take(&mut waiting) {
                         let started = Instant::now();
@@ -728,10 +762,15 @@ impl Part<'_> {
 
     /// Takes the validator's suite into the part's suite directory once its
     /// run has finished, and records the run.
-    fn take_suite(&self, seat: &Seat, r: &Result<RunResult, String>, suite_dir: &Path) -> Result<(), String> {
+    fn take_suite(&self, seat: &Seat, r: &Result<RunResult, String>, suite_dir: &Path, state: &mut PartState) -> Result<(), String> {
         let cfg = self.cfg;
         log(cfg, &format!("{}: validator {}", self.item(), status_word(r)));
-        let verdict = if matches!(r, Ok(RunResult { status: RunStatus::Finished, .. })) {
+        let verdict = if crate::refused_for_budget(&seat.run_dir) {
+            // With the validator out, answers reach the gate by consensus alone (B-41).
+            state.validator.budget_out = true;
+            log(cfg, &format!("{}: validator {}: the proxy refused its run for the budget", self.item(), controller::budget::BUDGET_OUT));
+            controller::budget::BUDGET_OUT.to_string()
+        } else if matches!(r, Ok(RunResult { status: RunStatus::Finished, .. })) {
             let n = harvest_suite(&seat.ws.join("suite"), suite_dir)?;
             fs::write(suite_dir.join(VALIDATED_MARKER), "").map_err(|e| e.to_string())?;
             log(cfg, &format!("{}: suite of {n} cases", self.item()));
@@ -749,6 +788,19 @@ impl Part<'_> {
     fn check_seat(&self, seat: &Seat, r: &Result<RunResult, String>, ctx: &Ctx, gh: &GhCli, state: &mut PartState) -> Checked {
         let cfg = self.cfg;
         log(cfg, &format!("{}: {} {}", self.item(), seat.rig.name, status_word(r)));
+        if crate::refused_for_budget(&seat.run_dir) {
+            // The proxy refused the run for its key's budget: the seat is
+            // `budget-out` on the part, never rerun and no failure (B-41).
+            let checked = Checked {
+                verdict: controller::budget::BUDGET_OUT.into(),
+                run: r.as_ref().ok().cloned(),
+                ..Checked::default()
+            };
+            log(cfg, &format!("{}: {} {}: the proxy refused its run for the budget", self.item(), seat.rig.name, checked.verdict));
+            self.remember(state, &seat.rig.name, &checked);
+            state.rigs.entry(seat.rig.name.clone()).or_default().budget_out = true;
+            return checked;
+        }
         let outcome = match r {
             Ok(run @ RunResult { status: RunStatus::Finished, .. }) => self.check(seat, Some(run), ctx, gh),
             Ok(run) => Ok(Checked::stopped(run)),
@@ -902,9 +954,24 @@ impl Part<'_> {
         match plan_failure(&mut next, false) {
             FailureStep::Idle => Ok(false),
             FailureStep::Stuck(body) => self.stuck(gh, &next, &body).map(|()| false),
-            FailureStep::Rerun(reruns) => {
+            FailureStep::Rerun(mut reruns) => {
+                // A rig whose key is spent is not rerun: it is `budget-out` on the part.
+                reruns.retain(|r| {
+                    if crate::has_budget(self.cfg, &key_name(&r.rig)) {
+                        return true;
+                    }
+                    if let Some(s) = next.rigs.get_mut(&r.rig) {
+                        s.budget_out = true;
+                        s.runs = s.runs.saturating_sub(1);
+                    }
+                    log(self.cfg, &format!("{}: {} not rerun, {}", self.item(), r.rig, controller::budget::BUDGET_OUT));
+                    false
+                });
                 // Recorded before the runs start, so a crash never repeats them.
                 self.save(&next)?;
+                if reruns.is_empty() {
+                    return Ok(false);
+                }
                 let ctx = self.prepare()?;
                 self.rerun(&ctx, gh, thread, &mut next, &reruns)
             }

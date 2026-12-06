@@ -58,7 +58,7 @@ fn templates(station: &str) -> Vec<String> {
         "intake" => &["Intake · hasami · last run {time}, {outcome}"],
         "thread" => &["Issue thread · {count} open"],
         "controller" => &["Controller · dev · idle", "Controller · dev · {item}", "Controller · dev · {item}, rerun {count}"],
-        "validator" => &["Validator · {activity}", "Validator · {activity} · {count} tests"],
+        "validator" => &["Validator · {activity}", "Validator · {activity} · {count} tests", "Validator · budget-out"],
         "check" => &[
             "Suite check · last: {rig} passed {count} of {count}",
             "Suite check · last: {rig} failed",
@@ -84,7 +84,8 @@ fn templates(station: &str) -> Vec<String> {
     if is_rig_name(station) {
         let head = format!("{station} · {{harness}} · {{model}} · {{activity}}");
         let run = format!("{head} · {{count}} turns · {{count}}k tok · {{count}} min");
-        return vec![head, run];
+        let budget_out = format!("{station} · {{harness}} · {{model}} · budget-out");
+        return vec![head, run, budget_out];
     }
     Vec::new()
 }
@@ -136,6 +137,20 @@ pub fn floor_label_rig(rig: &str, harness: &str, model: &str, activity: &str, ru
         label.push_str(&format!(" · {turns} turns · {}k tok · {minutes} min", tokens / 1000));
     }
     checked(rig, label)
+}
+
+/// The label of a rig whose proxy key is spent (B-41): `{rig} · {harness} · {model} · budget-out`.
+/// The floor shows the station stopped.
+pub fn floor_label_rig_budget_out(rig: &str, harness: &str, model: &str) -> String {
+    if !is_rig_name(rig) || STATIONS.contains(&rig) || BACKENDS.contains(&rig) {
+        return String::new();
+    }
+    checked(rig, format!("{rig} · {harness} · {model} · budget-out"))
+}
+
+/// The validator's label when its proxy key is spent: `Validator · budget-out`.
+pub fn floor_label_validator_budget_out() -> String {
+    checked("validator", "Validator · budget-out".to_string())
 }
 
 /// A backend's label: `{backend} · {up or down} · {count} waiting`, without `up or down` for
@@ -373,6 +388,14 @@ mod tests {
         assert!(is_station_label("gate", "Gate · hasami · rebuilding · day-05-part-1"));
         assert!(!is_station_label("gate", "Gate · hasami · napping"));
         assert!(!is_station_label("proxy", "LiteLLM proxy · 1 runs · $1.234 of $100"));
+    }
+
+    #[test]
+    fn a_budget_out_seat_has_its_own_label() {
+        assert_eq!(floor_label_rig_budget_out("rig-b", "pi", "claude-opus-5-5"), "rig-b · pi · claude-opus-5-5 · budget-out");
+        assert_eq!(floor_label_validator_budget_out(), "Validator · budget-out");
+        assert!(!is_station_label("rig-b", "rig-b · pi · claude-opus-5-5 · broke"));
+        assert_eq!(floor_label_rig_budget_out("controller", "pi", "x"), "");
     }
 
     #[test]

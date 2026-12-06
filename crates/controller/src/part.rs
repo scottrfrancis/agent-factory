@@ -118,6 +118,11 @@ pub struct RunState {
     pub handled: Vec<u64>,
     pub answer: Option<String>,
     pub failed: Vec<FailedCase>,
+    /// The seat's proxy key was spent (docs/plan.md#controller, B-41): it was
+    /// skipped before it started, or the proxy refused its run for the
+    /// budget. A `budget-out` seat is never rerun on the part, and never
+    /// holds the part back from stuck while another seat can still answer.
+    pub budget_out: bool,
 }
 
 /// What the controller remembers of one part between passes. The issue
@@ -171,7 +176,7 @@ impl PartPlan {
 pub fn plan_part(thread: &PartThread, rigs: &[String], state: &PartState, suite_exists: bool) -> PartPlan {
     let v = &state.validator;
     let new_bounds = thread.bound_verdict_ids().iter().any(|id| !v.handled.contains(id));
-    let validator = v.runs < MAX_RUNS && (v.runs == 0 || !suite_exists || new_bounds);
+    let validator = !v.budget_out && v.runs < MAX_RUNS && (v.runs == 0 || !suite_exists || new_bounds);
 
     let mut solvers = Vec::new();
     for rig in rigs {
@@ -185,7 +190,7 @@ pub fn plan_part(thread: &PartThread, rigs: &[String], state: &PartState, suite_
             continue;
         }
         let seen = state.rigs.get(rig).cloned().unwrap_or_default();
-        if seen.runs >= MAX_RUNS {
+        if seen.runs >= MAX_RUNS || seen.budget_out {
             continue;
         }
         let rejections = thread.rejections(rig);
@@ -241,7 +246,8 @@ impl PartState {
                     })
                 })
                 .collect();
-            serde_json::json!({ "runs": s.runs, "handled": s.handled, "answer": s.answer, "failed": failed })
+            let budget = s.budget_out.then_some(crate::budget::BUDGET_OUT);
+            serde_json::json!({ "runs": s.runs, "handled": s.handled, "answer": s.answer, "failed": failed, "budget": budget })
         };
         let rigs: serde_json::Map<String, serde_json::Value> =
             self.rigs.iter().map(|(k, v)| (k.clone(), seat(v))).collect();
@@ -269,6 +275,7 @@ impl PartState {
                     printed: text(&f["printed"]),
                 })
                 .collect(),
+            budget_out: s["budget"].as_str() == Some(crate::budget::BUDGET_OUT),
         };
         PartState {
             validator: seat(&v["validator"]),
@@ -372,7 +379,7 @@ pub fn plan_failure(state: &mut PartState, revised: bool) -> FailureStep {
     let reruns: Vec<RigRerun> = state
         .rigs
         .iter()
-        .filter(|(_, s)| !s.failed.is_empty() && s.runs < MAX_RUNS)
+        .filter(|(_, s)| !s.failed.is_empty() && s.runs < MAX_RUNS && !s.budget_out)
         .map(|(rig, s)| RigRerun { rig: rig.clone(), cases: s.failed.clone() })
         .collect();
     if !reruns.is_empty() {
@@ -384,9 +391,11 @@ pub fn plan_failure(state: &mut PartState, revised: bool) -> FailureStep {
         return FailureStep::Rerun(reruns);
     }
 
-    if state.rigs.values().any(|s| s.runs < MAX_RUNS) {
+    if state.rigs.values().any(|s| s.runs < MAX_RUNS && !s.budget_out) {
         // A rig with a run left but no failing case (its crate never
-        // built, say) is not out of runs, so the part is not yet stuck.
+        // built, say) is not out of runs, so the part is not yet stuck. A
+        // `budget-out` seat can answer nothing more, so the part waits for
+        // no such seat.
         return FailureStep::Idle;
     }
     state.stuck = true;
@@ -456,6 +465,9 @@ fn stuck_body(state: &PartState) -> String {
     for (rig, s) in &state.rigs {
         let answer = s.answer.as_deref().map_or_else(|| "none".to_string(), quote);
         body.push_str(&format!("\n- {rig}: last answer {answer}"));
+        if s.budget_out {
+            body.push_str(&format!(", {}", crate::budget::BUDGET_OUT));
+        }
         if s.failed.is_empty() {
             body.push_str(", no failing case recorded");
         }
@@ -841,6 +853,39 @@ mod plan_tests {
         assert_eq!(PartState::from_json(&s.to_json()), s);
         let old = PartState::from_json(r#"{"validator":{"runs":1},"rigs":{}}"#);
         assert!(old.merged.is_empty() && !old.closed_idle, "an older state file merged nothing");
+    }
+
+    #[test]
+    fn a_budget_out_seat_is_never_planned() {
+        let t = PartThread::read(1, &[]);
+        let mut s = PartState::default();
+        s.validator.budget_out = true;
+        s.rigs.insert("rig-b".into(), RunState { budget_out: true, ..RunState::default() });
+        let p = plan_part(&t, &rigs(), &s, false);
+        assert!(!p.validator, "{p:?}");
+        assert_eq!(p.solvers.iter().map(|s| s.rig.as_str()).collect::<Vec<_>>(), ["rig-a"]);
+    }
+
+    #[test]
+    fn a_budget_out_seat_neither_reruns_nor_holds_the_part_from_stuck() {
+        let mut s = failing(&[("rig-a", Some("7"), vec![failed("01")])]);
+        s.rigs.get_mut("rig-a").unwrap().runs = MAX_RUNS;
+        let b = s.rigs.get_mut("rig-b").unwrap();
+        b.runs = 1;
+        b.failed = vec![failed("01")];
+        b.budget_out = true;
+        let FailureStep::Stuck(body) = plan_failure(&mut s, false) else { panic!("expected Stuck") };
+        assert!(body.contains("rig-b: last answer none, budget-out"), "{body}");
+    }
+
+    #[test]
+    fn budget_out_round_trips_and_says_budget_out() {
+        let mut s = PartState::after_first_pass(&rigs());
+        s.rigs.get_mut("rig-b").unwrap().budget_out = true;
+        s.validator.budget_out = true;
+        let text = s.to_json();
+        assert!(text.contains("budget-out"), "{text}");
+        assert_eq!(PartState::from_json(&text), s);
     }
 
     #[test]
