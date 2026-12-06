@@ -85,7 +85,7 @@ fn rig_f_is_in_the_rig_config() {
     for n in ["rig-a", "rig-b", "rig-c", "rig-d", "rig-e"] {
         assert!(cfg.rigs.iter().any(|r| r.name == n), "{n} stays");
     }
-    assert_eq!(cfg.rigs.len(), 6);
+    assert_eq!(cfg.rigs.len(), 7, "rig G joined with B-55");
 }
 
 fn floor_elements(dash: &Value) -> Vec<Value> {
