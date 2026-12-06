@@ -1,42 +1,45 @@
-//! Acceptance tests for B-60: publishing from the records the factory keeps
+//! Acceptance tests for B-60: publishing from the records and the ledger the factory keeps
 //! (docs/plan.md#publish). They drive the `aoc-publish` binary, with real `git` on local
 //! bare repos for the data repo and the public repo, a fake `gh` on `PATH`, a fixture
-//! `gate.jsonl` and fixture run records. Every value is made up.
+//! `ledger.txt` and fixture run records. Every value is made up.
 //!
 //! Interfaces these tests fix (the spec names none):
 //!
-//! * Arguments: none is the nightly run; `backfill DD` (DD a decimal day, `05` form, 1 to 25)
+//! * Arguments: none is the nightly run; `backfill DD` (DD a decimal day, `5` or `05`, 1 to 25)
 //!   is the new form. Anything else prints `usage` and exits 2.
 //! * Output on stdout, one word and a newline, and the exit code: `opened` 0,
 //!   `already-exists` 0, `day-not-over` 0 (for `backfill` too), `leak` 4, `failed` 1,
 //!   `usage` 2.
-//! * Environment: `HOME`, `AF_HOME` (holds `gate.jsonl`, the staging area `publish/`),
+//! * Environment: `HOME`, `AF_HOME` (holds `ledger.txt` and the staging area `publish/`),
 //!   `AOC_DATA_DIR` (checkout of the data repo), `AF_PUBLIC_DIR` (checkout of the public repo).
 //!   `AF_NOW`, unix seconds, replaces the system clock when set (the injectable time).
 //!   `AF_PUBLISH_CONFIG`, when set, is the path of the lines file; otherwise the program reads
 //!   `config/publish.toml` in the checkout `AF_PUBLIC_DIR`. The file holds `lines = ["rig-a", ...]`.
+//!   The tests write no `gate.jsonl`: the program must not need it.
 //! * The data repo is read from its `main` after the program pulls the checkout
 //!   (`git pull --ff-only`): the checkout the tests hand over is behind `origin`.
-//! * Rerun and dry-run rows are told apart through the run records. A `gate.jsonl` row counts
-//!   for the day only when the data repo holds a record file
-//!   `2026/records/day-DD-part-P-iN-<rig>-rR.jsonl` whose `issue` number N equals the row's
-//!   `issue`, whose rig equals the row's `rig`, and whose rows carry mode `live` or
-//!   `backfill`. A row whose issue has no such record does not count. (The factory's mode word
-//!   for a dry run is `dry-run`, as `factory_core::MODES` spells it.)
-//! * A line's day passes when, for both parts 1 and 2, `gate.jsonl` holds a counting row of
-//!   `kind` `puzzle` with result `accepted` for that rig, day and part. A wrong row first and
-//!   an accepted row after it still counts.
+//! * A line's answer on a part is right when its newest run record for that day and part,
+//!   among `2026/records/day-DD-part-P-iN-<rig>-rR.jsonl`, holds in `answer` (compared as a
+//!   string) the answer of the ledger's `accepted D P COMMIT ANSWER` line for that day and
+//!   part. Newest is the highest issue N, then the highest run R, compared as numbers (issue 9
+//!   is older than issue 11, run 9 older than run 10). A record with a null answer is not
+//!   right. A rerun's record counts like a live run's. Other ledger lines (`done D P step`,
+//!   build lines) are ignored. A line passes the day when it is right on both parts.
 //! * The public PR: branch `publish/day-DD`, one commit on the public `main`, adding exactly
-//!   `2026/day-DD/scoreboard.md` and `2026/day-DD/<rig>/src/**` for each passing named line,
-//!   from the data repo's `2026/rigs/<rig>/day-DD/src/`. `gh` is called exactly twice:
-//!   `pr list --repo scottrfrancis/agent-factory --state all --head publish/day-DD --json
-//!   number --jq length`, then `pr create --repo scottrfrancis/agent-factory --base main
-//!   --head publish/day-DD --title "publish: day D solutions and scoreboard" --body-file -`
-//!   with the body on standard input.
-//! * The public scoreboard is built from the live and backfill rows of that day's run
-//!   records, every rig on it (named or not), each run line carrying the gate's result for it,
-//!   and holds no answer. The private scoreboard, with answers, is pushed to the data repo's
-//!   `main` at `2026/day-DD/scoreboard.md`.
+//!   `2026/day-DD/scoreboard.md` and, for each passing named line, every `src/` directory
+//!   under `2026/rigs/<rig>/day-DD/` on the data repo's `main`, file for file, at
+//!   `2026/day-DD/<rig>/<path below the crate>`. Nothing under `vendor/` or `target/`, no
+//!   `tests/`, `Cargo.toml`, `Cargo.lock`, `PLAN.md`, `TRANSCRIPT.md` or input. `gh` is called
+//!   exactly twice: `pr list --repo scottrfrancis/agent-factory --state all --head
+//!   publish/day-DD --json number --jq length`, then `pr create --repo
+//!   scottrfrancis/agent-factory --base main --head publish/day-DD --title "publish: day D
+//!   solutions and scoreboard" --body-file -` with the body on standard input.
+//! * The public scoreboard lists, for every rig with records that day (named or not), its
+//!   newest run on each part: one line holding the rig, the run's wall seconds, tokens
+//!   (input count), cost, and the mode word (`live`, `backfill` or `rerun`), and the word
+//!   `right` or `wrong` for whether the answer was right. An older run of the same rig and
+//!   part is not listed. It holds no answer. The private scoreboard, with answers, is pushed
+//!   to the data repo's `main` at `2026/day-DD/scoreboard.md`.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -125,18 +128,23 @@ struct Rec {
     day: u8,
     part: u8,
     issue: u32,
+    run: u32,
     mode: &'static str,
     wall: f64,
     answer: Option<&'static str>,
-    verdict: Option<&'static str>,
 }
 
 impl Rec {
     fn path(&self) -> String {
         format!(
-            "2026/records/day-{:02}-part-{}-i{}-{}-r1.jsonl",
-            self.day, self.part, self.issue, self.rig
+            "2026/records/day-{:02}-part-{}-i{}-{}-r{}.jsonl",
+            self.day, self.part, self.issue, self.rig, self.run
         )
+    }
+    /// Tokens in are three times the wall time and cost is a thousandth of it, so each
+    /// run's figures are its own.
+    fn tokens(&self) -> u64 {
+        (self.wall * 3.0) as u64
     }
     fn jsonl(&self) -> String {
         let r = RunRecord {
@@ -156,9 +164,11 @@ impl Rec {
             ended_at: format!("2026-12-{:02}T05:10:00Z", self.day),
             wall_seconds: self.wall,
             model_seconds: Some(400.0),
-            cost_usd: 0.5,
+            tokens_input: self.tokens(),
+            cost_usd: self.wall / 1000.0,
             answer: self.answer.map(String::from),
-            verdict: self.verdict.map(String::from),
+            // The record's own verdict is left empty: rightness comes from the ledger.
+            verdict: None,
             mode: self.mode.into(),
             ..Default::default()
         };
@@ -171,82 +181,65 @@ fn rec(
     day: u8,
     part: u8,
     issue: u32,
+    run: u32,
     mode: &'static str,
     wall: f64,
     answer: Option<&'static str>,
-    verdict: Option<&'static str>,
 ) -> Rec {
-    Rec { rig, day, part, issue, mode, wall, answer, verdict }
-}
-
-/// A `gate.jsonl` row, with the keys the gate writes.
-fn gate(issue: u32, day: u8, part: u8, rig: &str, answer: &str, result: &str) -> String {
-    format!(
-        "{{\"answer\":\"{answer}\",\"aoc\":\"{result}\",\"at\":\"2026-12-{day:02}T06:00:00Z\",\
-         \"branch\":\"solve/day-{day:02}-part-{part}-{rig}-i{issue}-r1\",\"build_seconds\":1.0,\
-         \"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"day\":{day},\"issue\":{issue},\
-         \"kind\":\"puzzle\",\"part\":{part},\"response\":\"\",\"result\":\"{result}\",\
-         \"rig\":\"{rig}\",\"run_seconds\":0.2,\"scores\":[]}}\n"
-    )
+    Rec { rig, day, part, issue, run, mode, wall, answer }
 }
 
 fn day5_records() -> Vec<Rec> {
     vec![
-        // Part 1, the live issue 11.
-        rec("rig-a", 5, 1, 11, "live", 6101.0, Some(P1), Some("accepted")),
-        rec("rig-b", 5, 1, 11, "live", 6201.0, Some(P1), None),
-        rec("rig-c", 5, 1, 11, "live", 6301.0, Some(P1), Some("accepted")),
-        rec("rig-d", 5, 1, 11, "live", 6401.0, Some(P1), Some("accepted")),
-        rec("rig-e", 5, 1, 11, "live", 6501.0, Some(P1), Some("accepted")),
-        rec("rig-g", 5, 1, 11, "live", 5432.0, Some(P1), Some("accepted")),
-        // Part 2, the live issue 12.
-        rec("rig-a", 5, 2, 12, "live", 6102.0, Some(P2), Some("accepted")),
-        rec("rig-b", 5, 2, 12, "live", 6202.0, Some(WRONG), Some("wrong")),
-        rec("rig-c", 5, 2, 12, "live", 6302.0, Some(WRONG), Some("wrong")),
-        rec("rig-d", 5, 2, 12, "live", 6402.0, Some(WRONG), Some("wrong")),
-        rec("rig-e", 5, 2, 12, "live", 6502.0, Some(WRONG), Some("wrong")),
-        rec("rig-g", 5, 2, 12, "live", 5431.0, Some(P2), Some("accepted")),
-        // A backfill of part 2, issue 41: counts.
-        rec("rig-b", 5, 2, 41, "backfill", 5433.0, Some(P2), None),
-        // A rerun of part 2, issue 21, and a dry run, issue 31: neither counts.
-        rec("rig-a", 5, 2, 21, "rerun", 7776.0, Some(P2), Some("accepted")),
-        rec("rig-d", 5, 2, 21, "rerun", 7777.0, Some(P2), Some("accepted")),
-        rec("rig-e", 5, 2, 31, "dry-run", 8888.0, Some(P2), Some("accepted")),
-        // Another day's part 2 for rig-c: does not make day 5 pass.
-        rec("rig-c", 6, 2, 52, "live", 4444.0, Some(P2), Some("accepted")),
+        // rig-a: an older wrong run on issue 9, then the right one on issue 11 (9 < 11).
+        rec("rig-a", 5, 1, 9, 1, "live", 6191.0, Some(WRONG)),
+        rec("rig-a", 5, 1, 11, 1, "live", 6101.0, Some(P1)),
+        rec("rig-a", 5, 2, 12, 1, "live", 6102.0, Some(P2)),
+        // rig-b: on issue 11, run 9 is wrong and run 10 is right (9 < 10). Part 2 was wrong
+        // live and is right on the newer rerun.
+        rec("rig-b", 5, 1, 11, 9, "live", 6209.0, Some(WRONG)),
+        rec("rig-b", 5, 1, 11, 10, "live", 6210.0, Some(P1)),
+        rec("rig-b", 5, 2, 12, 1, "live", 6202.0, Some(WRONG)),
+        rec("rig-b", 5, 2, 21, 1, "rerun", 6221.0, Some(P2)),
+        // rig-c: right on part 2 live, but the newer rerun is wrong.
+        rec("rig-c", 5, 1, 11, 1, "live", 6301.0, Some(P1)),
+        rec("rig-c", 5, 2, 12, 1, "live", 6302.0, Some(P2)),
+        rec("rig-c", 5, 2, 21, 1, "rerun", 6321.0, Some(WRONG)),
+        // rig-d: part 1 right on a backfill; part 2 holds part 1's answer.
+        rec("rig-d", 5, 1, 41, 1, "backfill", 6401.0, Some(P1)),
+        rec("rig-d", 5, 2, 12, 1, "live", 6402.0, Some(P1)),
+        // rig-e: part 1 right; part 2 has no answer.
+        rec("rig-e", 5, 1, 11, 1, "live", 6501.0, Some(P1)),
+        rec("rig-e", 5, 2, 12, 1, "live", 6502.0, None),
+        // rig-g: right on both parts, but not named in the config.
+        rec("rig-g", 5, 1, 11, 1, "live", 5432.0, Some(P1)),
+        rec("rig-g", 5, 2, 12, 1, "live", 5431.0, Some(P2)),
+        // Another day for rig-c: does not make day 5 pass or appear on its board.
+        rec("rig-c", 6, 2, 52, 1, "live", 4444.0, Some(P2)),
         // Day 4, published by backfill.
-        rec("rig-a", 4, 1, 1, "live", 3101.0, Some(D4P1), Some("accepted")),
-        rec("rig-a", 4, 2, 2, "live", 3102.0, Some(D4P2), Some("accepted")),
-        rec("rig-b", 4, 1, 1, "live", 3201.0, Some(D4P1), Some("accepted")),
-        rec("rig-b", 4, 2, 2, "live", 3202.0, Some(D4P2), Some("accepted")),
+        rec("rig-a", 4, 1, 1, 1, "live", 3101.0, Some(D4P1)),
+        rec("rig-a", 4, 2, 2, 1, "live", 3102.0, Some(D4P2)),
+        rec("rig-b", 4, 1, 1, 1, "live", 3201.0, Some(D4P1)),
+        rec("rig-b", 4, 2, 2, 1, "live", 3202.0, Some(D4P2)),
     ]
 }
 
-fn day5_gate() -> String {
-    let mut g = String::new();
-    // A build row has no day or part and must not trouble the reading.
-    g.push_str("{\"kind\":\"build\",\"issue\":3,\"rig\":\"rig-c\",\"result\":\"accepted\",\"at\":\"2026-12-04T06:00:00Z\"}\n");
-    g.push_str(&gate(1, 4, 1, "rig-a", D4P1, "accepted"));
-    g.push_str(&gate(2, 4, 2, "rig-a", D4P2, "accepted"));
-    g.push_str(&gate(1, 4, 1, "rig-b", D4P1, "accepted"));
-    g.push_str(&gate(2, 4, 2, "rig-b", D4P2, "accepted"));
-    for rig in ["rig-a", "rig-c", "rig-d", "rig-e", "rig-g"] {
-        g.push_str(&gate(11, 5, 1, rig, P1, "accepted"));
-    }
-    g.push_str(&gate(11, 5, 1, "rig-b", WRONG, "wrong"));
-    g.push_str(&gate(11, 5, 1, "rig-b", P1, "accepted"));
-    for rig in ["rig-a", "rig-g"] {
-        g.push_str(&gate(12, 5, 2, rig, P2, "accepted"));
-    }
-    for rig in ["rig-b", "rig-c", "rig-d", "rig-e"] {
-        g.push_str(&gate(12, 5, 2, rig, WRONG, "wrong"));
-    }
-    g.push_str(&gate(41, 5, 2, "rig-b", P2, "accepted"));
-    g.push_str(&gate(21, 5, 2, "rig-a", P2, "accepted"));
-    g.push_str(&gate(21, 5, 2, "rig-d", P2, "accepted"));
-    g.push_str(&gate(31, 5, 2, "rig-e", P2, "accepted"));
-    g.push_str(&gate(52, 6, 2, "rig-c", P2, "accepted"));
-    g
+/// The ledger: accepted lines for days 4 and 5 (and 6), and lines to ignore.
+fn day5_ledger() -> String {
+    let c = "0123456789abcdef0123456789abcdef01234567";
+    format!(
+        "build B-12 accepted {c}\n\
+         accepted 3 1 {c} 3001111\n\
+         accepted 4 1 {c} {D4P1}\n\
+         done 4 1 verdict\n\
+         accepted 4 2 {c} {D4P2}\n\
+         done 4 2 merged\n\
+         accepted 5 1 {c} {P1}\n\
+         done 5 1 verdict\n\
+         accepted 5 2 {c} {P2}\n\
+         build B-60 accepted {c}\n\
+         accepted 6 2 {c} {P2}\n"
+    )
 }
 
 // ---- the world ----
@@ -289,21 +282,49 @@ fi
 echo "https://example.invalid/pull/1"
 "#;
 
+/// The workspace member that holds a rig's puzzle binary.
+fn member(rig: &str, day: u8) -> String {
+    if rig == "rig-b" { "solve".into() } else { format!("day{day:02}") }
+}
+
+/// The paths of every `src/` file of a crate, below the crate: what the PR copies.
+fn src_paths(rig: &str, day: u8) -> Vec<String> {
+    let m = member(rig, day);
+    vec![
+        "common/src/lib.rs".into(),
+        "common/src/nested/util.rs".into(),
+        format!("{m}/src/bin/extra.rs"),
+        format!("{m}/src/main.rs"),
+    ]
+}
+
+/// A Cargo workspace as the data repo holds it, with vendored crates and a `target/`.
 fn crate_files(rig: &str, day: u8) -> Vec<(String, String)> {
     let base = format!("2026/rigs/{rig}/day-{day:02}");
-    vec![
-        (format!("{base}/Cargo.toml"), "[package]\nname = \"sol\"\n".into()),
+    let m = member(rig, day);
+    let mut v: Vec<(String, String)> = vec![
+        (format!("{base}/Cargo.toml"), "[workspace]\nmembers = [\"common\"]\n".into()),
         (format!("{base}/Cargo.lock"), "# lock\n".into()),
-        (
-            format!("{base}/src/main.rs"),
-            format!("// {rig} day {day}\nmod util;\nfn main() {{ println!(\"done\"); }}\n"),
-        ),
-        (format!("{base}/src/util.rs"), format!("pub fn f() {{}} // {rig}\n")),
-        (format!("{base}/src/bin/extra.rs"), "fn main() {}\n".into()),
-        (format!("{base}/tests/examples.rs"), "// EXAMPLE-INPUT-MARKER 1 2 3\n".into()),
-        (format!("{base}/input.txt"), "PRIVATE-INPUT-MARKER\n".into()),
+        (format!("{base}/PLAN.md"), "PRIVATE-PLAN-MARKER\n".into()),
         (format!("{base}/TRANSCRIPT.md"), "PRIVATE-TRANSCRIPT-MARKER\n".into()),
-    ]
+        (format!("{base}/input.txt"), "PRIVATE-INPUT-MARKER\n".into()),
+        (format!("{base}/common/Cargo.toml"), "[package]\nname = \"common\"\n".into()),
+        (format!("{base}/common/src/lib.rs"), format!("pub fn shared() {{}} // {rig} day {day}\n")),
+        (format!("{base}/common/src/nested/util.rs"), "pub fn u() {}\n".into()),
+        (format!("{base}/common/tests/t.rs"), "// COMMON-TEST-MARKER\n".into()),
+        (format!("{base}/{m}/Cargo.toml"), "[package]\nname = \"sol\"\n".into()),
+        (
+            format!("{base}/{m}/src/main.rs"),
+            format!("// {rig} day {day}\nfn main() {{ println!(\"done\"); }}\n"),
+        ),
+        (format!("{base}/{m}/src/bin/extra.rs"), "fn main() {}\n".into()),
+        (format!("{base}/tests/examples.rs"), "// EXAMPLE-INPUT-MARKER 1 2 3\n".into()),
+        (format!("{base}/vendor/somecrate/Cargo.toml"), "[package]\nname = \"somecrate\"\n".into()),
+        (format!("{base}/vendor/somecrate/src/lib.rs"), "// VENDOR-MARKER\n".into()),
+        (format!("{base}/target/debug/build/x/src/gen.rs"), "// TARGET-MARKER\n".into()),
+    ];
+    v.sort();
+    v
 }
 
 impl World {
@@ -341,7 +362,7 @@ impl World {
         git(&root, &["clone", "--quiet", public_bare.to_str().unwrap(), public.to_str().unwrap()]);
 
         let af = root.join("af");
-        write(&af.join("gate.jsonl"), &day5_gate());
+        write(&af.join("ledger.txt"), &day5_ledger());
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
         let bin = root.join("bin");
@@ -481,8 +502,8 @@ fn pr_create(day: u8) -> Vec<String> {
 fn src_files(day: u8, rigs: &[&str]) -> Vec<String> {
     let mut v = vec![format!("2026/day-{day:02}/scoreboard.md")];
     for r in rigs {
-        for f in ["bin/extra.rs", "main.rs", "util.rs"] {
-            v.push(format!("2026/day-{day:02}/{r}/src/{f}"));
+        for f in src_paths(r, day) {
+            v.push(format!("2026/day-{day:02}/{r}/{f}"));
         }
     }
     v.sort();
@@ -508,42 +529,70 @@ fn a_line_right_on_both_parts_is_published_and_one_right_on_part_one_only_is_not
     let w = World::new("lines");
     let o = w.run(&[], nightly_day5());
     assert_opened(&w, &o, 5);
-    // rig-a: accepted live on both parts. rig-b: wrong, then accepted on part 1, and part 2
-    // accepted on a backfill issue. rig-c: part 1 only (its part 2 on day 6 is another day).
+    // rig-a and rig-b are right on both parts. rig-d is right on part 1 only (its part 2
+    // answer is part 1's); rig-e has no answer on part 2; rig-f has no records.
     assert_eq!(w.pr_files(5), src_files(5, &["rig-a", "rig-b"]));
 }
 
 #[test]
-fn the_published_src_is_the_data_repos_main_and_tests_is_never_copied() {
-    let w = World::new("copy");
+fn the_newest_run_decides_by_issue_then_run_as_numbers() {
+    let w = World::new("newest");
+    let o = w.run(&[], nightly_day5());
+    assert_opened(&w, &o, 5);
+    let files = w.pr_files(5);
+    // rig-a: wrong on issue 9, right on issue 11. A text order would take issue 9 as newest.
+    assert!(files.iter().any(|f| f.contains("/rig-a/")), "{files:?}");
+    // rig-b part 1: wrong on run 9, right on run 10 of the same issue.
+    assert!(files.iter().any(|f| f.contains("/rig-b/")), "{files:?}");
+}
+
+#[test]
+fn a_rerun_with_the_accepted_answer_counts_and_a_newer_wrong_run_beats_an_older_right_one() {
+    let w = World::new("rerun");
+    let o = w.run(&[], nightly_day5());
+    assert_opened(&w, &o, 5);
+    let files = w.pr_files(5);
+    // rig-b part 2 was wrong live and is right on the newer rerun: counted right.
+    assert!(files.iter().any(|f| f.contains("/rig-b/")), "{files:?}");
+    // rig-c part 2 was right live and wrong on the newer rerun: not right.
+    assert!(!files.iter().any(|f| f.contains("/rig-c/")), "{files:?}");
+}
+
+#[test]
+fn a_workspace_crate_has_every_src_copied_at_its_path_and_nothing_else() {
+    let w = World::new("workspace");
     let before = w.public_main();
     let o = w.run(&[], nightly_day5());
     assert_opened(&w, &o, 5);
     let files = w.pr_files(5);
     for f in &files {
-        for banned in ["/tests/", "Cargo.toml", "Cargo.lock", "input.txt", "TRANSCRIPT.md"] {
+        for banned in [
+            "/vendor/", "/target/", "/tests/", "Cargo.toml", "Cargo.lock", "PLAN.md", "TRANSCRIPT.md",
+            "input.txt",
+        ] {
             assert!(!f.contains(banned), "{f} must not be published");
         }
     }
+    for (rig, m) in [("rig-a", "day05"), ("rig-b", "solve")] {
+        for f in [
+            "common/src/lib.rs".to_string(),
+            "common/src/nested/util.rs".to_string(),
+            format!("{m}/src/main.rs"),
+            format!("{m}/src/bin/extra.rs"),
+        ] {
+            assert!(files.contains(&format!("2026/day-05/{rig}/{f}")), "{f} of {rig} missing: {files:?}");
+        }
+    }
     // The checkout was behind origin: the crate comes from the data repo's main.
-    assert_eq!(w.pr_file(5, "2026/day-05/rig-a/src/main.rs"), "// rig-a day 5\nmod util;\nfn main() { println!(\"done\"); }");
-    assert_eq!(w.pr_file(5, "2026/day-05/rig-b/src/bin/extra.rs"), "fn main() {}");
+    assert_eq!(
+        w.pr_file(5, "2026/day-05/rig-a/day05/src/main.rs"),
+        "// rig-a day 5\nfn main() { println!(\"done\"); }"
+    );
+    assert_eq!(w.pr_file(5, "2026/day-05/rig-a/common/src/lib.rs"), "pub fn shared() {} // rig-a day 5");
+    assert_eq!(w.pr_file(5, "2026/day-05/rig-b/solve/src/bin/extra.rs"), "fn main() {}");
     // One commit on the public main, and the public main itself is untouched.
     assert_eq!(w.public_main(), before);
-    assert_eq!(git(&w.public_bare, &["rev-list", "--count", &format!("main..publish/day-05")]), "1");
-}
-
-#[test]
-fn a_rerun_or_a_dry_run_accepted_row_does_not_count_for_the_day() {
-    let w = World::new("modes");
-    let o = w.run(&[], nightly_day5());
-    assert_opened(&w, &o, 5);
-    let files = w.pr_files(5);
-    // rig-d is accepted on part 2 only by a rerun, rig-e only by a dry run. rig-a has a rerun
-    // row as well as its live ones and stays in.
-    assert!(!files.iter().any(|f| f.contains("/rig-d/")), "{files:?}");
-    assert!(!files.iter().any(|f| f.contains("/rig-e/")), "{files:?}");
-    assert!(files.iter().any(|f| f.contains("/rig-a/")));
+    assert_eq!(git(&w.public_bare, &["rev-list", "--count", "main..publish/day-05"]), "1");
 }
 
 #[test]
@@ -594,7 +643,7 @@ fn a_missing_config_fails_with_nothing_published() {
 // ---- the scoreboards ----
 
 #[test]
-fn the_public_scoreboard_is_rendered_from_the_records_without_an_answer() {
+fn the_public_scoreboard_lists_each_lines_newest_run_per_part_without_an_answer() {
     let w = World::new("board");
     let o = w.run(&[], nightly_day5());
     assert_opened(&w, &o, 5);
@@ -602,38 +651,35 @@ fn the_public_scoreboard_is_rendered_from_the_records_without_an_answer() {
     for a in [P1, P2, WRONG] {
         assert!(!board.contains(a), "the scoreboard holds an answer: {board}");
     }
-    // Live rows, and the backfill row, are on it.
-    for wall in ["6101", "6102", "6201", "6301", "5433"] {
-        assert!(board.contains(wall), "the run with wall time {wall} is missing: {board}");
+    let line = |rig: &str, wall: &str| -> String {
+        board
+            .lines()
+            .find(|l| l.contains(rig) && l.contains(wall))
+            .unwrap_or_else(|| panic!("no line for {rig} with {wall}: {board}"))
+            .to_string()
+    };
+    // Mode, and whether the newest run was right.
+    let l = line("rig-a", "6101");
+    assert!(l.contains("live") && l.contains("right") && !l.contains("wrong"), "{l}");
+    let l = line("rig-b", "6210");
+    assert!(l.contains("live") && l.contains("right") && !l.contains("wrong"), "{l}");
+    let l = line("rig-b", "6221");
+    assert!(l.contains("rerun") && l.contains("right") && !l.contains("wrong"), "{l}");
+    let l = line("rig-c", "6321");
+    assert!(l.contains("rerun") && l.contains("wrong"), "{l}");
+    let l = line("rig-d", "6401");
+    assert!(l.contains("backfill") && l.contains("right") && !l.contains("wrong"), "{l}");
+    let l = line("rig-d", "6402");
+    assert!(l.contains("live") && l.contains("wrong"), "{l}");
+    let l = line("rig-e", "6502");
+    assert!(l.contains("wrong"), "{l}");
+    // Tokens and cost of a run: rig-g part 1, 5432 s, 16296 tokens in, $5.43.
+    let l = line("rig-g", "5432");
+    assert!(l.contains("16296") && l.contains("5.43"), "{l}");
+    // Only the newest run of a rig and part is listed, and only that day's.
+    for older in ["6191", "6209", "6202", "6302", "4444", "3101"] {
+        assert!(!board.contains(older), "the run with wall time {older} should not be here: {board}");
     }
-    // A rerun's rows (7776, 7777), a dry run's (8888) and another day's (4444, 3101) are not.
-    for wall in ["7776", "7777", "8888", "4444", "3101"] {
-        assert!(!board.contains(wall), "the run with wall time {wall} should not be here: {board}");
-    }
-    for rig in ["rig-a", "rig-b", "rig-c", "rig-d", "rig-e", "rig-g"] {
-        assert!(board.contains(rig), "{rig} is missing: {board}");
-    }
-}
-
-#[test]
-fn the_scoreboard_carries_the_gates_result_beside_each_run() {
-    let w = World::new("gateresult");
-    let o = w.run(&[], nightly_day5());
-    assert_opened(&w, &o, 5);
-    let board = w.pr_file(5, "2026/day-05/scoreboard.md");
-    // rig-b's records carry no verdict on parts 1 and its backfill; the gate accepted them.
-    assert!(
-        board.lines().any(|l| l.contains("rig-b") && l.contains("accepted") && l.contains("5433")),
-        "rig-b's backfill run should read accepted: {board}"
-    );
-    assert!(
-        board.lines().any(|l| l.contains("rig-b") && l.contains("accepted") && l.contains("6201")),
-        "rig-b's part 1 run should read accepted: {board}"
-    );
-    assert!(
-        board.lines().any(|l| l.contains("rig-b") && l.contains("wrong") && l.contains("6202")),
-        "rig-b's part 2 live run should read wrong: {board}"
-    );
 }
 
 #[test]
@@ -702,8 +748,8 @@ fn the_nightly_run_answers_already_exists_when_the_days_pr_exists() {
 #[test]
 fn backfill_publishes_a_past_day_that_is_over() {
     let w = World::new("backfill");
-    // December 10: no day is due for the nightly run.
-    let late = dec(10, 12, 0);
+    // December 28: past every day's nightly window (day 25's ends on December 27, 05:00 UTC).
+    let late = dec(28, 12, 0);
     let n = w.run(&[], late);
     assert_eq!(n.stdout, "day-not-over\n", "stderr: {}", n.stderr);
     assert_eq!(w.gh_calls(), Vec::<Vec<String>>::new());
@@ -721,9 +767,25 @@ fn backfill_publishes_a_past_day_that_is_over() {
 }
 
 #[test]
+fn backfill_takes_the_day_with_or_without_a_leading_zero() {
+    let w = World::new("backfill-forms");
+    let late = dec(28, 12, 0);
+    let o = w.run(&["backfill", "5"], late);
+    assert_opened(&w, &o, 5);
+    assert_eq!(w.pr_files(5), src_files(5, &["rig-a", "rig-b"]));
+    // The same day in the other form finds its PR (the fake gh knows the branch).
+    w.set_existing("publish/day-05");
+    let o2 = w.run(&["backfill", "05"], late);
+    assert_eq!(o2.stdout, "already-exists\n", "stderr: {}", o2.stderr);
+    let o3 = w.run(&["backfill", "4"], late);
+    assert_eq!(o3.stdout, "opened\n", "stderr: {}", o3.stderr);
+    assert!(w.public_branches().contains(&"publish/day-04".to_string()));
+}
+
+#[test]
 fn backfill_publishes_the_same_tree_as_the_nightly_run_for_the_same_day() {
     let w = World::new("backfill-same");
-    let o = w.run(&["backfill", "05"], dec(10, 12, 0));
+    let o = w.run(&["backfill", "05"], dec(28, 12, 0));
     assert_opened(&w, &o, 5);
     assert_eq!(w.pr_files(5), src_files(5, &["rig-a", "rig-b"]));
 }
@@ -777,7 +839,7 @@ fn backfill_answers_already_exists_for_a_day_whose_pr_exists() {
     let w = World::new("backfill-exists");
     w.set_existing("publish/day-04");
     let before = w.public_main();
-    let o = w.run(&["backfill", "04"], dec(10, 12, 0));
+    let o = w.run(&["backfill", "04"], dec(28, 12, 0));
     assert_eq!(o.stdout, "already-exists\n", "stderr: {}", o.stderr);
     assert_eq!(o.code, 0);
     assert_eq!(w.gh_calls(), vec![pr_list(4)]);
@@ -790,7 +852,7 @@ fn backfill_answers_already_exists_for_a_day_whose_pr_exists() {
 fn an_accepted_answer_planted_in_a_solutions_src_fails_as_leak_with_nothing_published() {
     let w = World::new("leak");
     w.seed_data(
-        "2026/rigs/rig-a/day-05/src/util.rs",
+        "2026/rigs/rig-a/day-05/common/src/lib.rs",
         &format!("pub fn f() {{ let _ = \"{P2}\"; }}\n"),
         "plant an answer",
     );
@@ -806,21 +868,21 @@ fn an_accepted_answer_planted_in_a_solutions_src_fails_as_leak_with_nothing_publ
 fn a_planted_answer_fails_a_backfill_as_leak_too() {
     let w = World::new("leak-backfill");
     w.seed_data(
-        "2026/rigs/rig-b/day-04/src/main.rs",
+        "2026/rigs/rig-b/day-04/solve/src/main.rs",
         &format!("fn main() {{ println!(\"{D4P1}\"); }}\n"),
         "plant an answer",
     );
     let before = w.public_main();
-    let o = w.run(&["backfill", "04"], dec(10, 12, 0));
+    let o = w.run(&["backfill", "04"], dec(28, 12, 0));
     assert_eq!(o.stdout, "leak\n");
     assert_eq!(o.code, 4);
     assert_nothing_published(&w, &before);
 }
 
 #[test]
-fn a_missing_gate_jsonl_fails_with_nothing_published() {
-    let w = World::new("nogate");
-    fs::remove_file(w.af.join("gate.jsonl")).unwrap();
+fn a_missing_ledger_fails_with_nothing_published() {
+    let w = World::new("noledger");
+    fs::remove_file(w.af.join("ledger.txt")).unwrap();
     let before = w.public_main();
     let data_before = w.data_main();
     let o = w.run(&[], nightly_day5());
@@ -828,8 +890,8 @@ fn a_missing_gate_jsonl_fails_with_nothing_published() {
     assert_eq!(o.code, 1);
     assert_nothing_published(&w, &before);
     assert_eq!(w.data_main(), data_before, "nothing was pushed to the data repo");
-    // With the file back, the same world publishes.
-    write(&w.af.join("gate.jsonl"), &day5_gate());
+    // With the ledger back, the same world publishes.
+    write(&w.af.join("ledger.txt"), &day5_ledger());
     let o2 = w.run(&[], nightly_day5());
     assert_opened(&w, &o2, 5);
 }
@@ -855,10 +917,10 @@ fn a_missing_data_checkout_fails_a_backfill_too() {
     let w = World::new("nodata-backfill");
     let before = w.public_main();
     let gone = w.root.join("no-such-checkout");
-    let o = w.run_with(&["backfill", "04"], dec(10, 12, 0), &[("AOC_DATA_DIR", gone.to_str().unwrap())]);
+    let o = w.run_with(&["backfill", "04"], dec(28, 12, 0), &[("AOC_DATA_DIR", gone.to_str().unwrap())]);
     assert_eq!(o.stdout, "failed\n", "stderr: {}", o.stderr);
     assert_eq!(o.code, 1);
     assert_nothing_published(&w, &before);
-    let o2 = w.run(&["backfill", "04"], dec(10, 12, 0));
+    let o2 = w.run(&["backfill", "04"], dec(28, 12, 0));
     assert_opened(&w, &o2, 4);
 }
