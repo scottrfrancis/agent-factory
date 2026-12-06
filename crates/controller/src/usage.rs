@@ -419,7 +419,7 @@ pub fn unpriced_row(rig: &Rig, ctx: &RunContext, stream: &str) -> Result<(RunRec
         started_at: ctx.started_at.clone(),
         ended_at: ctx.ended_at.clone(),
         wall_seconds: end - start,
-        model_seconds: model_seconds(&rig.harness, stream),
+        model_seconds: model_seconds_reported(&rig.harness, stream),
         queue_wait_seconds: None,
         tokens_input: usage.input,
         tokens_cached: usage.cache_read,
@@ -471,12 +471,6 @@ pub fn model_seconds_reported(harness: &str, stream: &str) -> Option<f64> {
         .map(|ms| ms / 1000.0)
 }
 
-/// [`model_seconds_reported`] as the row's number: 0.0 where the harness
-/// reports none, since `RunRecord::model_seconds` is not optional.
-pub fn model_seconds(harness: &str, stream: &str) -> f64 {
-    model_seconds_reported(harness, stream).unwrap_or(0.0)
-}
-
 /// The harness versions for one pass (B-46): pi's and Codex's streams carry no
 /// version, so the controller reads `<harness> --version` in the rig's image
 /// once per harness for the pass and puts the answer in each such row. A read
@@ -485,7 +479,8 @@ pub fn model_seconds(harness: &str, stream: &str) -> f64 {
 /// reader that is `Send` gives a `HarnessVersions` the seats' threads can share.
 pub struct HarnessVersions<F> {
     read: F,
-    cache: HashMap<String, String>,
+    /// Each harness's read: its version, or the failure message.
+    cache: HashMap<String, Result<String, String>>,
     failures: Vec<String>,
 }
 
@@ -505,24 +500,37 @@ impl<F: FnMut(&str) -> Result<String, String>> HarnessVersions<F> {
     /// The harness's version, trimmed, read on the first call for that harness
     /// and cached for the pass. Empty when the read failed.
     pub fn get(&mut self, harness: &str) -> String {
-        if let Some(v) = self.cache.get(harness) {
-            return v.clone();
-        }
-        let v = match (self.read)(harness) {
-            Ok(v) => v.trim().to_string(),
-            Err(e) => {
-                self.failures.push(format!("reading the {harness} version: {e}"));
-                String::new()
+        if !self.cache.contains_key(harness) {
+            let read = (self.read)(harness)
+                .map(|v| v.trim().to_string())
+                .map_err(|e| format!("reading the {harness} version: {e}"));
+            if let Err(e) = &read {
+                self.failures.push(e.clone());
             }
-        };
-        self.cache.insert(harness.to_string(), v.clone());
-        v
+            self.cache.insert(harness.to_string(), read);
+        }
+        self.cache[harness].clone().unwrap_or_default()
     }
 
     /// The failed reads, one message each.
     pub fn failures(&self) -> &[String] {
         &self.failures
     }
+
+    /// The failure message of the harness's read, once it has failed, so
+    /// every row the failure leaves empty can say so (B-48).
+    pub fn failure(&self, harness: &str) -> Option<&str> {
+        self.cache.get(harness)?.as_ref().err().map(String::as_str)
+    }
+}
+
+/// The version that `<harness> --version` printed (B-48): the first non-blank
+/// line of its standard output, trimmed, or of its standard error when its
+/// standard output has none, since pi prints its version there. `None` when
+/// neither stream has one.
+pub fn version_line(stdout: &str, stderr: &str) -> Option<String> {
+    let first = |s: &str| s.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string);
+    first(stdout).or_else(|| first(stderr))
 }
 
 /// The harness's version: the one its stream reports (Claude Code's init
@@ -651,12 +659,45 @@ mod tests {
     }
 
     #[test]
-    fn model_time_is_claude_codes_api_time_and_zero_where_the_harness_reports_none() {
+    fn model_time_is_claude_codes_api_time_and_none_where_the_harness_reports_none() {
         let s = "{\"type\":\"system\",\"subtype\":\"init\"}\n{\"type\":\"result\",\"duration_ms\":9000,\"duration_api_ms\":4200}\n";
-        assert_eq!(model_seconds("claude-code", s), 4.2);
-        assert_eq!(model_seconds("claude-code", "{\"type\":\"result\"}\n"), 0.0);
-        assert_eq!(model_seconds("pi", "{\"type\":\"agent_end\"}\n"), 0.0);
-        assert_eq!(model_seconds("codex", "{\"type\":\"turn.completed\"}\n"), 0.0);
+        let row = |harness: &str, stream: &str| {
+            let rig = Rig { name: "r".into(), harness: harness.into(), model: "m".into(), provider: "p".into(), effort: None };
+            let ctx = RunContext {
+                issue_kind: "puzzle".into(),
+                role: "solver".into(),
+                started_at: "2026-12-05T05:00:00Z".into(),
+                ended_at: "2026-12-05T05:10:00Z".into(),
+                ..RunContext::default()
+            };
+            unpriced_row(&rig, &ctx, stream).unwrap().0.model_seconds
+        };
+        assert_eq!(row("claude-code", s), Some(4.2));
+        assert_eq!(row("claude-code", "{\"type\":\"result\",\"duration_api_ms\":0}\n"), Some(0.0));
+        assert_eq!(row("claude-code", "{\"type\":\"result\"}\n"), None);
+        assert_eq!(row("pi", "{\"type\":\"agent_end\"}\n"), None);
+        assert_eq!(row("codex", "{\"type\":\"turn.completed\"}\n"), None);
+    }
+
+    #[test]
+    fn the_version_is_the_first_non_blank_line_of_standard_output_or_else_of_standard_error() {
+        assert_eq!(version_line(" \n codex-cli 0.174.0 \nmore\n", "noise\n").as_deref(), Some("codex-cli 0.174.0"));
+        assert_eq!(version_line("\n\t\n", "\n 0.73.1\r\nsecond\n").as_deref(), Some("0.73.1"));
+        assert_eq!(version_line("", "0.73.1").as_deref(), Some("0.73.1"));
+        assert_eq!(version_line(" \n", "\n \n"), None);
+    }
+
+    #[test]
+    fn a_failed_read_is_named_for_its_harness_on_every_call() {
+        let mut v = HarnessVersions::new(|h: &str| if h == "pi" { Err("printed nothing".to_string()) } else { Ok("1.0".into()) });
+        assert_eq!(v.failure("pi"), None, "nothing is read before the first call");
+        for _ in 0..2 {
+            assert_eq!(v.get("pi"), "");
+            assert!(v.failure("pi").is_some_and(|f| f.contains("pi") && f.contains("printed nothing")), "{:?}", v.failure("pi"));
+        }
+        assert_eq!(v.get("codex"), "1.0");
+        assert_eq!(v.failure("codex"), None);
+        assert_eq!(v.failures().len(), 1, "one entry per failed read");
     }
 
     #[test]

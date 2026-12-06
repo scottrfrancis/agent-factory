@@ -130,7 +130,7 @@ fn record(rig: &str, day: u8, answer: Option<&str>, verdict: &str, cost: f64) ->
         started_at: format!("2026-12-{day:02}T05:00:00Z"),
         ended_at: format!("2026-12-{day:02}T05:10:00Z"),
         wall_seconds: 600.0,
-        model_seconds: 400.0,
+        model_seconds: Some(400.0),
         queue_wait_seconds: None,
         tokens_input: 1000,
         tokens_cached: 200,

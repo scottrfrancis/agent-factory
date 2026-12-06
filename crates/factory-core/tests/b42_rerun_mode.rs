@@ -27,7 +27,7 @@ fn sample(mode: &str) -> RunRecord {
         started_at: "2026-12-05T05:00:00Z".into(),
         ended_at: "2026-12-05T05:10:00Z".into(),
         wall_seconds: 600.0,
-        model_seconds: 400.0,
+        model_seconds: Some(400.0),
         queue_wait_seconds: None,
         tokens_input: 1,
         tokens_cached: 2,
