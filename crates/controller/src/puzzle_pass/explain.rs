@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use controller::explainer::{self, LineState};
+use controller::usage::{Prices, RunContext, utc_rfc3339};
 use controller::github::GhCli;
 use controller::{DockerRunner, FailureStep, Github, Limits, PartState, PartThread, plan_failure, plan_part};
 use serde_json::{Value, json};
@@ -151,8 +152,10 @@ impl Part<'_> {
         let wall = std::env::var("AF_EXPLAINER_SECONDS").ok().and_then(|v| v.parse().ok()).map_or(EXPLAINER_WALL, Duration::from_secs);
         let limits = Limits { wall, token_budget: cfg.validator_tokens };
         log(cfg, &format!("{}: explainer started on {names:?}", self.item()));
+        let started = super::epoch_seconds();
         let result = DockerRunner::for_run(&run_dir).run_argv_observed(&argv, &name, &limits, &mut |_| {});
-        let row = match &result {
+        let ended = super::epoch_seconds().max(started);
+        let mut row = match &result {
             Ok(r) => json!({
                 "kind": "explainer", "issue": self.number, "day": self.issue.day, "part": self.issue.part,
                 "model": explainer::MODEL, "status": format!("{:?}", r.status), "turns": r.counters.turns,
@@ -163,10 +166,55 @@ impl Part<'_> {
                 "model": explainer::MODEL, "status": format!("failed: {e}"), "ended": now(),
             }),
         };
+        if let (Value::Object(m), Some(Value::Object(full))) = (&mut row, self.explainer_record(&run_dir, started, ended)) {
+            m.extend(full);
+        }
         append(&cfg.home.join("records/explainer.jsonl"), &row.to_string())?;
         log(cfg, &format!("{}: explainer {}", self.item(), row["status"].as_str().unwrap_or_default()));
         self.publish(&work)?;
         Marker { work, published: true }.write(&marker_path)
+    }
+
+    /// The explainer run's full record row (B-46), from its own stream, priced
+    /// from `config/litellm.yaml` at the explainer model's prices like any
+    /// Claude Code row. A run the config cannot price keeps every other field,
+    /// with `cost_usd` null; a stream that cannot be read gives `None`. Both are
+    /// logged.
+    fn explainer_record(&self, run_dir: &Path, started: f64, ended: f64) -> Option<Value> {
+        let cfg = self.cfg;
+        let stream = fs::read_to_string(run_dir.join(controller::runner::STREAM_FILE)).unwrap_or_default();
+        let ctx = RunContext {
+            harness_version: String::new(),
+            controller_version: controller::VERSION.into(),
+            language: "rust".into(),
+            issue_kind: "puzzle".into(),
+            issue_id: format!("{DATA_REPO}#{}", self.number),
+            role: explainer::RIG.into(),
+            started_at: utc_rfc3339(started),
+            ended_at: utc_rfc3339(ended),
+            mode: self.mode.into(),
+        };
+        let priced = super::config_text(cfg, "litellm.yaml")
+            .ok_or_else(|| "no config/litellm.yaml".to_string())
+            .and_then(|t| Prices::from_litellm_yaml(&t).map_err(|e| e.to_string()))
+            .and_then(|p| explainer::run_row(&p, &ctx, &stream).map_err(|e| e.to_string()));
+        let row = match priced {
+            Ok(r) => serde_json::to_value(&r).ok()?,
+            Err(e) => {
+                log(cfg, &format!("{}: explainer run not priced: {e}", self.item()));
+                let r = match explainer::unpriced_row(&ctx, &stream) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        log(cfg, &format!("{}: explainer stream not counted: {e}", self.item()));
+                        return None;
+                    }
+                };
+                let mut v = serde_json::to_value(&r).ok()?;
+                v["cost_usd"] = Value::Null;
+                v
+            }
+        };
+        Some(row)
     }
 
     /// Has every rig's line on the part ended? A line runs while its rig has

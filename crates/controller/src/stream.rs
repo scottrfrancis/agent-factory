@@ -31,10 +31,11 @@ pub struct Counters {
     pub tokens: u64,
     /// Whether a `cargo test` reported a failure or a compile error before
     /// the first `cargo test` that reported `test result: ok`: the run went
-    /// red, then green (docs/plan.md#controller).
+    /// red, then green (docs/plan.md#controller). On part 2 a pass before any
+    /// failure is a baseline and does not settle it (docs/plan.md#record).
     pub red_first: bool,
-    /// Whether a file tool wrote `PLAN.md` before any `.rs` file: the run
-    /// planned first (docs/plan.md#task-contract).
+    /// Whether a file tool or a shell command (a redirection, `tee` or heredoc)
+    /// wrote `PLAN.md` before any `.rs` file: the run planned first (docs/plan.md#task-contract).
     pub plan_first: bool,
 }
 
@@ -42,7 +43,15 @@ impl Counters {
     /// Reads a whole recorded stream. Lines that are not JSON objects with a
     /// `type` are skipped.
     pub fn from_stream(text: &str) -> Counters {
-        let mut reader = StreamReader::default();
+        Counters::from_stream_part(text, 1)
+    }
+
+    /// Reads a whole recorded stream of a run on `part`: on part 2, whose
+    /// workspace starts from the rig's passing part 1 crate, a `cargo test`
+    /// that passes before any has failed is a baseline and settles nothing
+    /// (see [`StreamReader::for_part`]).
+    pub fn from_stream_part(text: &str, part: u8) -> Counters {
+        let mut reader = StreamReader::for_part(part);
         for line in text.lines() {
             reader.observe(line);
         }
@@ -70,6 +79,8 @@ pub struct StreamReader {
     write_settled: bool,
     /// Codex items already seen started, so a completed item counts as a call only once.
     codex_items: HashSet<String>,
+    /// The puzzle part the run is on; 0 (the default) reads as part 1.
+    part: u8,
 }
 
 /// Codex item types that are not tool calls: the rig's text, its thinking, its to-do list and
@@ -86,6 +97,15 @@ pub(crate) fn is_codex_tool(item: &Value) -> bool {
 const WRITE_TOOLS: [&str; 6] = ["Write", "Edit", "MultiEdit", "NotebookEdit", "write", "edit"];
 
 impl StreamReader {
+    /// A reader for a run on `part`. Part 1 (and [`StreamReader::default`]) settles
+    /// `red_first` at the first passing `cargo test`. On part 2 a pass before any
+    /// failure is a baseline and settles nothing: the run is red-first when a
+    /// failing or non-compiling `cargo test` is followed by one reporting
+    /// `test result: ok` (B-46).
+    pub fn for_part(part: u8) -> StreamReader {
+        StreamReader { part, ..StreamReader::default() }
+    }
+
     /// Folds one line into the counters.
     pub fn observe(&mut self, line: &str) {
         let Ok(Value::Object(event)) = serde_json::from_str::<Value>(line.trim()) else {
@@ -195,8 +215,7 @@ impl StreamReader {
                         self.counters.test_runs += 1;
                     }
                     self.bash.insert(id.clone(), command.to_string());
-                    let written = command_writes(command);
-                    self.paths_written(written.iter().map(String::as_str));
+                    self.shell_writes(command);
                 }
                 "file_change" => {
                     let paths: Vec<String> = item
@@ -229,6 +248,14 @@ impl StreamReader {
         }
     }
 
+    /// Settles `plan_first` from the files a shell command writes: Claude Code's `Bash`
+    /// and pi's `bash` commands are read as Codex's are, for redirections, `tee` and
+    /// heredocs (B-46).
+    fn shell_writes(&mut self, command: &str) {
+        let written = command_writes(command);
+        self.paths_written(written.iter().map(String::as_str));
+    }
+
     fn tool_use(&mut self, block: &Value) {
         self.counters.tool_calls += 1;
         self.file_write(block.get("name").and_then(Value::as_str), block.get("input"));
@@ -243,6 +270,7 @@ impl StreamReader {
         if command.contains("cargo test") {
             self.counters.test_runs += 1;
         }
+        self.shell_writes(command);
         if let Some(id) = block.get("id").and_then(Value::as_str) {
             self.bash.insert(id.to_string(), command.to_string());
         }
@@ -262,6 +290,7 @@ impl StreamReader {
         if command.contains("cargo test") {
             self.counters.test_runs += 1;
         }
+        self.shell_writes(command);
         if let Some(id) = event.get("toolCallId").and_then(Value::as_str) {
             self.bash.insert(id.to_string(), command.to_string());
         }
@@ -295,6 +324,7 @@ impl StreamReader {
             return;
         }
         match test_report(is_error, output) {
+            Some(true) if self.part == 2 && !self.saw_red => {}
             Some(true) => {
                 self.saw_green = true;
                 self.counters.red_first = self.saw_red;

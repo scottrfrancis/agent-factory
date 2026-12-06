@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use acceptance::Suite;
 use controller::github::GhCli;
 use controller::prompts::{self, Fallbacks, Hashes, Layers, Role};
-use controller::usage::{Prices, RunContext, harness_version, lines_of_rust, unpriced_row, utc_rfc3339};
+use controller::usage::{HarnessVersions, Prices, RunContext, harness_version, lines_of_rust, unpriced_row, utc_rfc3339};
 use controller::{
     Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, PLAN_FILE, PartPlan, PartTower, PartState, PartThread, PlanFacts, Posted, REAL_CASE, RigRerun,
     RunResult, RunSpec, RunStatus, SolverPlan, may_start_run, plan_failure, plan_part, post_result_with_retry,
@@ -216,6 +216,18 @@ pub(crate) fn key_name(rig: &str) -> String {
     format!("LITELLM_KEY_{}", rig.to_uppercase().replace('-', "_"))
 }
 
+/// The pass's harness versions (B-46): pi's and Codex's streams carry no version, so
+/// the pass reads `<harness> --version` in the rig's image once per harness, on the
+/// first row that needs it, and shares the answer with every seat's thread.
+type PassVersions = Mutex<HarnessVersions<Box<dyn FnMut(&str) -> Result<String, String> + Send>>>;
+
+fn pass_versions(cfg: &Config) -> PassVersions {
+    let image = cfg.puzzle_image.clone();
+    Mutex::new(HarnessVersions::new(Box::new(move |harness: &str| {
+        sh("docker", &["run", "--rm", "--network", "none", &image, harness, "--version"], None)
+    })))
+}
+
 pub fn pass(cfg: &Config) -> Result<(), String> {
     let issues = list_puzzle_issues("open")?;
     controller::tower::thread_pass(&cfg.home, issues.len() as u64, 0);
@@ -229,13 +241,14 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
         Err(e) => return Err(e),
     };
     let open = issues.len() as u64;
+    let versions = pass_versions(cfg);
     let mut failed = Vec::new();
     let mut pending = 0;
     for listed in issues {
         if !may_start_run(&cfg.home) {
             break;
         }
-        let Some(part) = Part::of(cfg, &listed, &rigs) else { continue };
+        let Some(part) = Part::of(cfg, &listed, &rigs, &versions) else { continue };
         match part.go() {
             Ok(true) => pending += 1,
             Ok(false) => {}
@@ -258,7 +271,7 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
     }
     controller::tower::thread_pass(&cfg.home, open, pending);
     // The gate closes an issue once it accepts the part; its crates still go to main.
-    if let Err(e) = closed_pass(cfg, &rigs) {
+    if let Err(e) = closed_pass(cfg, &rigs, &versions) {
         log(cfg, &format!("closed puzzle issues: {e}"));
         failed.push(e);
     }
@@ -267,11 +280,11 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
 
 /// Puts every rig's crate of each closed, accepted part on `main`. A closed
 /// part already handled, or never accepted, costs nothing after the first look.
-fn closed_pass(cfg: &Config, rigs: &RigConfig) -> Result<(), String> {
+fn closed_pass(cfg: &Config, rigs: &RigConfig, versions: &PassVersions) -> Result<(), String> {
     let closed = list_puzzle_issues("closed")?;
     let mut heads = None;
     for listed in closed {
-        let Some(part) = Part::of(cfg, &listed, rigs) else { continue };
+        let Some(part) = Part::of(cfg, &listed, rigs, versions) else { continue };
         let state = PartState::from_json(&fs::read_to_string(part.state_path()).unwrap_or_default());
         if state.closed_idle {
             continue;
@@ -335,12 +348,14 @@ struct Part<'a> {
     mode: &'static str,
     /// The part's Control Tower, shared by the seats' threads.
     tower: Mutex<PartTower>,
+    /// The pass's harness versions, read once per harness for the pass.
+    versions: &'a PassVersions,
 }
 
 impl<'a> Part<'a> {
     /// The part a listed issue asks for, or `None` (logged) for an issue
     /// that is not a valid puzzle issue from hasami.
-    fn of(cfg: &'a Config, listed: &Listed, rigs: &'a RigConfig) -> Option<Self> {
+    fn of(cfg: &'a Config, listed: &Listed, rigs: &'a RigConfig, versions: &'a PassVersions) -> Option<Self> {
         let issue = match PuzzleIssue::parse_marked(&listed.author, &listed.body) {
             Ok((issue, _)) => issue,
             Err(e) => {
@@ -350,7 +365,7 @@ impl<'a> Part<'a> {
         };
         let mode = mode_of(&listed.labels, issue.dry_run_year().is_some());
         let tower = Mutex::new(PartTower::open(&cfg.home, issue.day, issue.part, issue.dry_run_year()));
-        Some(Part { cfg, number: listed.number, issue, rigs, mode, tower })
+        Some(Part { cfg, number: listed.number, issue, rigs, mode, tower, versions })
     }
 }
 
@@ -1412,14 +1427,15 @@ impl Part<'_> {
                 "tokens": r.counters.tokens, "last_event": r.counters.last_event,
             })
         });
-        let (red_first, plan_first) = run.map_or_else(
-            || {
-                fs::read_to_string(seat.run_dir.join(controller::runner::STREAM_FILE))
-                    .map(|t| Counters::from_stream(&t))
-                    .map_or((false, false), |c| (c.red_first, c.plan_first))
-            },
-            |r| (r.counters.red_first, r.counters.plan_first),
-        );
+        // Read from the recorded stream under the part's rule, since on part 2 a passing
+        // baseline settles nothing (B-46); the run's own counters, read under part 1's
+        // rule, serve only when the stream file is missing.
+        let (red_first, plan_first) = fs::read_to_string(seat.run_dir.join(controller::runner::STREAM_FILE))
+            .ok()
+            .map(|t| Counters::from_stream_part(&t, self.issue.part))
+            .map(|c| (c.red_first, c.plan_first))
+            .or_else(|| run.map(|r| (r.counters.red_first, r.counters.plan_first)))
+            .unwrap_or((false, false));
         let mut row = self.run_record(seat, answer);
         let puzzle = json!({
             "kind": "puzzle", "issue": self.number, "day": self.issue.day, "part": self.issue.part,
@@ -1489,6 +1505,16 @@ impl Part<'_> {
             log(cfg, &format!("{}: {} run not priced: {e}", self.item(), rig.name));
         }
         record.cost_usd = *cost.as_ref().unwrap_or(&0.0);
+        if matches!(rig.harness.as_str(), "pi" | "codex") {
+            // Their streams carry no version: the pass reads it once (B-46). A failed read
+            // leaves it empty and is logged; the run is unaffected.
+            let mut versions = self.versions.lock().unwrap_or_else(|e| e.into_inner());
+            let before = versions.failures().len();
+            record.harness_version = versions.get(&rig.harness);
+            for f in &versions.failures()[before..] {
+                log(cfg, &format!("{}: {} harness version not read: {f}", self.item(), rig.name));
+            }
+        }
         record.answer = answer.map(str::to_string);
         record.failed_attempts = u64::from(seat.run.saturating_sub(1));
         record.build_seconds = time("build_seconds").unwrap_or(0.0);
