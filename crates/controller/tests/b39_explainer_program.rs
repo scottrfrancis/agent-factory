@@ -12,7 +12,7 @@
 //!
 //! * The explainer container is a `docker run` whose environment holds `ANTHROPIC_API_KEY` set to
 //!   the value of `LITELLM_KEY_EXPLAINER` from `~/.config/agent-factory/env` (the world sets it
-//!   to `key-explainer`), and whose argv runs `claude` with `--model claude-sonnet-5-5`. The
+//!   to `key-explainer`), and whose argv runs `claude` with `--model claude-fable-5-2` (B-52). The
 //!   container is detached (B-51), so its prompt is the run's `prompt.md`, mounted read-only at
 //!   `/prompt.md`.
 //! * The rigs' evidence is one read-only bind mount at `/evidence`
@@ -978,7 +978,7 @@ fn a_part_whose_every_line_has_ended_starts_one_explainer_container_with_its_key
     assert!(line.split_whitespace().any(|t| t == "-d") && !line.contains("--rm"), "{line}");
     assert!(line.contains("dst=/prompt.md,readonly"), "the prompt is a read-only file: {line}");
     assert!(line.contains("ANTHROPIC_API_KEY=key-explainer"), "its own proxy key: {line}");
-    assert!(line.contains("claude") && line.contains("--model claude-sonnet-5-5"), "Claude Code on Sonnet 5.5: {line}");
+    assert!(line.contains("claude") && line.contains("--model claude-fable-5-2"), "Claude Code on Fable 5.2: {line}");
     assert!(line.contains("--output-format stream-json"), "{line}");
     assert!(line.contains("dst=/evidence,readonly"), "the evidence is read-only: {line}");
     assert!(line.contains("dst=/out") && !line.contains("dst=/out,readonly"), "a writable output directory: {line}");
