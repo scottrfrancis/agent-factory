@@ -543,7 +543,12 @@ impl World {
 
     /// Every comment on the puzzle issue, oldest first, as (author, body).
     fn comments(&self) -> Vec<(String, String)> {
-        let d = self.issue_dir(DATA, 12);
+        self.comments_on(12)
+    }
+
+    /// Every comment on one data issue, oldest first, as (author, body).
+    fn comments_on(&self, issue: u64) -> Vec<(String, String)> {
+        let d = self.issue_dir(DATA, issue);
         let n = fs::read_to_string(d.join("flat")).unwrap_or_default().lines().count();
         (1..=n)
             .map(|i| {
@@ -557,8 +562,13 @@ impl World {
 
     /// Result comments the program posted (not the seeded ones).
     fn new_results(&self) -> Vec<ResultComment> {
-        let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
-        self.comments()
+        self.new_results_on(12)
+    }
+
+    /// Result comments the program posted on one data issue (not the seeded ones).
+    fn new_results_on(&self, issue: u64) -> Vec<ResultComment> {
+        let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == issue).map_or(0, |s| s.2);
+        self.comments_on(issue)
             .into_iter()
             .skip(seeded)
             .filter_map(|(a, b)| ResultComment::parse(&a, &b).ok())
@@ -717,7 +727,11 @@ fn validator_runs(w: &World) -> usize {
 }
 
 fn commented_rigs(w: &World) -> Vec<String> {
-    let mut v: Vec<String> = w.new_results().iter().map(|r| r.rig.clone()).collect();
+    commented_rigs_on(w, 12)
+}
+
+fn commented_rigs_on(w: &World, issue: u64) -> Vec<String> {
+    let mut v: Vec<String> = w.new_results_on(issue).iter().map(|r| r.rig.clone()).collect();
     v.sort();
     v
 }
@@ -1233,7 +1247,7 @@ fn a_rerun_of_part_2_takes_part_2s_newest_earlier_suite_and_seats_its_named_rigs
     w.run_ok(&[]);
     assert_eq!(validator_runs(&w), 0, "{}", w.log("rigs.log"));
     assert_eq!(started_keys(&w), vec!["key-rig-b".to_string()], "{}", w.log("rigs.log"));
-    assert_eq!(commented_rigs(&w), vec!["rig-b".to_string()], "{}", w.log("controller.log"));
+    assert_eq!(commented_rigs_on(&w, 21), vec!["rig-b".to_string()], "{}", w.log("controller.log"));
 }
 
 #[test]
