@@ -84,11 +84,12 @@ pub fn prompt_in(root: &str, day: u8, part: u8, rigs: &[&str]) -> String {
     let mut p = format!(
         "You are the explainer for day {day}, Part {part}. You solved nothing on this part. You read the evidence \
          of every rig's line and write the text, and every claim you make points at that evidence.\n\n\
-         ## Evidence\n\nFor each rig, read its crate. Its `PLAN.md` is the rig's own record of its reasoning and \
-         decisions, written as it worked: the front matter, the `Reasoning` section, and the `Decisions` log of \
-         numbered entries `D1`, `D2` and on. Take the why from `PLAN.md`. The transcript, the code and tests, and \
-         the suite's result and self-test recorded there are the evidence that the rig did what its `PLAN.md` \
-         says; where they disagree, the decision record says so.\n\n"
+         ## Evidence\n\nFor each rig, read its crate. Its `PLAN.md` is the rig's design document, written before \
+         any code: the front matter with `principle` and `category`, the approach, the input, the data \
+         structures, the algorithm and its cost, the edge cases, the tests it planned, and at the end its \
+         `Self-test` section. The plan states the design, not why the rig chose it. Reconstruct the why from the \
+         evidence: the design in `PLAN.md`, the transcript, the code and tests, and the suite's result and \
+         self-test. Where the code or the transcript departs from the design, the decision record says so.\n\n"
     );
     for rig in rigs {
         let c = format!("{root}/rigs/{rig}/day-{day:02}");
@@ -105,12 +106,11 @@ pub fn prompt_in(root: &str, day: u8, part: u8, rigs: &[&str]) -> String {
          `Design decisions`, `Alternatives` (what it weighed and why it set them aside), `Departures` (where its \
          work left its PLAN.md), `Tests and self-test` (with their results) and `Limits` (what the evidence does \
          not show, such as reasoning a transcript withheld).\n\n\
-         Every claim carries a pointer to its evidence, in backticks: for the why, an entry of that rig's \
-         `Decisions` log by its decision number, such as `D3`, or a line of its plan, such as `PLAN.md:12`; for \
-         what the rig did, a transcript entry of that rig such as `T42`, or a `file:line` in its crate such as \
+         Every claim carries a pointer to its evidence, in backticks: a line of that rig's design, such as \
+         `PLAN.md:12`, a transcript entry of that rig such as `T42`, or a `file:line` in its crate such as \
          `src/main.rs:12`. The controller checks every pointer and every link; one that does not resolve fails the \
-         record. Take the why from `PLAN.md` and cite what the rig did as the evidence for it, never a reason the \
-         rig states only in its transcript.\n\n\
+         record. Reconstruct each reason from what the evidence shows the rig read, tried, wrote and tested, and \
+         list under `Limits` any reason the evidence does not show, rather than guess.\n\n\
          ## The chapter\n\n\
          Write the `Part {part}` section of `{chapter}` from the decision records alone, like a computer-science \
          textbook, and never quote the puzzle. Teach the principle first, in general: what it is, a small worked \

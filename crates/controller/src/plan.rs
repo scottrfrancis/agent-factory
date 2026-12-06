@@ -1,16 +1,17 @@
 //! The rig's `PLAN.md` as the record reads it (docs/plan.md#task-contract).
 //!
 //! The task contract asks each solver to write `PLAN.md` at the workspace
-//! root before any code: YAML front matter with `principle`, `category` and
-//! `cues`, a `Reasoning` section, and at the end a `Self-test` section. The
-//! controller records whether the crate holds the file and its `Self-test`
-//! section, and copies the principle and category into the run's row, with a
-//! category outside [`CATEGORIES`] recorded as `other` beside the rig's word.
+//! root before any code, as a plain design document: YAML front matter with
+//! `principle` and `category`, the design, and at the end a `Self-test`
+//! section. The controller records whether the crate holds the file and its
+//! `Self-test` section, and copies the principle and category into the run's
+//! row, with a category outside [`CATEGORIES`] recorded as `other` beside the
+//! rig's word.
 //!
-//! `PLAN.md` is also the rig's running decision log: a `Decisions` section
-//! with numbered entries `D1`, `D2` and on. The coverage check
-//! ([`PlanFacts::missing`]) names each required part the plan lacks, and the
-//! row records it as `plan_coverage_ok` and `plan_missing`.
+//! The coverage check ([`PlanFacts::missing`]) names each required part the
+//! plan lacks, from [`COVERAGE_PARTS`], and the row records it as
+//! `plan_coverage_ok` and `plan_missing`. The contract asks for no reasoning
+//! section, decision log or cues (B-43), so the check never names them.
 
 use std::path::Path;
 
@@ -47,17 +48,10 @@ pub struct PlanFacts {
     pub self_test: bool,
     /// The top-level `key: value` pairs of the front matter, when it has one.
     pub front_matter: Option<Vec<(String, String)>>,
-    /// The front matter's `cues` holds a value or at least one list item.
-    pub cues: bool,
-    /// The body holds a `Reasoning` heading.
-    pub reasoning: bool,
-    /// The numbers of the entries under the `Decisions` heading.
-    pub decisions: Vec<u64>,
 }
 
 /// The parts of a plan the coverage check names, in the order it names them.
-pub const COVERAGE_PARTS: [&str; 7] =
-    ["front_matter", "principle", "category", "cues", "reasoning", "decisions", "self_test"];
+pub const COVERAGE_PARTS: [&str; 4] = ["front_matter", "principle", "category", "self_test"];
 
 impl PlanFacts {
     /// Reads `PLAN.md` at the root of `ws`. A missing file, or one that is not
@@ -74,15 +68,7 @@ impl PlanFacts {
     /// Reads the text of a `PLAN.md`.
     pub fn parse(text: &str) -> PlanFacts {
         let (front_matter, body) = split_front_matter(text);
-        let cues = front_matter.is_some() && has_cues(text);
-        PlanFacts {
-            present: true,
-            self_test: has_self_test(body),
-            front_matter,
-            cues,
-            reasoning: has_heading(body, "reasoning"),
-            decisions: decision_entries(body),
-        }
+        PlanFacts { present: true, self_test: has_self_test(body), front_matter }
     }
 
     /// The coverage check: each required part the plan lacks, from
@@ -95,9 +81,6 @@ impl PlanFacts {
             self.front_matter.is_some(),
             self.get("principle").is_some(),
             self.get("category").is_some(),
-            self.cues,
-            self.reasoning,
-            !self.decisions.is_empty(),
             self.self_test,
         ];
         COVERAGE_PARTS.iter().zip(have).filter(|(_, h)| !h).map(|(p, _)| *p).collect()
@@ -189,25 +172,6 @@ fn has_heading(body: &str, name: &str) -> bool {
     body.lines().filter_map(heading).any(|(_, h)| h.starts_with(name))
 }
 
-/// Does the front matter of `text` give `cues` a value or a list item?
-fn has_cues(text: &str) -> bool {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut lines = text.lines().skip(1).take_while(|l| l.trim_end() != "---").peekable();
-    while let Some(line) = lines.next() {
-        let Some(v) = line.strip_prefix("cues:") else { continue };
-        let v = v.trim();
-        if !v.is_empty() && v != "[]" && v != "\"\"" && v != "''" {
-            return true;
-        }
-        while let Some(next) = lines.next_if(|l| l.starts_with([' ', '\t', '-']) || l.trim().is_empty()) {
-            if next.trim_start().strip_prefix('-').is_some_and(|i| !i.trim().is_empty()) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 /// The decision number a log line begins with: `D<n>` after optional `#`,
 /// `*`, `-` and spaces, not followed by a letter or digit.
 fn decision_number(line: &str) -> Option<u64> {
@@ -219,9 +183,11 @@ fn decision_number(line: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// The numbers of the entries in the `Decisions` section of a plan's body:
+/// The numbers of the entries in a `Decisions` section of a plan's body:
 /// from a heading `Decisions` to the next heading at its level or above.
-/// Fenced code blocks are skipped.
+/// Fenced code blocks are skipped. The contract no longer asks for such a
+/// section (B-43); the explainer's pointer check still resolves a `D<n>` a
+/// decision record cites against one a plan happens to hold.
 pub(crate) fn decision_entries(body: &str) -> Vec<u64> {
     let mut out = Vec::new();
     let mut within: Option<usize> = None;
@@ -257,6 +223,7 @@ mod tests {
     use super::*;
 
     const OK: &str = "---\nprinciple: \"bottom-k selection\"\ncategory: Sorting and selection\ncues:\n  - \"smallest\"\n---\n\n## Reasoning\n\nx\n\n## Self-test\n\nran\n";
+    const PLAIN: &str = "---\nprinciple: x\ncategory: grid\n---\n\n# Plan\n\n## Approach\n\ny\n\n## Self-test\n\nran\n";
 
     #[test]
     fn front_matter_and_self_test_are_read() {
@@ -297,20 +264,24 @@ mod tests {
 
     #[test]
     fn coverage_names_each_missing_part() {
-        let full = OK.replace("## Self-test", "## Decisions\n\n- D1: chose a heap\n\n## Self-test");
-        let p = PlanFacts::parse(&full);
+        let p = PlanFacts::parse(PLAIN);
         assert_eq!(p.missing(), Vec::<&str>::new());
-        assert_eq!(p.decisions, vec![1]);
         let m = p.row_fields(1);
         assert_eq!(m["plan_coverage_ok"], true);
         assert_eq!(m["plan_missing"], json!([]));
-        assert_eq!(PlanFacts::parse(OK).missing(), vec!["decisions"]);
         assert_eq!(PlanFacts::default().missing(), COVERAGE_PARTS.to_vec());
         assert_eq!(PlanFacts::parse("# Plan\n").missing(), COVERAGE_PARTS.to_vec());
-        let no_cues = full.replace("cues:\n  - \"smallest\"\n", "cues:\n");
-        assert_eq!(PlanFacts::parse(&no_cues).missing(), vec!["cues"]);
-        let inline = full.replace("cues:\n  - \"smallest\"\n", "cues: [smallest]\n");
-        assert_eq!(PlanFacts::parse(&inline).missing(), Vec::<&str>::new());
+        assert_eq!(PlanFacts::parse(&PLAIN.replace("## Self-test", "## Notes")).missing(), vec!["self_test"]);
+        assert_eq!(PlanFacts::parse(&PLAIN.replace("principle: x\n", "")).missing(), vec!["principle"]);
+        assert_eq!(PlanFacts::parse(&PLAIN.replace("category: grid\n", "")).missing(), vec!["category"]);
+        assert_eq!(PlanFacts::parse(&PLAIN.replace("category: grid\n", "category:\n")).missing(), vec!["category"]);
+    }
+
+    #[test]
+    fn coverage_ignores_reasoning_decisions_and_cues() {
+        let old = "---\nprinciple: x\ncategory: grid\ncues:\n  - \"c\"\n---\n\n## Reasoning\n\nr\n\n## Decisions\n\n### D1: y\n\n## Self-test\n\nran\n";
+        assert_eq!(PlanFacts::parse(old).missing(), Vec::<&str>::new());
+        assert_eq!(COVERAGE_PARTS, ["front_matter", "principle", "category", "self_test"]);
     }
 
     #[test]
