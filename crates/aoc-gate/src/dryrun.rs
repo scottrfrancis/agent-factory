@@ -101,14 +101,7 @@ impl Gate {
         intake: &dyn DryRunIntake,
         dry: &DryRunJob,
     ) -> Result<PuzzleOutcome, Error> {
-        let mut out = PuzzleOutcome {
-            verdict: None,
-            submitted: false,
-            stopped: false,
-            build_seconds: 0.0,
-            run_seconds: 0.0,
-            scores: Vec::new(),
-        };
+        let mut out = PuzzleOutcome::empty();
         if self.stopped() {
             out.stopped = true;
             return Ok(out);
