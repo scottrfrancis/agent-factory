@@ -13,7 +13,8 @@
 //! * The explainer container is a `docker run` whose environment holds `ANTHROPIC_API_KEY` set to
 //!   the value of `LITELLM_KEY_EXPLAINER` from `~/.config/agent-factory/env` (the world sets it
 //!   to `key-explainer`), and whose argv runs `claude` with `--model claude-sonnet-5-5`. The
-//!   prompt comes on stdin, as for every rig.
+//!   container is detached (B-51), so its prompt is the run's `prompt.md`, mounted read-only at
+//!   `/prompt.md`.
 //! * The rigs' evidence is one read-only bind mount at `/evidence`
 //!   (`type=bind,src=..,dst=/evidence,readonly`), laid out as the data repo is: for each rig the
 //!   crate at `<root>/rigs/<rig>/day-NN/`, where `<root>` is `2026` or `dryrun/YYYY`, holding the
@@ -186,10 +187,11 @@ case "$cmd" in
   run) ;;
   *) exit 0;;
 esac
-ws=; sol=; cs=; pz=; key=; nonet=0; prev=; ev=; out=
+ws=; sol=; cs=; pz=; key=; nonet=0; prev=; ev=; out=; pr=
 for a in "$@"; do
   case "$a" in
     *dst=/evidence*) ev=${a#*src=}; ev=${ev%%,*};;
+    *dst=/prompt.md*) pr=${a#*src=}; pr=${pr%%,*};;
     *dst=/out*) out=${a#*src=}; out=${out%%,*};;
     *dst=/work*) ws=${a#*src=}; ws=${ws%%,*};;
     *dst=/solution*) sol=${a#*src=}; sol=${sol%%,*};;
@@ -225,7 +227,7 @@ fi
 # The explainer: evidence in, files out.
 if [ "$key" = key-explainer ]; then
   mkdir -p $F/prompts
-  cat > $F/prompts/$key.$$
+  if [ -n "$pr" ]; then cp "$pr" $F/prompts/$key.$$; else cat > $F/prompts/$key.$$; fi
   [ -n "$ev" ] && [ -n "$out" ] || { echo "NOMOUNTS" >> $F/explainer.log; exit 4; }
   done_list=$(ls $F | grep '^done\.' | sort | tr '\n' ' ')
   comments=$(grep -c 'issue comment' $F/gh.log 2>/dev/null)
@@ -972,7 +974,9 @@ fn a_part_whose_every_line_has_ended_starts_one_explainer_container_with_its_key
     assert_eq!(lines.len(), 1, "{lines:?}");
     let line = &lines[0];
     assert!(line.starts_with("run "), "{line}");
-    assert!(line.contains("--rm"), "{line}");
+    // B-51: detached, and kept until a later pass collects it.
+    assert!(line.split_whitespace().any(|t| t == "-d") && !line.contains("--rm"), "{line}");
+    assert!(line.contains("dst=/prompt.md,readonly"), "the prompt is a read-only file: {line}");
     assert!(line.contains("ANTHROPIC_API_KEY=key-explainer"), "its own proxy key: {line}");
     assert!(line.contains("claude") && line.contains("--model claude-sonnet-5-5"), "Claude Code on Sonnet 5.5: {line}");
     assert!(line.contains("--output-format stream-json"), "{line}");
@@ -1010,7 +1014,7 @@ fn the_explainer_gets_the_library_prompt_naming_every_rigs_evidence() {
         .filter(|e| e.file_name().to_string_lossy().starts_with("key-explainer"))
         .map(|e| fs::read_to_string(e.path()).unwrap())
         .next()
-        .expect("the explainer's prompt was read from stdin");
+        .expect("the explainer's prompt reached its container");
     let built = controller::explainer::prompt(5, 1, &RIGS);
     assert!(text.starts_with(built.lines().next().unwrap()), "the library's opening: {text}");
     // The per-rig evidence lines, as the library words them.
