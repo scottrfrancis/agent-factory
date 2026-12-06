@@ -15,6 +15,10 @@ use crate::thread::{VERDICT_RESULTS, is_answer};
 /// in run records, never in a verdict comment.
 pub const INVALID_ANSWER: &str = "invalid-answer";
 
+/// The words a row's `role` takes: a solver, the validator, or the explainer,
+/// whose run is a full row so each chapter's cost is in the record (B-46).
+pub const ROLES: &[&str] = &["solver", "validator", "explainer"];
+
 /// The words a row's `mode` takes: a live night, a backfill of an earlier
 /// day, a rerun of a part AoC already accepted, or a dry run on a past
 /// year's puzzle. A dry-run or rerun row says so on its scoreboard line and in
@@ -37,7 +41,7 @@ pub struct RunRecord {
     /// `puzzle` or `build`.
     pub issue_kind: String,
     pub issue_id: String,
-    /// `solver` or `validator`.
+    /// `solver`, `validator` or `explainer`: one of [`ROLES`].
     pub role: String,
     pub started_at: String,
     pub ended_at: String,
@@ -109,7 +113,7 @@ impl RunRecord {
 
     fn validate(&self) -> Result<(), Error> {
         one_of("issue_kind", &self.issue_kind, &["puzzle", "build"])?;
-        one_of("role", &self.role, &["solver", "validator"])?;
+        one_of("role", &self.role, ROLES)?;
         one_of("mode", &self.mode, MODES)?;
         if let Some(v) = &self.verdict
             && v != INVALID_ANSWER
@@ -339,6 +343,14 @@ impl Scoreboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_explainer_row_reads_back_and_other_roles_do_not() {
+        let r = RunRecord { role: "explainer".into(), ..sample() };
+        assert_eq!(RunRecord::from_jsonl(&r.to_jsonl()).unwrap().role, "explainer");
+        let bad = RunRecord { role: "referee".into(), ..sample() };
+        assert!(RunRecord::from_jsonl(&bad.to_jsonl()).is_err());
+    }
 
     fn sample() -> RunRecord {
         RunRecord {

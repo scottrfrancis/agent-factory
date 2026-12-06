@@ -25,8 +25,9 @@ pub struct Usage {
     pub cache_read: u64,
     pub cache_write: u64,
     pub output: u64,
-    /// Claude Code's and pi's streams do not report reasoning tokens apart, so for them this is
-    /// 0; Codex's `reasoning_output_tokens`, part of its output tokens.
+    /// Claude Code's `output_tokens_details.reasoning_tokens` on its `result` event; Codex's
+    /// `reasoning_output_tokens`. Both are part of the output tokens. pi's stream does not
+    /// report them apart, so for pi this is 0.
     pub reasoning: u64,
 }
 
@@ -47,8 +48,11 @@ fn field(usage: &Value, key: &str) -> u64 {
 /// Sums a recorded stream's usage by type. `harness` is `claude-code` or
 /// `pi`; any other harness is an error.
 ///
-/// Claude Code: the last `usage` of each assistant message id, since the
-/// stream repeats a message's usage on each of its content blocks. pi: the
+/// Claude Code: the `usage` of the last `result` event that carries one, with
+/// thinking tokens from its `output_tokens_details.reasoning_tokens` (B-46).
+/// Each `assistant` event repeats the usage from the start of its message, so
+/// those undercount output; only a stream with no such `result` event falls
+/// back to the last `usage` of each assistant message id. pi: the
 /// `usage` of each assistant `message_end`; `turn_end` repeats it and is not
 /// counted.
 pub fn summarize_stream(harness: &str, text: &str) -> Result<Usage, Error> {
@@ -59,6 +63,21 @@ pub fn summarize_stream(harness: &str, text: &str) -> Result<Usage, Error> {
     let mut total = Usage::default();
     match harness {
         "claude-code" => {
+            let events: Vec<Value> = events.collect();
+            let result = events
+                .iter()
+                .filter(|e| e.get("type").and_then(Value::as_str) == Some("result"))
+                .filter_map(|e| e.get("usage").filter(|u| u.is_object()))
+                .last();
+            if let Some(u) = result {
+                return Ok(Usage {
+                    input: field(u, "input_tokens"),
+                    cache_read: field(u, "cache_read_input_tokens"),
+                    cache_write: field(u, "cache_creation_input_tokens"),
+                    output: field(u, "output_tokens"),
+                    reasoning: u.get("output_tokens_details").map_or(0, |d| field(d, "reasoning_tokens")),
+                });
+            }
             let mut by_id: HashMap<String, Usage> = HashMap::new();
             for e in events {
                 if e.get("type").and_then(Value::as_str) != Some("assistant") {
@@ -290,19 +309,21 @@ impl Prices {
 /// What the stream does not say about a run.
 #[derive(Debug, Clone, Default)]
 pub struct RunContext {
+    /// The Claude Code version where the stream's init event names none. pi and Codex
+    /// rows ignore it and take theirs from the pass's [`HarnessVersions`].
     pub harness_version: String,
     pub controller_version: String,
     pub language: String,
     /// `puzzle` or `build`.
     pub issue_kind: String,
     pub issue_id: String,
-    /// `solver` or `validator`.
+    /// `solver`, `validator` or `explainer`.
     pub role: String,
     /// RFC 3339 in UTC, ending in `Z`.
     pub started_at: String,
     /// RFC 3339 in UTC, ending in `Z`.
     pub ended_at: String,
-    /// `live`, `backfill` or `dry-run`.
+    /// `live`, `backfill`, `rerun` or `dry-run`; empty reads as `live`.
     pub mode: String,
 }
 
@@ -385,7 +406,7 @@ pub fn unpriced_row(rig: &Rig, ctx: &RunContext, stream: &str) -> Result<(RunRec
     let row = RunRecord {
         rig: rig.name.clone(),
         harness: rig.harness.clone(),
-        harness_version: ctx.harness_version.clone(),
+        harness_version: row_harness_version(&rig.harness, ctx),
         model: rig.model.clone(),
         provider: rig.provider.clone(),
         effort: rig.effort.clone().unwrap_or_default(),
@@ -414,19 +435,31 @@ pub fn unpriced_row(rig: &Rig, ctx: &RunContext, stream: &str) -> Result<(RunRec
         build_seconds: 0.0,
         run_seconds: 0.0,
         lines_of_code: 0,
-        mode: ctx.mode.clone(),
+        mode: if ctx.mode.is_empty() { "live".to_string() } else { ctx.mode.clone() },
         ..RunRecord::default()
     };
     RunRecord::from_jsonl(&row.to_jsonl()).map_err(|e| Error::Usage(format!("the row would not read back: {e}")))?;
     Ok((row, usage, priced))
 }
 
+/// The version a row starts with: the context's for Claude Code, whose stream or
+/// image names it. pi's and Codex's streams carry none, so their rows start empty and
+/// the pass fills them from its [`HarnessVersions`], read with `<harness> --version`
+/// in the rig's image (B-46). A row whose read failed stays empty and is still written.
+fn row_harness_version(harness: &str, ctx: &RunContext) -> String {
+    match harness {
+        "pi" | "codex" => String::new(),
+        _ => ctx.harness_version.clone(),
+    }
+}
+
 /// The run's model time in seconds, from the harness's own figure where it
 /// reports one: Claude Code's `duration_api_ms` on its last `result` event.
-/// pi and Codex report none, so theirs is 0.0.
-pub fn model_seconds(harness: &str, stream: &str) -> f64 {
+/// `None` when the harness reports none (pi, Codex, or a Claude Code stream
+/// without `duration_api_ms`), and `Some(0.0)` only when it reports zero.
+pub fn model_seconds_reported(harness: &str, stream: &str) -> Option<f64> {
     if harness != "claude-code" {
-        return 0.0;
+        return None;
     }
     stream
         .lines()
@@ -435,7 +468,61 @@ pub fn model_seconds(harness: &str, stream: &str) -> f64 {
         .filter_map(|e| e.get("duration_api_ms").and_then(Value::as_f64))
         .filter(|ms| ms.is_finite() && *ms >= 0.0)
         .last()
-        .map_or(0.0, |ms| ms / 1000.0)
+        .map(|ms| ms / 1000.0)
+}
+
+/// [`model_seconds_reported`] as the row's number: 0.0 where the harness
+/// reports none, since `RunRecord::model_seconds` is not optional.
+pub fn model_seconds(harness: &str, stream: &str) -> f64 {
+    model_seconds_reported(harness, stream).unwrap_or(0.0)
+}
+
+/// The harness versions for one pass (B-46): pi's and Codex's streams carry no
+/// version, so the controller reads `<harness> --version` in the rig's image
+/// once per harness for the pass and puts the answer in each such row. A read
+/// that fails leaves the version empty and is kept in [`Self::failures`] for
+/// the log; it never fails the run. The reader is a type parameter, so a
+/// reader that is `Send` gives a `HarnessVersions` the seats' threads can share.
+pub struct HarnessVersions<F> {
+    read: F,
+    cache: HashMap<String, String>,
+    failures: Vec<String>,
+}
+
+impl<F> std::fmt::Debug for HarnessVersions<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HarnessVersions").field("cache", &self.cache).field("failures", &self.failures).finish()
+    }
+}
+
+impl<F: FnMut(&str) -> Result<String, String>> HarnessVersions<F> {
+    /// A cache over `read`, which is given a harness name and returns what its
+    /// `--version` printed, or a failure message.
+    pub fn new(read: F) -> HarnessVersions<F> {
+        HarnessVersions { read, cache: HashMap::new(), failures: Vec::new() }
+    }
+
+    /// The harness's version, trimmed, read on the first call for that harness
+    /// and cached for the pass. Empty when the read failed.
+    pub fn get(&mut self, harness: &str) -> String {
+        if let Some(v) = self.cache.get(harness) {
+            return v.clone();
+        }
+        let v = match (self.read)(harness) {
+            Ok(v) => v.trim().to_string(),
+            Err(e) => {
+                self.failures.push(format!("reading the {harness} version: {e}"));
+                String::new()
+            }
+        };
+        self.cache.insert(harness.to_string(), v.clone());
+        v
+    }
+
+    /// The failed reads, one message each.
+    pub fn failures(&self) -> &[String] {
+        &self.failures
+    }
 }
 
 /// The harness's version: the one its stream reports (Claude Code's init
@@ -508,6 +595,25 @@ pub fn utc_rfc3339(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn harness_versions_with_a_send_reader_are_shared_across_threads() {
+        let v = std::sync::Mutex::new(HarnessVersions::new(|h: &str| Ok::<_, String>(format!(" {h} 1.0 "))));
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| assert_eq!(v.lock().unwrap().get("pi"), "pi 1.0"));
+            }
+        });
+        assert!(v.lock().unwrap().failures().is_empty());
+    }
+
+    #[test]
+    fn a_pi_or_codex_row_leaves_the_version_for_the_pass_and_claude_keeps_the_contexts() {
+        let ctx = RunContext { harness_version: "9".into(), ..RunContext::default() };
+        assert_eq!(row_harness_version("pi", &ctx), "");
+        assert_eq!(row_harness_version("codex", &ctx), "");
+        assert_eq!(row_harness_version("claude-code", &ctx), "9");
+    }
 
     #[test]
     fn codex_cached_input_is_priced_once_at_the_cache_read_price() {

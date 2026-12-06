@@ -486,10 +486,20 @@ fn heading_level(line: &str) -> usize {
     line.trim_start().chars().take_while(|c| *c == '#').count()
 }
 
+/// Whether a plan-check bullet names nothing: its text, after an optional
+/// `Reported:` or `Unreported:` prefix (any case), begins with `none` (any
+/// case), as in `None.` or `Unreported: none found.` (B-46).
+fn names_nothing(bullet: &str) -> bool {
+    let b = bullet.trim().to_lowercase();
+    let rest = ["reported:", "unreported:"].iter().find_map(|p| b.strip_prefix(p)).map_or(b.as_str(), str::trim_start);
+    rest.starts_with("none")
+}
+
 /// The `- ` bullets under each sub-heading of a decision record's
 /// `Plan check`, keyed by the sub-heading in lower case. The plan check runs
 /// from its heading to the next heading at its level or above; a bullet
-/// belongs to the nearest sub-heading above it.
+/// belongs to the nearest sub-heading above it. A bullet that names nothing
+/// (see [`names_nothing`]) is left out, under every sub-heading.
 fn plan_check_bullets(decision: &str) -> BTreeMap<String, Vec<String>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut level: Option<usize> = None;
@@ -509,6 +519,9 @@ fn plan_check_bullets(decision: &str) -> BTreeMap<String, Vec<String>> {
             continue;
         }
         if let (Some(sub), Some(bullet)) = (&current, line.trim_start().strip_prefix("- ")) {
+            if names_nothing(bullet) {
+                continue;
+            }
             out.entry(sub.clone()).or_default().push(bullet.trim().to_string());
         }
     }
@@ -701,6 +714,44 @@ pub fn crate_readme(rig: &str, day: u8) -> String {
 /// The explainer's model: Sonnet 5.5, the validator's, which no solver uses.
 pub const MODEL: &str = "claude-sonnet-5-5";
 
+/// The explainer's rig name in the run record.
+pub const RIG: &str = "explainer";
+
+/// The explainer run's record row (B-46): rig `explainer`, harness
+/// `claude-code`, model [`MODEL`], filled from its own stream and priced from
+/// the proxy config like any Claude Code row.
+pub fn run_row(prices: &crate::usage::Prices, ctx: &crate::usage::RunContext, stream: &str) -> Result<factory_core::RunRecord, crate::error::Error> {
+    crate::usage::run_row(&rig(), prices, &ctx_for(ctx, stream), stream)
+}
+
+/// The explainer's row as [`run_row`] fills it, with a cost of 0.0, for a
+/// caller that cannot price the run (see [`crate::usage::unpriced_row`]).
+pub fn unpriced_row(ctx: &crate::usage::RunContext, stream: &str) -> Result<factory_core::RunRecord, crate::error::Error> {
+    crate::usage::unpriced_row(&rig(), &ctx_for(ctx, stream), stream).map(|(row, _, _)| row)
+}
+
+/// The explainer as a rig: Claude Code on [`MODEL`] through the proxy.
+pub fn rig() -> factory_core::Rig {
+    factory_core::Rig {
+        name: RIG.to_string(),
+        harness: "claude-code".to_string(),
+        model: MODEL.to_string(),
+        provider: "anthropic".to_string(),
+        effort: None,
+    }
+}
+
+/// The context with role `explainer`, and the version from the stream's
+/// init event when the caller gave none.
+fn ctx_for(ctx: &crate::usage::RunContext, stream: &str) -> crate::usage::RunContext {
+    let mut ctx = ctx.clone();
+    ctx.role = RIG.to_string();
+    if ctx.harness_version.is_empty() {
+        ctx.harness_version = crate::usage::harness_version("claude-code", stream, None);
+    }
+    ctx
+}
+
 /// Where the rigs' evidence is mounted in the explainer's container, read-only.
 pub const EVIDENCE_DIR: &str = "/evidence";
 
@@ -790,6 +841,16 @@ pub fn categories(records: &[&str]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bullet_names_nothing_only_when_its_text_begins_with_none() {
+        for b in ["None.", "none", "  NONE found", "Reported: None", "unreported:none."] {
+            assert!(names_nothing(b), "{b}");
+        }
+        for b in ["`none_left`: passed", "Unreported: sorts first", "nothing", "Reported none"] {
+            assert!(!names_nothing(b), "{b}");
+        }
+    }
 
     #[test]
     fn a_dry_run_prompt_names_the_dry_run_paths() {
