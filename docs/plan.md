@@ -580,6 +580,22 @@ fixtures/real/        AoC pages recorded for the client's tests
 
 ## Rigs
 
+The factory is built as a production floor (Scott, 2026-12-05). Each rig is a production line, and the lines compete to build the same product from the same recipe. Each line runs on different machines, a harness and a model, so each needs its own setup: its adapters and settings in [Prompt layers](#prompt-layers). Every line has one cell today, doing the plan and the build, and a line can grow into several cells. The [Glossary](#glossary) maps the terms.
+
+| Manufacturing | The factory |
+| --- | --- |
+| Product recipe | `prompts/recipe/`, the same bytes for every line |
+| Production line | a rig, A to F |
+| Cell | a seat on a line |
+| Machine | a harness and a model |
+| Setup sheet | a line's harness and model adapters and settings |
+| Routing | the recipe's operations in order: plan, then build |
+| Work in progress | `PLAN.md`, handed from the plan to the build |
+| Incoming inspection | the [Validator](#validator)'s suite of the puzzle's examples |
+| Final inspection | the [Gate](#gate): the rebuild, then AoC's verdict |
+| Process audit | the [Explainer](#explainer)'s plan check |
+| Yield, cycle time, cost per unit | first-attempt acceptance, wall time and cost per part, in the [Record](#record) |
+
 Four solver rigs form a two-by-two of harness and model, each premium or open (Scott, 2026-12-05): Claude Code or pi, on Opus 5.5 or on Studio's Qwen. The validator seat, Claude Code on Sonnet 5.5 (AI-017), runs beside them. Rigs A to C ran from night one, and rig D joined on 2026-12-05. Rigs E and F (Scott, 2026-12-05) bring open-weight frontier models from Ollama's cloud, which Scott's subscription serves through dev-ai's Ollama: E runs pi on Moonshot's Kimi K3, so it compares with B and C on the model alone, and F runs Codex, OpenAI's open-source agent CLI, on Z.ai's GLM-5.4, a third vendor's harness.
 
 | Rig | Harness | Model | Compares |
@@ -607,7 +623,16 @@ Every rig that joins late also runs the earlier days, so each rig ends with the 
 
 Three additions bring in the coordination work single puzzles lack: the shared `common` crate that rigs reuse and extend across the days, part 2 handled as a change request against the rig's part 1 code, and the team-versus-solo comparison in week 2.
 
-A rig may also become a chain of seats, such as B1 designing and writing `PLAN.md` and B2 building from it, which would compare one agent doing both phases against two (Scott, 2026-12-05). The chain is proposed, not specified.
+A line can grow into several cells, each with its own machine and setup (Scott, 2026-12-05). In `config/rigs.toml` such a line lists its cells in routing order:
+
+```toml
+rig-g = { cells = [
+  { op = "plan",  harness = "claude-code", model = "claude-opus-5-5", provider = "anthropic" },
+  { op = "build", harness = "pi",          model = "coder",           provider = "litellm" },
+] }
+```
+
+The plan cell receives the recipe's plan half and writes `PLAN.md`. The build cell receives the build half with that `PLAN.md` and builds from it. The record keeps each cell's cycle time and cost, and the explainer's plan check measures the hand-off: how often the builder departed from the plan and which gaps it had to fill. The comparison can then ask whether a premium planner feeding a cheap builder beats a single premium cell on yield per dollar. Multi-cell lines are proposed, not specified.
 
 ## Containment
 
@@ -705,3 +730,18 @@ The LEV notes in the blogs repo (`lev/` on branch `research/local-vlm-vla`) cove
 The dry runs use 2023 and 2024 puzzles from the author's `AdventOfCode` repo, whose 17 solutions are Rust crates. Running them gives known answers, so nothing is submitted. Past puzzles sit in the models' training data, so dry runs test the plumbing and say nothing about capability.
 
 AoC 2025 ran 12 days, and the 2026 page gives only the December 1 unlock so far. If 2026 runs 25 days, the rig expansion stretches to match.
+
+## Glossary
+
+- **Line.** A rig: one route from the recipe to an answer, A to F, competing with the others on the same part.
+- **Cell.** A seat on a line, which runs one machine on one or more of the recipe's operations. Every line has one cell today.
+- **Machine.** A harness and a model, such as Claude Code on Opus 5.5 or Codex on GLM-5.4.
+- **Recipe.** What to produce, in `prompts/recipe/`, the same bytes for every line: the plan operation in `plan.md` and the build operation in `build.md`.
+- **Setup.** How a machine is prepared for the recipe: its harness adapter, its model adapter and its settings, in `prompts/harness/` and `prompts/model/`.
+- **Routing.** The order in which a line's cells take the recipe's operations.
+- **Work in progress.** `PLAN.md`, handed from the plan operation to the build operation.
+- **Incoming inspection.** The validator's suite, copied from the puzzle's examples.
+- **Final inspection.** The gate: the rebuild in a clean container, then AoC's verdict.
+- **Process audit.** The explainer's plan check of each line's work against its plan.
+- **Yield.** The share of parts a line gets accepted on its first submission.
+- **Cycle time.** A run's wall time from start to answer.
