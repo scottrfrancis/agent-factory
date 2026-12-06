@@ -46,7 +46,10 @@ pub struct RunRecord {
     pub started_at: String,
     pub ended_at: String,
     pub wall_seconds: f64,
-    pub model_seconds: f64,
+    /// The harness's own model time, `null` when it reports none, as pi and
+    /// Codex do (B-48). The key is required: a row holds a number or `null`.
+    #[serde(deserialize_with = "number_or_null")]
+    pub model_seconds: Option<f64>,
     /// Time spent queued for a local model; absent for cloud rigs.
     #[serde(default)]
     pub queue_wait_seconds: Option<f64>,
@@ -85,6 +88,12 @@ pub struct RunRecord {
     pub user_template_sha256: String,
 }
 
+/// Reads a number or `null`. As a `deserialize_with` it keeps the key
+/// required, where `Option`'s own reading would take a missing key as `None`.
+fn number_or_null<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    Option::<f64>::deserialize(d)
+}
+
 fn one_of(field: &str, value: &str, allowed: &[&str]) -> Result<(), Error> {
     if allowed.contains(&value) {
         Ok(())
@@ -95,8 +104,9 @@ fn one_of(field: &str, value: &str, allowed: &[&str]) -> Result<(), Error> {
 
 impl RunRecord {
     /// Parses one JSONL row. Every field but `queue_wait_seconds`, `answer`
-    /// and `verdict` is required; unknown fields, words outside each field's
-    /// list and negative durations or costs are errors.
+    /// and `verdict` is required, `model_seconds` as a number or `null`;
+    /// unknown fields, words outside each field's list and negative durations
+    /// or costs are errors.
     pub fn from_jsonl(line: &str) -> Result<Self, Error> {
         let r: Self = serde_json::from_str(line).map_err(|e| Error::RunRecord(e.to_string()))?;
         r.validate()?;
@@ -127,7 +137,7 @@ impl RunRecord {
         }
         let amounts = [
             ("wall_seconds", Some(self.wall_seconds)),
-            ("model_seconds", Some(self.model_seconds)),
+            ("model_seconds", self.model_seconds),
             ("queue_wait_seconds", self.queue_wait_seconds),
             ("cost_usd", Some(self.cost_usd)),
             ("build_seconds", Some(self.build_seconds)),
@@ -369,7 +379,7 @@ mod tests {
             started_at: "2026-12-04T21:00:00Z".into(),
             ended_at: "2026-12-04T21:10:00Z".into(),
             wall_seconds: 600.0,
-            model_seconds: 400.0,
+            model_seconds: Some(400.0),
             queue_wait_seconds: None,
             tokens_input: 1,
             tokens_cached: 2,

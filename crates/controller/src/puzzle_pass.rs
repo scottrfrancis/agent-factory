@@ -38,7 +38,9 @@ use std::time::{Duration, Instant};
 use acceptance::Suite;
 use controller::github::GhCli;
 use controller::prompts::{self, Fallbacks, Hashes, Layers, Role};
-use controller::usage::{HarnessVersions, Prices, RunContext, harness_version, lines_of_rust, unpriced_row, utc_rfc3339};
+use controller::usage::{
+    HarnessVersions, Prices, RunContext, harness_version, lines_of_rust, unpriced_row, utc_rfc3339, version_line,
+};
 use controller::{
     Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, PLAN_FILE, PartPlan, PartTower, PartState, PartThread, PlanFacts, Posted, REAL_CASE, RigRerun,
     RunResult, RunSpec, RunStatus, SolverPlan, may_start_run, plan_failure, plan_part, post_result_with_retry,
@@ -218,13 +220,25 @@ pub(crate) fn key_name(rig: &str) -> String {
 
 /// The pass's harness versions (B-46): pi's and Codex's streams carry no version, so
 /// the pass reads `<harness> --version` in the rig's image once per harness, on the
-/// first row that needs it, and shares the answer with every seat's thread.
+/// first row that needs it, and shares the answer with every seat's thread. pi prints
+/// its version on standard error (B-48), so the read takes both streams, and one
+/// that finds a version on neither is a failure.
 type PassVersions = Mutex<HarnessVersions<Box<dyn FnMut(&str) -> Result<String, String> + Send>>>;
 
 fn pass_versions(cfg: &Config) -> PassVersions {
     let image = cfg.puzzle_image.clone();
     Mutex::new(HarnessVersions::new(Box::new(move |harness: &str| {
-        sh("docker", &["run", "--rm", "--network", "none", &image, harness, "--version"], None)
+        let args = ["run", "--rm", "--network", "none", &image, harness, "--version"];
+        let out = std::process::Command::new("docker")
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("docker: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("docker {} exited {}", args.join(" "), out.status));
+        }
+        version_line(&String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
+            .ok_or_else(|| format!("{harness} --version printed no version"))
     })))
 }
 
@@ -1445,11 +1459,7 @@ impl Part<'_> {
         let runs_rel = format!("2026/runs/{run_id}");
         let runs = data.join(&runs_rel);
         fs::create_dir_all(&runs).map_err(|e| e.to_string())?;
-        for f in fs::read_dir(&seat.run_dir).map_err(|e| e.to_string())?.flatten() {
-            if f.file_type().is_ok_and(|t| t.is_file()) {
-                fs::copy(f.path(), runs.join(f.file_name())).map_err(|e| e.to_string())?;
-            }
-        }
+        copy_run_dir(&seat.run_dir, &runs, &seat.rig.harness, PUSHED_FILE_LIMIT)?;
         let records_rel = "2026/records".to_string();
         fs::create_dir_all(data.join(&records_rel)).map_err(|e| e.to_string())?;
         let row = self.row(seat, run, answer, verdict, gate_path, failed);
@@ -1563,11 +1573,11 @@ impl Part<'_> {
         record.cost_usd = *cost.as_ref().unwrap_or(&0.0);
         if matches!(rig.harness.as_str(), "pi" | "codex") {
             // Their streams carry no version: the pass reads it once (B-46). A failed read
-            // leaves it empty and is logged; the run is unaffected.
+            // leaves it empty and is logged against every row it leaves empty, since the
+            // seats finish in any order (B-48); the run is unaffected.
             let mut versions = self.versions.lock().unwrap_or_else(|e| e.into_inner());
-            let before = versions.failures().len();
             record.harness_version = versions.get(&rig.harness);
-            for f in &versions.failures()[before..] {
+            if let Some(f) = versions.failure(&rig.harness) {
                 log(cfg, &format!("{}: {} harness version not read: {f}", self.item(), rig.name));
             }
         }
@@ -1837,6 +1847,50 @@ fn copy_crate(from: &Path, to: &Path) -> Result<(), String> {
     walk(from, Path::new(""), to, false)
 }
 
+/// The size in bytes over which a pushed run file goes gzipped (B-48), well under
+/// GitHub's limit of 100 MB for a file.
+const PUSHED_FILE_LIMIT: u64 = 50_000_000;
+
+/// Copies the files of a run directory into its pushed copy (B-48). A pi stream
+/// goes without its `message_update` events (see [`thin_pi_stream`]), and a file
+/// still over `limit` bytes goes as `<name>.gz`. The run directory on the host keeps
+/// every file whole, and the row is measured from it.
+fn copy_run_dir(from: &Path, to: &Path, harness: &str, limit: u64) -> Result<(), String> {
+    for f in fs::read_dir(from).map_err(|e| e.to_string())?.flatten() {
+        if !f.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let dest = to.join(f.file_name());
+        if harness == "pi" && f.file_name() == controller::runner::STREAM_FILE {
+            let full = fs::read(f.path()).map_err(|e| format!("{}: {e}", f.path().display()))?;
+            fs::write(&dest, thin_pi_stream(&full)).map_err(|e| format!("{}: {e}", dest.display()))?;
+        } else {
+            fs::copy(f.path(), &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        }
+        if fs::metadata(&dest).map_err(|e| e.to_string())?.len() > limit {
+            // `-n` leaves the name and time out of the header, so a file gives the same bytes on every push.
+            sh("gzip", &["-n", "-f", "--", &dest.to_string_lossy()], None)?;
+        }
+    }
+    Ok(())
+}
+
+/// A pi stream without its `message_update` events, every other line kept byte for
+/// byte and in order. Each such event repeats the whole message so far, so a stream
+/// grows with the square of a message's length, and the `message_end` event repeats
+/// the final text. A line is left out only when it parses as an event of that type.
+fn thin_pi_stream(stream: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(stream.len());
+    for line in stream.split_inclusive(|b| *b == b'\n') {
+        let update = serde_json::from_slice::<Value>(line.trim_ascii())
+            .is_ok_and(|e| e.get("type").and_then(Value::as_str) == Some("message_update"));
+        if !update {
+            out.extend_from_slice(line);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1954,6 +2008,37 @@ mod tests {
         for p in ["CLAUDE.md", "target", ".git", "day05/PLAN.md", "vendor", "DECISION.md"] {
             assert!(!to.join(p).exists(), "{p}");
         }
+    }
+
+    #[test]
+    fn a_thinned_pi_stream_keeps_lines_that_are_not_json_and_a_last_line_without_a_newline() {
+        let full = "{\"type\":\"message_update\",\"message\":{}}\nnot json\n\n{ \"type\" : \"message_update\" }\r\n{\"type\":\"agent_end\"}";
+        assert_eq!(String::from_utf8(thin_pi_stream(full.as_bytes())).unwrap(), "not json\n\n{\"type\":\"agent_end\"}");
+    }
+
+    #[test]
+    fn a_run_file_over_the_limit_goes_gzipped_and_one_at_the_limit_goes_as_it_is() {
+        let (from, to) = (tmp("rd-from"), tmp("rd-to"));
+        let stream = "{\"type\":\"message_update\"}\n{\"type\":\"agent_end\"}\n";
+        fs::write(from.join(controller::runner::STREAM_FILE), stream).unwrap();
+        fs::write(from.join("at.txt"), "0123456789").unwrap();
+        fs::write(from.join("over.txt"), "0123456789a").unwrap();
+        fs::create_dir(from.join("layers")).unwrap();
+        copy_run_dir(&from, &to, "pi", 10).unwrap();
+        let mut names: Vec<String> = fs::read_dir(&to).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["at.txt", "over.txt.gz", "stream.jsonl.gz"], "the thinned stream is 21 bytes, still over 10");
+        let gunzip = |p: &Path| {
+            let out = std::process::Command::new("gzip").arg("-dc").arg(p).output().unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(gunzip(&to.join("over.txt.gz")), "0123456789a");
+        assert_eq!(gunzip(&to.join("stream.jsonl.gz")), "{\"type\":\"agent_end\"}\n");
+        // Another harness's stream goes whole.
+        let to2 = tmp("rd-to2");
+        copy_run_dir(&from, &to2, "claude-code", 1000).unwrap();
+        assert_eq!(fs::read_to_string(to2.join(controller::runner::STREAM_FILE)).unwrap(), stream);
     }
 
     #[test]
