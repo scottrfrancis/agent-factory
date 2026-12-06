@@ -11,12 +11,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use factory_core::activity;
 use factory_core::status::{
     BACKENDS, Event, FinishedItem, MAX_ITEMS, STAGES, STATES, StatusWriter, backend_for_model, backend_waiting,
-    dryrun_part_item, floor_label_backend, floor_label_check, floor_label_controller, floor_label_proxy,
-    floor_label_result, floor_label_rig, floor_label_thread, floor_label_validator, part_item,
+    dryrun_part_item, floor_label_backend, floor_label_check, floor_label_controller, floor_label_controller_at,
+    floor_label_proxy, floor_label_result, floor_label_rig, floor_label_thread, floor_label_validator, part_item,
 };
 use factory_core::thread::is_build_id;
 use serde_json::Value;
@@ -40,10 +41,18 @@ const STATION_WAITING: u8 = 2;
 const STATION_FAILED: u8 = 3;
 const STATION_STOPPED: u8 = 4;
 
-/// Writes an idle pass to `home/status`: `af_activity` for `controller`, `validator` and each rig
-/// in `rigs`, all `idle`, or all `stopped` when `home/STOP` exists, no live counters, and the
-/// controller's and validator's stations on the floor.
+/// Writes an idle pass to `home/status` at the system clock's time, as [`idle_pass_at`].
 pub fn idle_pass(home: &Path, rigs: &[&str]) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    idle_pass_at(home, rigs, now);
+}
+
+/// Writes an idle pass made at `now` (Unix seconds) to `home/status`: `af_activity` for
+/// `controller`, `validator` and each rig in `rigs`, all `idle`, or all `stopped` when
+/// `home/STOP` exists, no live counters, every backend's line at 0 tokens a minute, and the
+/// controller's and validator's stations on the floor, the controller's label ending with the
+/// time of the write.
+pub fn idle_pass_at(home: &Path, rigs: &[&str], now: u64) {
     let stopped = home.join("STOP").exists();
     let mut w = StatusWriter::new(&home.join(STATUS_DIR), "dev");
     w.hold();
@@ -58,9 +67,10 @@ pub fn idle_pass(home: &Path, rigs: &[&str]) {
     let _ = w.clear_metric("af_run_active");
     for b in BACKENDS {
         let _ = w.set_metric("af_backend_waiting", &[("backend", b)], 0.0);
+        let _ = w.set_line_tokens_per_minute(b, 0.0);
     }
     let station = if stopped { STATION_STOPPED } else { STATION_IDLE };
-    let _ = w.set_station("controller", station, &floor_label_controller(None, 0));
+    let _ = w.set_station("controller", station, &floor_label_controller_at(None, 0, now));
     let word = activity::word(code).unwrap_or("idle");
     let _ = w.set_station("validator", station, &floor_label_validator(word, None));
     let _ = w.release();
@@ -394,10 +404,14 @@ impl Core {
         let _ = self.writer.release();
     }
 
-    /// Rewrites every live run's counters and activity, and the backends' waiting counts.
+    /// Rewrites every live run's counters and activity, every backend's line as the sum over its
+    /// live runs (0 with none), the backends' waiting counts, and the controller's label with the
+    /// time of the write.
     fn write_live(&mut self, now: u64) {
         self.writer.hold();
-        let mut backend_tpm: BTreeMap<&str, f64> = BTreeMap::new();
+        let label = floor_label_controller_at(Some(&self.item), 0, now);
+        let _ = self.writer.set_station("controller", STATION_WORKING, &label);
+        let mut backend_tpm: BTreeMap<&str, f64> = BACKENDS.iter().map(|b| (*b, 0.0)).collect();
         for (rig, live) in &self.live {
             let c = &live.reader.counters;
             let rig = rig.as_str();
