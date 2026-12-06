@@ -250,6 +250,10 @@ catalog_version: 1
 
 # Decision record, @RIG@
 
+## Design problem
+
+Double a number without overflow, `PLAN.md:1`.
+
 ## Cues
 
 The text says to double the number, `PLAN.md:1`.
@@ -282,11 +286,12 @@ EOF
   done
   mkdir -p "$out/$root/book"
   {
-    printf '# Day 5: Doubling\n\n## Part 1\n\nDoubling is a shift.\n\n'
+    printf '# Day 5: Doubling\n\n## Part 1\n\n### The design problem\n\nDoubling is a shift.\n\n'
     printf '%s\n' '```mermaid' 'flowchart LR' '  A[input] --> B[double] --> C[answer]' '```' ''
     if [ ! -f "$F/exp-one-diagram" ]; then
       printf '%s\n' '```mermaid' 'flowchart TD' '  X[read] --> Y[print]' '```' ''
     fi
+    printf '### How the rigs differ\n\nThey differ.\n\n'
     printf '%s\n' "$links"
     if [ -f "$F/exp-broken-link" ]; then printf '\n[gone](missing-chapter.md)\n'; fi
   } > "$out/$root/book/day-05.md"
