@@ -66,6 +66,19 @@ pub struct RunRecord {
     pub lines_of_code: u64,
     /// One of [`MODES`]: `live`, `backfill`, `rerun` or `dry-run`.
     pub mode: String,
+    /// SHA-256 of the recipe as written to the workspace
+    /// (docs/plan.md#prompt-layers). Absent in rows written before B-44.
+    #[serde(default)]
+    pub recipe_sha256: String,
+    /// SHA-256 of `prompts/harness/<harness>.md`.
+    #[serde(default)]
+    pub harness_adapter_sha256: String,
+    /// SHA-256 of `prompts/model/<model>.md` with its settings.
+    #[serde(default)]
+    pub model_adapter_sha256: String,
+    /// SHA-256 of the user template in `prompts/user/`.
+    #[serde(default)]
+    pub user_template_sha256: String,
 }
 
 fn one_of(field: &str, value: &str, allowed: &[&str]) -> Result<(), Error> {
@@ -361,6 +374,7 @@ mod tests {
             run_seconds: 0.0,
             lines_of_code: 10,
             mode: "live".into(),
+            ..Default::default()
         }
     }
 

@@ -22,6 +22,7 @@ pub mod mutants_weekly;
 pub mod part;
 pub mod plan;
 pub mod probe;
+pub mod prompts;
 pub mod puzzle;
 pub mod retry;
 pub mod runner;

@@ -110,6 +110,12 @@ pub struct DockerRunner {
     run_dir: Option<PathBuf>,
     memory: String,
     cpus: String,
+    /// The prompt layers' flags for the harness (docs/plan.md#prompt-layers),
+    /// placed among its own arguments.
+    layer_flags: Vec<String>,
+    /// A directory mounted read-only at [`crate::prompts::RIG_LAYERS`], holding
+    /// the file a Claude Code seat appends to its system prompt.
+    layers_dir: Option<PathBuf>,
 }
 
 impl Default for DockerRunner {
@@ -122,13 +128,22 @@ impl DockerRunner {
     /// A runner with the default limits and no run directory: it builds
     /// commands, and [`Runner::run`] refuses to start without a run directory.
     pub fn new() -> Self {
-        Self { run_dir: None, memory: "8g".into(), cpus: "6".into() }
+        Self { run_dir: None, memory: "8g".into(), cpus: "6".into(), layer_flags: Vec::new(), layers_dir: None }
     }
 
     /// A runner for one run, reading its prompt from `run_dir/prompt.md` and
     /// writing the stream to `run_dir/stream.jsonl`.
     pub fn for_run(run_dir: impl Into<PathBuf>) -> Self {
         Self { run_dir: Some(run_dir.into()), ..Self::new() }
+    }
+
+    /// The same runner, passing the harness `flags` built from the seat's
+    /// prompt layers, with `layers_dir` mounted read-only at
+    /// [`crate::prompts::RIG_LAYERS`] when a flag names a file there.
+    pub fn with_layers(mut self, flags: Vec<String>, layers_dir: Option<PathBuf>) -> Self {
+        self.layer_flags = flags;
+        self.layers_dir = layers_dir;
+        self
     }
 
     /// The argv, program first, of the rig container. The prompt goes in on
@@ -149,12 +164,20 @@ impl DockerRunner {
             argv.push("--mount".into());
             argv.push(format!("type=bind,src={},dst={RIG_PUZZLE},readonly", p.display()));
         }
+        if let Some(d) = &self.layers_dir {
+            argv.push("--mount".into());
+            argv.push(format!("type=bind,src={},dst={},readonly", d.display(), crate::prompts::RIG_LAYERS));
+        }
         argv.push("--env".into());
         argv.push(format!("{key_var}={}", spec.proxy_key));
         argv.push("--env".into());
         argv.push(format!("{url_var}={}", spec.proxy_base_url));
         argv.push(spec.image.clone());
-        argv.extend(harness_args(&spec.rig).unwrap_or_default());
+        let mut args = harness_args(&spec.rig).unwrap_or_default();
+        // Codex reads its prompt from the trailing `-`, so its flags go before it.
+        let at = if args.last().is_some_and(|a| a == "-") { args.len() - 1 } else { args.len() };
+        args.splice(at..at, self.layer_flags.iter().cloned());
+        argv.extend(args);
         argv
     }
 
