@@ -64,26 +64,25 @@ const SUITE_FILE_CAP: u64 = 1024 * 1024;
 
 /// The task contract, written to each solver workspace's `CLAUDE.md` and
 /// `AGENTS.md` so the static context matches across harnesses
-/// (docs/plan.md#task-contract). It asks for `PLAN.md` first, then red-green
+/// (docs/plan.md#task-contract). It is the same plain contract for every rig:
+/// `PLAN.md` as a design document before any code, then red-green
 /// construction, then a self-test.
 pub(crate) const CONTRACT: &str = "# Task contract
 
-Work in three phases, in this order: design and plan, then construction with red-green tests, then a self-test.
+Work in three phases, in this order: design, then construction with red-green tests, then a self-test.
 
 - Read `/puzzle/puzzle.md`. Your puzzle input is `/puzzle/input.txt`.
-- Design and plan first, before any code: write `PLAN.md` at the root of `/work`. It opens with YAML front matter holding three fields:
+- Design first, before any code: write `PLAN.md` at the root of `/work` as a design document. It opens with YAML front matter holding two fields:
   - `principle`: the core computer-science, algorithm or mathematical idea the puzzle turns on, named in a few words (for example `bottom-k selection`);
-  - `category`: exactly one of `parsing`, `simulation`, `grid`, `graph search`, `shortest path`, `dynamic programming`, `combinatorics`, `number theory`, `geometry`, `sorting and selection`, `data structures`, `string processing`, `bit manipulation`, `cycle detection`, `constraint solving` or `other`;
-  - `cues`: a list of the short phrases in the puzzle that pointed you to the principle, quoted.
-- After the front matter, `PLAN.md` has a `Reasoning` section: how you got from those cues to the principle and the design, and the alternatives you weighed. Then it gives how the input is parsed, the data structures, the algorithm and its cost at the input's size, the edge cases the text implies, and the tests to write, the puzzle's examples first.
-- For part 2, add `principle_part2` and `category_part2` to the front matter and a `Part 2` section on what changed, before touching the code.
+  - `category`: exactly one of `parsing`, `simulation`, `grid`, `graph search`, `shortest path`, `dynamic programming`, `combinatorics`, `number theory`, `geometry`, `sorting and selection`, `data structures`, `string processing`, `bit manipulation`, `cycle detection`, `constraint solving` or `other`.
+- After the front matter, `PLAN.md` gives the approach, how the input is parsed, the data structures, the algorithm and its cost at the input's size, the edge cases the text implies, and the tests to write, the puzzle's examples first.
+- For part 2, add `principle_part2` and `category_part2` to the front matter and a `Part 2` section on what changes in the design, before touching the code.
 - Then build test-first, red then green: for each test in the plan, write it, run `cargo test` and see it fail, then write the code that makes it pass.
-- Keep a running decision log in `PLAN.md`: whenever you make a choice the plan did not settle, or change course, append an entry to its `Decisions` section at that moment, not afterwards. Number the entries `D1`, `D2` and on, as headings such as `### D1: chose a heap`. Each entry says what you chose, why, what you set aside, and what made you change course if you did. Part 2 continues the same log with the next numbers.
 - When an example uses a different parameter from the real puzzle, such as a smaller grid or fewer steps, test it through a function that takes the parameter, and have the binary use the real puzzle's value.
 - Write the solution in Rust, as a binary that reads `input.txt` from its working directory and prints the answer, and nothing else, on standard output.
 - Keep your work in a cargo workspace in `/work`; a shared library goes in its `common` crate. Build exactly one binary.
 - Stay inside the workspace, using the pinned toolchain offline and only the crates already vendored in the image (`itertools`, `regex`, `rustc-hash`).
-- Then self-test: run the whole `cargo test`, run `cargo run --release` on the input and check that it prints the answer alone, and add a `Self-test` section to `PLAN.md` with what ran, how long the run took and where the work departed from the plan.
+- Then self-test: run the whole `cargo test`, run `cargo run --release` on the input and check that it prints the answer alone, and add a `Self-test` section to `PLAN.md` with what ran, how long the run took and where the work departed from the design.
 - Stop when the self-test passes.
 ";
 
