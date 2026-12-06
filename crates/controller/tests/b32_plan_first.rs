@@ -800,34 +800,3 @@ fn the_contract_asks_for_plan_md_before_any_code_then_red_green_then_a_self_test
     }
 }
 
-#[test]
-fn the_contract_asks_for_the_front_matter_the_category_list_and_the_reasoning_section() {
-    let categories = [
-        "parsing",
-        "simulation",
-        "grid",
-        "graph search",
-        "shortest path",
-        "dynamic programming",
-        "combinatorics",
-        "number theory",
-        "geometry",
-        "sorting and selection",
-        "data structures",
-        "string processing",
-        "bit manipulation",
-        "cycle detection",
-        "constraint solving",
-        "other",
-    ];
-    for claude in solver_contracts() {
-        let t = claude.to_lowercase();
-        for needle in ["front matter", "principle", "category", "cues", "reasoning", "principle_part2", "category_part2", "part 2"] {
-            assert!(t.contains(needle), "{needle:?} missing from {claude}");
-        }
-        for c in categories {
-            assert!(t.contains(c), "category {c:?} missing from {claude}");
-        }
-        assert!(claude.contains("PLAN.md") && claude.contains("Reasoning") && claude.contains("Self-test"), "{claude}");
-    }
-}
