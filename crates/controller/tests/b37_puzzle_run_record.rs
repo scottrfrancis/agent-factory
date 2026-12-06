@@ -629,7 +629,7 @@ const STRINGS: &[&str] = &[
     "issue_kind", "issue_id", "role", "started_at", "ended_at", "mode",
 ];
 const NUMBERS: &[&str] = &[
-    "wall_seconds", "model_seconds", "tokens_input", "tokens_cached", "tokens_cache_write", "tokens_output",
+    "wall_seconds", "tokens_input", "tokens_cached", "tokens_cache_write", "tokens_output",
     "tokens_reasoning", "cost_usd", "tool_calls", "test_runs", "failed_builds", "failed_attempts", "build_seconds",
     "run_seconds", "lines_of_code",
 ];
@@ -641,6 +641,11 @@ fn assert_full_record(r: &Value) {
     for k in NUMBERS {
         assert!(r[*k].as_f64().is_some_and(|v| v >= 0.0), "{k} is a non-negative number in {r}");
     }
+    // B-48: `model_seconds` is null where the harness reports no model time.
+    assert!(
+        r.get("model_seconds").is_some_and(|v| v.is_null() || v.as_f64().is_some_and(|v| v >= 0.0)),
+        "model_seconds is null or a non-negative number in {r}"
+    );
     for k in ["queue_wait_seconds", "answer", "verdict"] {
         assert!(r.get(k).is_some(), "{k} is a key of {r}");
     }
