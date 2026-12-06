@@ -123,6 +123,11 @@ pub struct RunState {
     /// budget. A `budget-out` seat is never rerun on the part, and never
     /// holds the part back from stuck while another seat can still answer.
     pub budget_out: bool,
+    /// The seat of line G dropped out (docs/plan.md#line-g-on-bladerunner14): the laptop did not
+    /// answer, the session dropped, or the run or its collect failed there. Like a `budget-out`
+    /// seat it is never rerun on the part and never holds the part back from stuck, so the other
+    /// lines go on as if it had not run.
+    pub dropout: bool,
 }
 
 /// What the controller remembers of one part between passes. The issue
@@ -195,7 +200,7 @@ pub fn plan_part(thread: &PartThread, rigs: &[String], state: &PartState, suite_
             continue;
         }
         let seen = state.rigs.get(rig).cloned().unwrap_or_default();
-        if seen.runs >= MAX_RUNS || seen.budget_out {
+        if seen.runs >= MAX_RUNS || seen.budget_out || seen.dropout {
             continue;
         }
         let rejections = thread.rejections(rig);
@@ -268,7 +273,12 @@ impl PartState {
                 })
                 .collect();
             let budget = s.budget_out.then_some(crate::budget::BUDGET_OUT);
-            serde_json::json!({ "runs": s.runs, "handled": s.handled, "answer": s.answer, "failed": failed, "budget": budget })
+            let mut seat =
+                serde_json::json!({ "runs": s.runs, "handled": s.handled, "answer": s.answer, "failed": failed, "budget": budget });
+            if s.dropout {
+                seat["dropout"] = serde_json::json!(true);
+            }
+            seat
         };
         let rigs: serde_json::Map<String, serde_json::Value> =
             self.rigs.iter().map(|(k, v)| (k.clone(), seat(v))).collect();
@@ -298,6 +308,7 @@ impl PartState {
                 })
                 .collect(),
             budget_out: s["budget"].as_str() == Some(crate::budget::BUDGET_OUT),
+            dropout: s["dropout"].as_bool().unwrap_or(false),
         };
         PartState {
             validator: seat(&v["validator"]),
@@ -403,7 +414,7 @@ pub fn plan_failure(state: &mut PartState, revised: bool) -> FailureStep {
     let reruns: Vec<RigRerun> = state
         .rigs
         .iter()
-        .filter(|(_, s)| !s.failed.is_empty() && s.runs < MAX_RUNS && !s.budget_out)
+        .filter(|(_, s)| !s.failed.is_empty() && s.runs < MAX_RUNS && !s.budget_out && !s.dropout)
         .map(|(rig, s)| RigRerun { rig: rig.clone(), cases: s.failed.clone() })
         .collect();
     if !reruns.is_empty() {
@@ -415,7 +426,7 @@ pub fn plan_failure(state: &mut PartState, revised: bool) -> FailureStep {
         return FailureStep::Rerun(reruns);
     }
 
-    if state.rigs.values().any(|s| s.runs < MAX_RUNS && !s.budget_out) {
+    if state.rigs.values().any(|s| s.runs < MAX_RUNS && !s.budget_out && !s.dropout) {
         // A rig with a run left but no failing case (its crate never
         // built, say) is not out of runs, so the part is not yet stuck. A
         // `budget-out` seat can answer nothing more, so the part waits for
@@ -1035,6 +1046,34 @@ mod plan_tests {
         s.validator.budget_out = true;
         let text = s.to_json();
         assert!(text.contains("budget-out"), "{text}");
+        assert_eq!(PartState::from_json(&text), s);
+    }
+
+    #[test]
+    fn a_dropout_seat_is_not_planned_again_rerun_or_waited_for() {
+        let t = PartThread::read(1, &[]);
+        let mut s = PartState::default();
+        s.rigs.insert("rig-b".into(), RunState { runs: 1, dropout: true, ..RunState::default() });
+        let p = plan_part(&t, &rigs(), &s, false);
+        assert_eq!(p.solvers.iter().map(|s| s.rig.as_str()).collect::<Vec<_>>(), ["rig-a"]);
+
+        let mut s = failing(&[("rig-a", Some("7"), vec![failed("01")])]);
+        s.rigs.get_mut("rig-a").unwrap().runs = MAX_RUNS;
+        let b = s.rigs.get_mut("rig-b").unwrap();
+        b.runs = 1;
+        b.dropout = true;
+        assert!(matches!(plan_failure(&mut s.clone(), false), FailureStep::Stuck(_)), "the part does not wait for the dropout");
+        s.rigs.get_mut("rig-b").unwrap().failed = vec![failed("01")];
+        assert!(matches!(plan_failure(&mut s, false), FailureStep::Stuck(_)), "nor reruns it");
+    }
+
+    #[test]
+    fn a_dropout_round_trips_and_is_written_only_when_set() {
+        let mut s = PartState::after_first_pass(&rigs());
+        assert!(!s.to_json().contains("dropout"));
+        s.rigs.get_mut("rig-b").unwrap().dropout = true;
+        let text = s.to_json();
+        assert!(text.contains("\"dropout\":true"), "{text}");
         assert_eq!(PartState::from_json(&text), s);
     }
 

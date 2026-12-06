@@ -14,7 +14,12 @@
 //!
 //! The explainer runs alongside the next puzzle (B-51): [`detached::Detached`]
 //! is the Strategy that keeps a container the pass does not wait for.
+//!
+//! Line G runs on BladeRunner14 (B-55, ADR-0014): [`remote::RemoteRunner`] is the
+//! second Strategy behind [`Runner`], driving the laptop over `ssh`, and
+//! [`af_remote`] is the forced command there, the `af-remote` binary.
 
+pub mod af_remote;
 pub mod budget;
 pub mod build;
 pub mod detached;
@@ -28,9 +33,11 @@ pub mod plan;
 pub mod probe;
 pub mod prompts;
 pub mod puzzle;
+pub mod remote;
 pub mod retry;
 pub mod runner;
 pub mod stream;
+pub mod tar;
 pub mod tower;
 pub mod transcript;
 pub mod usage;

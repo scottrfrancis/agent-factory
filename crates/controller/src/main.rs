@@ -49,7 +49,8 @@ struct Config {
     toolchain_image: String,
     puzzle_image: String,
     puzzle_toolchain_image: String,
-    /// `~/.config/agent-factory/env`: the proxy keys, `LITELLM_KEY_<NAME>`.
+    /// `~/.config/agent-factory/env`: the proxy keys, `LITELLM_KEY_<NAME>`, and line G's
+    /// `AF_REMOTE_KEY` and `AF_REMOTE_HOST`.
     env: HashMap<String, String>,
     validator_tokens: u64,
     solver_tokens: u64,
@@ -88,6 +89,12 @@ impl Config {
     /// A proxy key from the env file; an empty value counts as missing.
     fn key(&self, name: &str) -> Result<String, String> {
         self.env.get(name).filter(|v| !v.is_empty()).cloned().ok_or(format!("{name} is not set"))
+    }
+
+    /// BladeRunner14 for line G's seats: `AF_REMOTE_KEY`, the private key file, and
+    /// `AF_REMOTE_HOST`, the laptop's address, from the env file (ADR-0014).
+    fn remote_target(&self) -> Result<controller::remote::RemoteTarget, String> {
+        controller::remote::RemoteTarget::new(&self.key("AF_REMOTE_KEY")?, &self.key("AF_REMOTE_HOST")?)
     }
 }
 

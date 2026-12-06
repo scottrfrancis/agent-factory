@@ -37,6 +37,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -44,8 +45,9 @@ use std::time::{Duration, Instant};
 use acceptance::Suite;
 use controller::github::GhCli;
 use controller::prompts::{self, Fallbacks, Hashes, Layers, Role};
+use controller::remote::{self, Dropout, RemoteFacts, RemoteRunner, RemoteTarget};
 use controller::usage::{
-    HarnessVersions, Prices, RunContext, harness_version, lines_of_rust, unpriced_row, utc_rfc3339, version_line,
+    HarnessVersions, Prices, RunContext, Usage, harness_version, lines_of_rust, unpriced_row, utc_rfc3339, version_line,
 };
 use controller::{
     Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, PLAN_FILE, PartPlan, PartTower, PartState, PartThread, PlanFacts, Posted, REAL_CASE, RigRerun,
@@ -268,12 +270,45 @@ pub(crate) fn load_rigs(cfg: &Config) -> Result<RigConfig, String> {
     RigConfig::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The rigs the pass seats in Docker on dev, and a log line for each rig that the config puts
-/// on a host of its own: it waits for the remote runner (B-55) and is not seated on dev.
-fn on_dev(config: RigConfig) -> (RigConfig, Vec<String>) {
-    let (remote, dev): (Vec<Rig>, Vec<Rig>) = config.rigs.iter().cloned().partition(|r| config.host(&r.name).is_some());
-    let lines = remote.iter().map(|r| format!("{} needs the remote runner (B-55)", r.name)).collect();
-    (RigConfig { rigs: dev, hosts: Default::default() }, lines)
+/// Where a rig is seated, from its `host` in the rig config: on dev by the Docker runner, on
+/// BladeRunner14 by the remote runner (docs/plan.md#line-g-on-bladerunner14), or nowhere, for a
+/// host no runner reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    Dev,
+    Remote,
+    Unreachable,
+}
+
+fn placement(host: Option<&str>) -> Placement {
+    match host {
+        None => Placement::Dev,
+        Some(remote::HOST) => Placement::Remote,
+        Some(_) => Placement::Unreachable,
+    }
+}
+
+/// A seat's cost. A rig on a host of its own calls its model there and never through the proxy,
+/// so no key meters it and its model costs nothing (line G, ADR-0014): 0.0. Every other seat is
+/// priced from the proxy config, `litellm`, where a model it does not list is an error.
+fn seat_cost(hosted: bool, litellm: Option<&str>, model: &str, usage: &Usage) -> Result<f64, String> {
+    if hosted {
+        return Ok(0.0);
+    }
+    litellm
+        .ok_or_else(|| "no config/litellm.yaml".to_string())
+        .and_then(|t| Prices::from_litellm_yaml(t).map_err(|e| e.to_string()))
+        .and_then(|p| p.cost(model, usage).map_err(|e| e.to_string()))
+}
+
+/// Asks BladeRunner14 to stop its model once the pass's last seat of line G has ended, and logs
+/// how that went: a laptop that does not answer holds up nothing.
+fn stop_remote(cfg: &Config) {
+    let r = cfg.remote_target().and_then(|t| t.stop());
+    log(cfg, &match r {
+        Ok(()) => format!("{}: model stopped", remote::HOST),
+        Err(e) => format!("{}: model not stopped: {e}", remote::HOST),
+    });
 }
 
 /// The env-file name of a rig's proxy key.
@@ -317,19 +352,16 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
         }
         Err(e) => return Err(e),
     };
-    let (rigs, remote) = on_dev(rigs);
-    for line in &remote {
-        log(cfg, line);
-    }
     let open = issues.len() as u64;
     let versions = pass_versions(cfg);
+    let remote_used = AtomicBool::new(false);
     let mut failed = Vec::new();
     let mut pending = 0;
     for listed in issues {
         if !may_start_run(&cfg.home) {
             break;
         }
-        let Some(part) = Part::of(cfg, &listed, &rigs, &versions) else { continue };
+        let Some(part) = Part::of(cfg, &listed, &rigs, &versions, &remote_used) else { continue };
         match part.go() {
             Ok(true) => pending += 1,
             Ok(false) => {}
@@ -351,6 +383,10 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
             failed.push(e);
         }
     }
+    // One stop after the pass's last seat of line G frees the laptop's GPU.
+    if remote_used.load(Ordering::SeqCst) {
+        stop_remote(cfg);
+    }
     controller::tower::thread_pass(&cfg.home, open, pending);
     // The gate closes an issue once it accepts the part; its crates still go to main.
     if let Err(e) = closed_pass(cfg, &rigs, &versions) {
@@ -368,8 +404,10 @@ fn closed_pass(cfg: &Config, rigs: &RigConfig, versions: &PassVersions) -> Resul
     let closed = list_puzzle_issues("closed")?;
     let mut heads = None;
     let mut failed = Vec::new();
+    // A closed part starts no seat.
+    let no_remote = AtomicBool::new(false);
     for listed in closed {
-        let Some(part) = Part::of(cfg, &listed, rigs, versions) else { continue };
+        let Some(part) = Part::of(cfg, &listed, rigs, versions, &no_remote) else { continue };
         if let Err(e) = part.explain(false) {
             log(cfg, &format!("{}: explainer: {e}", part.item()));
             failed.push(e);
@@ -401,8 +439,9 @@ pub fn explainers_pass(cfg: &Config) -> Result<(), String> {
     let rigs = load_rigs(cfg)?;
     let versions = pass_versions(cfg);
     let mut failed = Vec::new();
+    let no_remote = AtomicBool::new(false);
     for listed in list_puzzle_issues("open")?.into_iter().chain(list_puzzle_issues("closed")?) {
-        let Some(part) = Part::of(cfg, &listed, &rigs, &versions) else { continue };
+        let Some(part) = Part::of(cfg, &listed, &rigs, &versions, &no_remote) else { continue };
         if let Err(e) = part.explain(false) {
             log(cfg, &format!("{}: explainer: {e}", part.item()));
             failed.push(e);
@@ -431,6 +470,12 @@ struct Seat {
     /// The commit the seat's solve branch starts from: `main` as the round
     /// found it, or for part 2 the head of the part 1 branch its crate came from.
     base: String,
+    /// The laptop a seat of line G runs on, through the remote runner; `None` on dev.
+    remote: Option<RemoteTarget>,
+    /// The harness and model adapters, which the remote runner sends in the bundle.
+    appended: Option<String>,
+    /// The model's `thinking` setting for the harness, which the remote runner sends in `seat.json`.
+    thinking: Option<String>,
 }
 
 /// One round's directories, the data repo cloned at main with its base
@@ -471,12 +516,21 @@ struct Part<'a> {
     tower: Mutex<PartTower>,
     /// The pass's harness versions, read once per harness for the pass.
     versions: &'a PassVersions,
+    /// Set once a seat of line G has started in the pass, so the pass stops the laptop's model
+    /// at its end.
+    remote_used: &'a AtomicBool,
 }
 
 impl<'a> Part<'a> {
     /// The part a listed issue asks for, or `None` (logged) for an issue
     /// that is not a valid puzzle issue from hasami.
-    fn of(cfg: &'a Config, listed: &Listed, rigs: &'a RigConfig, versions: &'a PassVersions) -> Option<Self> {
+    fn of(
+        cfg: &'a Config,
+        listed: &Listed,
+        rigs: &'a RigConfig,
+        versions: &'a PassVersions,
+        remote_used: &'a AtomicBool,
+    ) -> Option<Self> {
         let issue = match PuzzleIssue::parse_marked(&listed.author, &listed.body) {
             Ok((issue, _)) => issue,
             Err(e) => {
@@ -493,13 +547,26 @@ impl<'a> Part<'a> {
         };
         let mode = mode_of(&listed.labels, issue.dry_run_year().is_some());
         let tower = Mutex::new(PartTower::open(&cfg.home, issue.day, issue.part, issue.dry_run_year()));
-        Some(Part { cfg, number: listed.number, issue, rigs, named, mode, tower, versions })
+        Some(Part { cfg, number: listed.number, issue, rigs, named, mode, tower, versions, remote_used })
     }
 }
 
 impl Part<'_> {
     fn item(&self) -> String {
         format!("day-{:02}-part-{} (#{})", self.issue.day, self.issue.part, self.number)
+    }
+
+    /// Whether `rig` runs on BladeRunner14, through the remote runner.
+    fn hosted(&self, rig: &str) -> bool {
+        placement(self.rigs.host(rig)) == Placement::Remote
+    }
+
+    /// The dropout a seat of line G ended with, from its run directory.
+    fn dropout_of(&self, seat: &Seat) -> Option<Dropout> {
+        if !self.hosted(&seat.rig.name) {
+            return None;
+        }
+        RemoteFacts::read(&seat.run_dir).and_then(|f| f.dropout)
     }
 
     fn slug(&self) -> String {
@@ -864,11 +931,35 @@ impl Part<'_> {
                     let rig = seat.rig.name.as_str();
                     let started = Instant::now();
                     let started_at = epoch_seconds();
+                    if seat.remote.is_some() {
+                        self.remote_used.store(true, Ordering::SeqCst);
+                        lock().seat_host(rig, remote::HOST);
+                    }
                     lock().live_start(rig, now());
-                    let r = DockerRunner::for_run(&seat.run_dir)
-                        .with_layers(seat.flags.clone(), seat.layers_dir.clone())
-                        .run_observed(&spec, &limits, &mut |line| lock().live_event(rig, line, now()))
-                        .map_err(|e| e.to_string());
+                    let r = match &seat.remote {
+                        // Line G on BladeRunner14: the laptop shows up once its stream flows, and
+                        // afterwards as its dropout left it.
+                        Some(target) => {
+                            let mut first = true;
+                            let r = RemoteRunner::for_run(&seat.run_dir, target.clone())
+                                .with_layers(seat.appended.clone(), seat.thinking.clone())
+                                .run_observed(&spec, &limits, &mut |line| {
+                                    let mut t = lock();
+                                    if std::mem::take(&mut first) {
+                                        t.host_state("up", true);
+                                    }
+                                    t.live_event(rig, line, now());
+                                })
+                                .map_err(|e| e.to_string());
+                            let word = self.dropout_of(seat).map_or("up", Dropout::host_state);
+                            lock().host_state(word, false);
+                            r
+                        }
+                        None => DockerRunner::for_run(&seat.run_dir)
+                            .with_layers(seat.flags.clone(), seat.layers_dir.clone())
+                            .run_observed(&spec, &limits, &mut |line| lock().live_event(rig, line, now()))
+                            .map_err(|e| e.to_string()),
+                    };
                     // The run's start and end, for its record's wall time.
                     let ended_at = epoch_seconds().max(started_at);
                     if let Err(e) = set_time(&seat.run_dir, "started_at", started_at)
@@ -992,6 +1083,15 @@ impl Part<'_> {
     fn check_seat(&self, seat: &Seat, r: &Result<RunResult, String>, ctx: &Ctx, gh: &GhCli, state: &mut PartState) -> Checked {
         let cfg = self.cfg;
         log(cfg, &format!("{}: {} {}", self.item(), seat.rig.name, status_word(r)));
+        if let Some(d) = self.dropout_of(seat) {
+            // A dropout ends G's seat and nothing else: no answer, never rerun on the part, and
+            // the other seats go on as if it had not run (docs/plan.md#line-g-on-bladerunner14).
+            log(cfg, &format!("{}: {} dropout, {}", self.item(), seat.rig.name, d.reason()));
+            let checked = Checked { verdict: "dropout".into(), ..Checked::default() };
+            self.remember(state, &seat.rig.name, &checked);
+            state.rigs.entry(seat.rig.name.clone()).or_default().dropout = true;
+            return checked;
+        }
         if crate::refused_for_budget(&seat.run_dir) {
             // The proxy refused the run for its key's budget: the seat is
             // `budget-out` on the part, never rerun and no failure (B-41).
@@ -1093,6 +1193,9 @@ impl Part<'_> {
                     layers_dir: None,
                     recipe: String::new(),
                     base: self.branch_base(ctx, name)?.0,
+                    remote: None,
+                    appended: None,
+                    thinking: None,
                 };
                 let failed = examples_failed(&state.rigs.get(name).map(|s| s.failed.clone()).unwrap_or_default());
                 let verdict = match self.comment_consensus(&seat, None, ctx, gh, &answer, &failed) {
@@ -1297,10 +1400,24 @@ impl Part<'_> {
         let cfg = self.cfg;
         let (day, part) = (self.issue.day, self.issue.part);
         let Some(rig) = self.rigs.rigs.iter().find(|r| r.name == name) else { return Ok(None) };
-        let key = match cfg.key(&key_name(name)) {
-            Ok(k) => k,
-            Err(e) => {
-                log(cfg, &format!("{}: {name} not started: {e}", self.item()));
+        // A rig on BladeRunner14 needs the laptop's key and address, and no proxy key.
+        let (key, remote) = match placement(self.rigs.host(name)) {
+            Placement::Dev => match cfg.key(&key_name(name)) {
+                Ok(k) => (k, None),
+                Err(e) => {
+                    log(cfg, &format!("{}: {name} not started: {e}", self.item()));
+                    return Ok(None);
+                }
+            },
+            Placement::Remote => match cfg.remote_target() {
+                Ok(t) => (String::new(), Some(t)),
+                Err(e) => {
+                    log(cfg, &format!("{}: {name} not started: {e}", self.item()));
+                    return Ok(None);
+                }
+            },
+            Placement::Unreachable => {
+                log(cfg, &format!("{}: {name} not started: no runner reaches its host", self.item()));
                 return Ok(None);
             }
         };
@@ -1338,7 +1455,8 @@ impl Part<'_> {
         feedback.push_str(extra);
         let prompt = layers.user_prompt(self.year(), day, part, feedback.trim());
         let run = state.rigs.get(name).map_or(1, |s| s.runs);
-        Ok(Some(self.seat(rig.clone(), false, run, ws, &ctx.puzzle, &ctx.records, key, cfg.solver_tokens, &prompt, ctx.ts, &layers, &base)?))
+        let seat = self.seat(rig.clone(), false, run, ws, &ctx.puzzle, &ctx.records, key, cfg.solver_tokens, &prompt, ctx.ts, &layers, &base)?;
+        Ok(Some(Seat { remote, ..seat }))
     }
 
 
@@ -1447,6 +1565,14 @@ impl Part<'_> {
             layers_dir,
             recipe: layers.hashes.recipe.clone(),
             base: base.to_string(),
+            remote: None,
+            appended: layers.appended(),
+            thinking: layers
+                .settings
+                .iter()
+                .find(|(k, _)| k == "thinking")
+                .and_then(|(_, v)| v.as_str())
+                .map(str::to_string),
         })
     }
 
@@ -1716,15 +1842,17 @@ impl Part<'_> {
                 (r, u, p)
             }
         };
-        let cost = config_text(cfg, "litellm.yaml")
-            .ok_or_else(|| "no config/litellm.yaml".to_string())
-            .and_then(|t| Prices::from_litellm_yaml(&t).map_err(|e| e.to_string()))
-            .and_then(|p| p.cost(&rig.model, &priced).map_err(|e| e.to_string()));
+        // A seat of line G reports its versions from the laptop, and its row says where it ran.
+        let facts = self.hosted(&rig.name).then(|| RemoteFacts::read(&seat.run_dir).unwrap_or_default());
+        let cost = seat_cost(facts.is_some(), config_text(cfg, "litellm.yaml").as_deref(), &rig.model, &priced);
         if let Err(e) = &cost {
             log(cfg, &format!("{}: {} run not priced: {e}", self.item(), rig.name));
         }
         record.cost_usd = *cost.as_ref().unwrap_or(&0.0);
-        if matches!(rig.harness.as_str(), "pi" | "omp" | "codex") {
+        if let Some(f) = &facts {
+            // dev's puzzle image has no omp: the version is the one `af-remote versions` read.
+            record.harness_version = f.versions.as_ref().map(|v| v.omp.clone()).unwrap_or_default();
+        } else if matches!(rig.harness.as_str(), "pi" | "omp" | "codex") {
             // Their streams carry no version: the pass reads it once (B-46). A failed read
             // leaves it empty and is logged against every row it leaves empty, since the
             // seats finish in any order (B-48); the run is unaffected.
@@ -1754,6 +1882,9 @@ impl Part<'_> {
         if cost.is_err() {
             row["cost_usd"] = Value::Null;
         }
+        if let Some(f) = &facts {
+            remote_fields(&mut row, f);
+        }
         row
     }
 
@@ -1767,6 +1898,30 @@ impl Part<'_> {
             &checked.examples_failed,
         );
         append(&self.cfg.home.join("records/puzzle.jsonl"), &row.to_string())
+    }
+}
+
+/// The fields of a seat of line G's row (docs/plan.md#line-g-on-bladerunner14): where it ran, the
+/// llama.cpp image and the model file it ran on, and the container's own wall time beside dev's
+/// `wall_seconds`. A dropout's row says why and holds no measures: no tokens, tool calls, model
+/// time, answer or container time.
+fn remote_fields(row: &mut Value, f: &RemoteFacts) {
+    let v = f.versions.as_ref();
+    row["host"] = json!(remote::HOST);
+    row["llama_image"] = json!(v.map(|v| v.llama_image.as_str()));
+    row["model_sha256"] = json!(v.map(|v| v.model_sha256.as_str()));
+    row["container_wall_seconds"] = json!(f.container_wall_seconds);
+    if let Some(d) = f.dropout {
+        row["dropout"] = json!(d.reason());
+        for k in [
+            "tokens_input", "tokens_cached", "tokens_output", "tokens_reasoning", "tokens_cache_write", "tool_calls",
+            "test_runs", "failed_builds",
+        ] {
+            row[k] = json!(0);
+        }
+        for k in ["model_seconds", "answer", "container_wall_seconds"] {
+            row[k] = Value::Null;
+        }
     }
 }
 
@@ -2275,16 +2430,58 @@ mod tests {
     }
 
     #[test]
-    fn a_rig_with_a_host_is_not_seated_on_dev_and_is_named_for_the_log() {
-        let text = "{ rigs = { rig-a = { harness = \"pi\", model = \"coder\", provider = \"litellm\" }, rig-g = { harness = \"omp\", model = \"m\", provider = \"llama\", host = \"bladerunner\" }, rig-h = { harness = \"omp\", model = \"m\", provider = \"llama\", host = \"other\" } } }";
-        let (dev, remote) = on_dev(RigConfig::parse(text).unwrap());
-        let names: Vec<&str> = dev.rigs.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, ["rig-a"]);
-        assert_eq!(remote, ["rig-g needs the remote runner (B-55)", "rig-h needs the remote runner (B-55)"]);
-        let all = RigConfig::parse("{ rigs = { rig-a = { harness = \"pi\", model = \"coder\", provider = \"litellm\" } } }").unwrap();
-        let (dev, remote) = on_dev(all.clone());
-        assert_eq!(dev, all, "a config without a host is seated whole");
-        assert!(remote.is_empty());
+    fn a_rig_on_bladerunner_goes_to_the_remote_runner_and_another_host_to_none() {
+        assert_eq!(placement(None), Placement::Dev);
+        assert_eq!(placement(Some("bladerunner")), Placement::Remote);
+        assert_eq!(placement(Some("other")), Placement::Unreachable);
+        let cfg = RigConfig::parse("{ rigs = { rig-g = { harness = \"omp\", model = \"m\", provider = \"llama\", host = \"bladerunner\" } } }").unwrap();
+        assert_eq!(placement(cfg.host("rig-g")), Placement::Remote);
+    }
+
+    const LITELLM: &str = "model_list:\n  - model_name: priced\n    litellm_params:\n      model: anthropic/priced\n    model_info:\n      input_cost_per_token: 0.5\n      output_cost_per_token: 1.0\n";
+
+    #[test]
+    fn a_hosted_seat_costs_nothing_even_on_a_model_the_proxy_does_not_list() {
+        let u = Usage { input: 2, output: 3, ..Usage::default() };
+        assert_eq!(seat_cost(true, Some(LITELLM), "qwen3.6-35b-a3b-mtp", &u), Ok(0.0));
+        assert_eq!(seat_cost(true, None, "qwen3.6-35b-a3b-mtp", &u), Ok(0.0));
+        assert_eq!(seat_cost(true, Some(LITELLM), "priced", &u), Ok(0.0), "its calls never reach the proxy");
+    }
+
+    #[test]
+    fn a_seat_on_the_proxy_path_is_priced_and_an_unlisted_model_is_an_error() {
+        let u = Usage { input: 2, output: 3, ..Usage::default() };
+        assert_eq!(seat_cost(false, Some(LITELLM), "priced", &u), Ok(4.0));
+        let e = seat_cost(false, Some(LITELLM), "qwen3.6-35b-a3b-mtp", &u).unwrap_err();
+        assert!(e.contains("not in the proxy config"), "{e}");
+        assert!(seat_cost(false, None, "priced", &u).is_err());
+    }
+
+    #[test]
+    fn a_dropout_row_says_why_and_holds_no_measures() {
+        let versions = remote::Versions { omp: "omp/19.1.1".into(), llama_image: remote::LLAMA_IMAGE.into(), model_sha256: "a".repeat(64) };
+        let mut row = json!({ "tokens_input": 9, "tool_calls": 2, "model_seconds": 1.5, "answer": "42", "wall_seconds": 3.0 });
+        let ran = RemoteFacts { versions: Some(versions.clone()), container_wall_seconds: Some(42.5), dropout: None };
+        remote_fields(&mut row, &ran);
+        assert_eq!(row["host"], "bladerunner");
+        assert_eq!(row["llama_image"], remote::LLAMA_IMAGE);
+        assert_eq!(row["model_sha256"], "a".repeat(64));
+        assert_eq!(row["container_wall_seconds"], 42.5);
+        assert_eq!((row["tokens_input"].clone(), row["answer"].clone()), (json!(9), json!("42")), "a run keeps its measures");
+        assert!(row.get("dropout").is_none());
+        let dropped = RemoteFacts { versions: Some(versions), container_wall_seconds: Some(1.0), dropout: Some(Dropout::CollectFailed) };
+        remote_fields(&mut row, &dropped);
+        assert_eq!(row["dropout"], "collect failed");
+        for k in ["tokens_input", "tokens_cached", "tokens_output", "tokens_reasoning", "tokens_cache_write", "tool_calls", "test_runs", "failed_builds"] {
+            assert_eq!(row[k], 0, "{k}");
+        }
+        for k in ["model_seconds", "answer", "container_wall_seconds"] {
+            assert!(row[k].is_null(), "{k}");
+        }
+        assert_eq!(row["wall_seconds"], 3.0, "dev's own wall time stays");
+        let mut bare = json!({});
+        remote_fields(&mut bare, &RemoteFacts::default());
+        assert!(bare["llama_image"].is_null() && bare["model_sha256"].is_null(), "{bare}");
     }
 
     #[test]

@@ -748,6 +748,36 @@
               "selector": "aoc_out_label",
               "text": "aoc_out_label",
               "type": "string"
+            },
+            {
+              "selector": "rig-g_state",
+              "text": "rig-g_state",
+              "type": "number"
+            },
+            {
+              "selector": "rig-g_label",
+              "text": "rig-g_label",
+              "type": "string"
+            },
+            {
+              "selector": "rig-g_tpm",
+              "text": "rig-g_tpm",
+              "type": "number"
+            },
+            {
+              "selector": "bladerunner_state",
+              "text": "bladerunner_state",
+              "type": "number"
+            },
+            {
+              "selector": "bladerunner_label",
+              "text": "bladerunner_label",
+              "type": "string"
+            },
+            {
+              "selector": "bladerunner_tpm",
+              "text": "bladerunner_tpm",
+              "type": "number"
             }
           ],
           "url_options": {
@@ -1218,6 +1248,30 @@
                     "mode": "fixed",
                     "fixed": "forward"
                   }
+                },
+                {
+                  "source": {
+                    "x": 0.7,
+                    "y": -1
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Rig G",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
                 }
               ],
               "constraint": {
@@ -1360,7 +1414,7 @@
                 "left": 66.013,
                 "right": 16.993,
                 "top": 24.5,
-                "bottom": 68.3
+                "bottom": 68.5
               }
             },
             {
@@ -1450,8 +1504,8 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 33.3,
-                "bottom": 59.5
+                "top": 32.5,
+                "bottom": 60.5
               }
             },
             {
@@ -1541,8 +1595,8 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 42.1,
-                "bottom": 50.7
+                "top": 40.5,
+                "bottom": 52.5
               }
             },
             {
@@ -1632,8 +1686,8 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 50.9,
-                "bottom": 41.9
+                "top": 48.5,
+                "bottom": 44.5
               }
             },
             {
@@ -1723,8 +1777,8 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 59.7,
-                "bottom": 33.1
+                "top": 56.5,
+                "bottom": 36.5
               }
             },
             {
@@ -1814,8 +1868,99 @@
               "placement": {
                 "left": 66.013,
                 "right": 16.993,
-                "top": 68.5,
-                "bottom": 24.3
+                "top": 64.5,
+                "bottom": 28.5
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "Rig G",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "rig-g_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "rig-g_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [
+                {
+                  "source": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "targetName": "Check",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#94a3b8"
+                  },
+                  "size": {
+                    "fixed": 1,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                },
+                {
+                  "source": {
+                    "x": -1,
+                    "y": 0
+                  },
+                  "target": {
+                    "x": 1,
+                    "y": 0
+                  },
+                  "targetName": "BladeRunner14",
+                  "path": "straight",
+                  "color": {
+                    "fixed": "#38bdf8"
+                  },
+                  "size": {
+                    "field": "rig-g_tpm",
+                    "fixed": 2,
+                    "min": 1,
+                    "max": 6
+                  },
+                  "direction": {
+                    "mode": "fixed",
+                    "fixed": "forward"
+                  }
+                }
+              ],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 66.013,
+                "right": 16.993,
+                "top": 72.5,
+                "bottom": 20.5
               }
             },
             {
@@ -2451,6 +2596,47 @@
                 "right": 70.588,
                 "top": 62.0,
                 "bottom": 29.0
+              }
+            },
+            {
+              "type": "rectangle",
+              "name": "BladeRunner14",
+              "config": {
+                "text": {
+                  "mode": "field",
+                  "field": "bladerunner_label",
+                  "fixed": ""
+                },
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": 12,
+                "align": "center",
+                "valign": "middle"
+              },
+              "background": {
+                "color": {
+                  "field": "bladerunner_state",
+                  "fixed": "#4b5563"
+                }
+              },
+              "border": {
+                "color": {
+                  "fixed": "#111827"
+                },
+                "width": 1,
+                "radius": 8
+              },
+              "connections": [],
+              "constraint": {
+                "horizontal": "scale",
+                "vertical": "scale"
+              },
+              "placement": {
+                "left": 14.379,
+                "right": 70.588,
+                "top": 73.0,
+                "bottom": 18.0
               }
             },
             {

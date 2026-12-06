@@ -14,8 +14,16 @@ use crate::thread::is_rig_name;
 pub const BACKENDS: &[&str] = &["anthropic", "studio-omlx", "devai-vllm", "devai-ollama"];
 
 /// The floor's fixed stations. Each rig and each backend is a station too, by its name.
-pub const STATIONS: &[&str] =
-    &["aoc_in", "intake", "thread", "controller", "validator", "check", "result", "proxy", "gate", "submit", "aoc_out"];
+/// `bladerunner` is BladeRunner14, the laptop that runs line G's rig and its model
+/// (docs/plan.md#line-g-on-bladerunner14).
+pub const STATIONS: &[&str] = &[
+    "aoc_in", "intake", "thread", "controller", "validator", "check", "result", "proxy", "gate", "submit", "aoc_out",
+    "bladerunner",
+];
+
+/// The laptop's words on the floor: it answered, it did not, or its own model service holds
+/// its GPU.
+pub const HOST_STATES: &[&str] = &["up", "down", "gpu busy"];
 
 /// A station's state codes: 0 idle, 1 working, 2 waiting, 3 failed, 4 stopped.
 pub const STATION_STATES: &[&str] = &["idle", "working", "waiting", "failed", "stopped"];
@@ -83,6 +91,7 @@ fn templates(station: &str) -> Vec<String> {
             "devai-vllm · {updown} · {count} waiting · {count} running · {count} queued · cache {percent}%",
         ],
         "devai-ollama" => &["devai-ollama · up · {count} waiting", "devai-ollama · down"],
+        "bladerunner" => &["BladeRunner14 · up", "BladeRunner14 · down", "BladeRunner14 · gpu busy"],
         _ => &[],
     };
     if !fixed.is_empty() {
@@ -190,6 +199,12 @@ pub fn floor_label_backend(backend: &str, up: Option<bool>, waiting: u64, vllm: 
         }
     }
     checked(backend, label)
+}
+
+/// BladeRunner14's label: `BladeRunner14 · up`, `· down` or `· gpu busy`, `state` being one of
+/// [`HOST_STATES`]; any other word gives the station's name alone.
+pub fn floor_label_bladerunner(state: &str) -> String {
+    checked("bladerunner", format!("BladeRunner14 · {state}"))
 }
 
 /// The gate's label: `Gate · hasami · {activity}`, with ` · {item}`.
@@ -478,6 +493,19 @@ mod tests {
         assert_eq!(pacific_hhmm(1_800_048_300), "13:25", "2027-01-15 21:25 UTC");
         assert_eq!(pacific_hhmm(1_815_682_020), "13:07", "2027-07-15 20:07 UTC");
         assert_eq!(pacific_hhmm(1_798_790_340), "23:59", "2027-01-01 07:59 UTC, still 2026 in Pacific time");
+    }
+
+    #[test]
+    fn bladerunner_has_its_three_words_and_carries_a_line() {
+        for w in HOST_STATES {
+            assert_eq!(floor_label_bladerunner(w), format!("BladeRunner14 · {w}"));
+            assert!(is_station_label("bladerunner", &format!("BladeRunner14 · {w}")));
+        }
+        assert_eq!(floor_label_bladerunner("asleep"), "BladeRunner14");
+        assert_eq!(station_name("bladerunner").as_deref(), Some("BladeRunner14"));
+        assert!(is_station("bladerunner") && is_line("bladerunner"));
+        assert!(!is_station_label("bladerunner", "bladerunner · omp · m · idle"), "not a rig's label");
+        assert_eq!(floor_label_rig("bladerunner", "omp", "m", "idle", None), "", "no rig takes the station's name");
     }
 
     #[test]
