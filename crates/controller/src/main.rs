@@ -302,6 +302,9 @@ fn run_rig(
         .run_observed(&spec, &limits, &mut |line| tower.borrow_mut().live_event(rig, line, now()))
         .map_err(|e| e.to_string());
     tower.borrow_mut().live_end(rig);
+    if refused_for_budget(&dir) {
+        return Err(format!("{BUDGET_OUT_ERROR} the proxy refused {rig}'s run for its key's budget"));
+    }
     result
 }
 
@@ -517,6 +520,17 @@ fn build_pass(cfg: &Config) -> Result<(), String> {
             Ok(())
         }
         BuildAction::Run { issue, id, title, spec, attempt, verdict } => {
+            // A build whose solver or validator key is spent waits, with no local failure
+            // counted, while the puzzle pass goes on (B-41).
+            let out: Vec<&str> = [("validator", "LITELLM_KEY_VALIDATOR"), ("rig-a", "LITELLM_KEY_RIG_A")]
+                .into_iter()
+                .filter(|(_, k)| !has_budget(cfg, k))
+                .map(|(seat, _)| seat)
+                .collect();
+            if !out.is_empty() {
+                log(cfg, &format!("{id} attempt {attempt}: waiting, {} for {}", controller::budget::BUDGET_OUT, out.join(" and ")));
+                return Ok(());
+            }
             let ts = now();
             let run_dir = cfg.home.join(format!("records/{id}-{attempt}-{ts}"));
             let ws = cfg.home.join(format!("work/{id}-{attempt}-{ts}"));
@@ -526,6 +540,12 @@ fn build_pass(cfg: &Config) -> Result<(), String> {
             let run = Run { cfg, issue, id: id.clone(), title, spec, attempt, verdict, tower };
             if let Err(why) = run.go(&run_dir, &ws) {
                 log(cfg, &format!("{id} attempt {attempt}: {why}"));
+                if why.starts_with(BUDGET_OUT_ERROR) {
+                    // A spent budget is no local failure and never stops the line: the build
+                    // waits for its key.
+                    let _ = fs::write(run_dir.join(controller::budget::BUDGET_OUT), format!("{why}\n"));
+                    return Ok(());
+                }
                 let _ = fs::write(run_dir.join("failed"), format!("{why}\n"));
                 // Local failures count like failed reruns: the third stops the line.
                 let n_file = cfg.home.join(format!("records/{id}.local-failures"));
@@ -547,13 +567,36 @@ fn build_pass(cfg: &Config) -> Result<(), String> {
 /// The proxy's address on dev's host, where `/key/info` answers.
 const PROXY_ON_HOST: &str = "http://127.0.0.1:4400";
 
+/// A key's `(spend, max_budget)` from the proxy's `/key/info`, or `None` when the proxy gave no
+/// answer.
+fn key_info(key: &str) -> Option<(f64, f64)> {
+    use controller::probe::{bearer, parse_key_info, probe};
+    probe(&format!("{PROXY_ON_HOST}/key/info"), &[bearer(key)]).filter(|r| r.up()).and_then(|r| parse_key_info(&r.body))
+}
+
+/// Whether the seat whose proxy key is `env_name` in the env file may start: its key has at
+/// least $0.50 left (docs/plan.md#controller, B-41). A key that is not set, or that the proxy
+/// gave no answer for, counts as having budget; a missing key is reported where it is used.
+pub(crate) fn has_budget(cfg: &Config, env_name: &str) -> bool {
+    cfg.key(env_name).map_or(true, |k| controller::budget::has_budget(key_info(&k)))
+}
+
+/// Whether the run whose files are in `run_dir` was refused by the proxy for its key's budget,
+/// as its stream or standard error says.
+pub(crate) fn refused_for_budget(run_dir: &Path) -> bool {
+    let read = |f: &str| fs::read_to_string(run_dir.join(f)).unwrap_or_default();
+    controller::budget::refused_for_budget(&read(controller::runner::STREAM_FILE), &read(controller::runner::STDERR_FILE))
+}
+
+/// The start of the error a build run returns when the proxy refused it for its budget: the
+/// build waits, with no local failure counted.
+const BUDGET_OUT_ERROR: &str = "budget-out:";
+
 /// The Control Tower's part of every pass, an idle one included: every component idle (or
 /// stopped), the floor, the backend probes and each key's spend. Best effort: a failed probe
 /// shows as a backend that is down, or as a key left out.
 fn tower_pass(cfg: &Config) {
-    use controller::probe::{
-        bearer, models_url, ollama_version_url, parse_key_info, parse_vllm_metrics, probe, vllm_metrics_url,
-    };
+    use controller::probe::{bearer, models_url, ollama_version_url, parse_vllm_metrics, probe, vllm_metrics_url};
     let mut seats: Vec<(String, String, String)> = puzzle_pass::load_rigs(cfg)
         .map(|c| c.rigs.into_iter().map(|r| (r.name, r.harness, r.model)).collect())
         .unwrap_or_default();
@@ -561,11 +604,29 @@ fn tower_pass(cfg: &Config) {
         seats.push(("rig-a".into(), "claude-code".into(), SOLVER_MODEL.into()));
     }
     let names: Vec<&str> = seats.iter().map(|(r, _, _)| r.as_str()).collect();
+
+    // Each key's spend, for the proxy's station and for the seats whose key is spent.
+    let mut p = controller::tower::Probed::default();
+    for name in std::iter::once("validator").chain(names.iter().copied()) {
+        let Ok(key) = cfg.key(&puzzle_pass::key_name(name)) else { continue };
+        if let Some((spend, budget)) = key_info(&key) {
+            p.keys.push((name.to_string(), spend, budget));
+        }
+    }
+
     controller::tower::idle_pass(&cfg.home, &names);
     let floor: Vec<(&str, &str, &str)> = seats.iter().map(|(r, h, m)| (r.as_str(), h.as_str(), m.as_str())).collect();
     controller::tower::floor_pass(&cfg.home, &floor);
+    // A seat whose key is spent shows as stopped, labelled `budget-out` (B-41).
+    let spent = |name: &str| {
+        p.keys.iter().any(|(k, spend, budget)| k == name && !controller::budget::has_budget(Some((*spend, *budget))))
+    };
+    let out: Vec<(&str, &str, &str)> = std::iter::once(("validator", "claude-code", VALIDATOR_MODEL))
+        .chain(floor.iter().copied())
+        .filter(|(name, _, _)| spent(name))
+        .collect();
+    controller::tower::budget_out_pass(&cfg.home, &out);
 
-    let mut p = controller::tower::Probed::default();
     if let Some(base) = cfg.env.get("OMLX_BASE_URL").filter(|v| !v.is_empty()) {
         let headers: Vec<String> = cfg.env.get("OMLX_API_KEY").filter(|v| !v.is_empty()).map(|k| bearer(k)).into_iter().collect();
         p.omlx_up = Some(probe(&models_url(base), &headers).is_some_and(|r| r.up()));
@@ -577,13 +638,6 @@ fn tower_pass(cfg: &Config) {
     }
     if let Some(base) = cfg.env.get("OLLAMA_BASE_URL").filter(|v| !v.is_empty()) {
         p.ollama_up = Some(probe(&ollama_version_url(base), &[]).is_some_and(|r| r.up()));
-    }
-    for name in std::iter::once("validator").chain(names.iter().copied()) {
-        let Ok(key) = cfg.key(&puzzle_pass::key_name(name)) else { continue };
-        let info = probe(&format!("{PROXY_ON_HOST}/key/info"), &[bearer(&key)]).filter(|r| r.up());
-        if let Some((spend, budget)) = info.and_then(|r| parse_key_info(&r.body)) {
-            p.keys.push((name.to_string(), spend, budget));
-        }
     }
     controller::tower::backends_pass(&cfg.home, &p);
     controller::tower::items_pass(&cfg.home);

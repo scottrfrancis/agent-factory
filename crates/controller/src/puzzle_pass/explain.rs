@@ -63,6 +63,12 @@ impl Part<'_> {
         self.cfg.home.join("state").join(format!("explainer-{}.json", self.slug()))
     }
 
+    /// The state file that says the part's explanation is missing while the
+    /// explainer's key is spent.
+    fn explanation_missing_path(&self) -> PathBuf {
+        self.cfg.home.join("state").join(format!("explanation-missing-{}.json", self.slug()))
+    }
+
     /// `2026`, or `dryrun/YYYY` for a dry run: where the part's crates and book sit.
     fn book_root(&self) -> String {
         match self.issue.dry_run_year() {
@@ -94,6 +100,22 @@ impl Part<'_> {
                 return Ok(());
             }
         };
+        let missing = self.explanation_missing_path();
+        if !crate::has_budget(cfg, explainer::KEY_ENV) {
+            // With the explainer out, the explanation is recorded as missing, and it runs on a
+            // later pass once the key has budget again (B-41).
+            log(cfg, &format!("{}: explainer not started, {}: the explanation is missing", self.item(), controller::budget::BUDGET_OUT));
+            if !missing.is_file() {
+                let row = json!({
+                    "kind": "explainer", "issue": self.number, "day": self.issue.day, "part": self.issue.part,
+                    "status": controller::budget::BUDGET_OUT, "explanation": "missing", "ended": now(),
+                });
+                write_atomic(&missing, &row.to_string())?;
+                append(&cfg.home.join("records/explainer.jsonl"), &row.to_string())?;
+            }
+            return Ok(());
+        }
+        let _ = fs::remove_file(&missing);
         let ts = now();
         let work = cfg.home.join(format!("work/{}-explain-{ts}", self.slug()));
         let _ = fs::remove_dir_all(&work);
@@ -174,7 +196,9 @@ impl Part<'_> {
             .iter()
             .map(|n| {
                 let s = state.rigs.get(n).cloned().unwrap_or_default();
-                if s.runs == 0 || plan.solvers.iter().any(|p| &p.rig == n) || reruns.contains(n) {
+                // A `budget-out` seat starts nothing more on the part, so its line has ended.
+                let running = s.runs == 0 || plan.solvers.iter().any(|p| &p.rig == n) || reruns.contains(n);
+                if running && !s.budget_out {
                     LineState::Running
                 } else if s.answer.is_some() && s.failed.is_empty() {
                     LineState::Passed

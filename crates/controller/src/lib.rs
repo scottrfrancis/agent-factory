@@ -12,6 +12,7 @@
 //! changed (the [`mutation`] module). The binary in `main.rs` wires
 //! the real `gh`, Docker and clock into these pieces.
 
+pub mod budget;
 pub mod build;
 pub mod error;
 pub mod explainer;

@@ -91,6 +91,26 @@ pub fn floor_pass(home: &Path, rigs: &[(&str, &str, &str)]) {
     let _ = w.release();
 }
 
+/// Shows each seat in `seats`, as `(name, harness, model)`, whose proxy key is spent as stopped,
+/// labelled `budget-out` (docs/plan.md#controller, B-41). The name `validator` is the
+/// validator's station. Runs after [`floor_pass`], whose idle labels it replaces.
+pub fn budget_out_pass(home: &Path, seats: &[(&str, &str, &str)]) {
+    if seats.is_empty() {
+        return;
+    }
+    let mut w = StatusWriter::new(&home.join(STATUS_DIR), "dev");
+    w.hold();
+    for (seat, harness, model) in seats {
+        let label = if *seat == "validator" {
+            factory_core::status::floor_label_validator_budget_out()
+        } else {
+            factory_core::status::floor_label_rig_budget_out(seat, harness, model)
+        };
+        let _ = w.set_station(seat, STATION_STOPPED, &label);
+    }
+    let _ = w.release();
+}
+
 /// Writes the thread station, `Issue thread · {open} open`, and the result station,
 /// `Result comment · {pending} pending`, from a puzzle pass's issues.
 pub fn thread_pass(home: &Path, open: u64, pending: u64) {
@@ -704,6 +724,20 @@ mod backend_tests {
         assert!(s.contains("studio-omlx · down · 0 waiting") && s.contains("\"studio-omlx_state\": 3"), "{s}");
         assert!(s.contains("devai-vllm · up · 0 waiting · 2 running · 1 queued · cache 13%"), "{s}");
         assert!(s.contains("anthropic · 0 waiting"), "{s}");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_budget_out_seat_shows_stopped_and_labelled() {
+        let home = std::env::temp_dir().join(format!("controller-budget-out-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        floor_pass(&home, &[("rig-a", "pi", "coder"), ("rig-b", "pi", "claude-opus-5-5")]);
+        budget_out_pass(&home, &[("rig-b", "pi", "claude-opus-5-5"), ("validator", "claude-code", "claude-sonnet-5-5")]);
+        let s: Value = serde_json::from_str(&fs::read_to_string(home.join("status/status.json")).unwrap()).unwrap();
+        assert_eq!(s["floor"]["rig-b_state"], 4, "{s}");
+        assert_eq!(s["floor"]["rig-b_label"], "rig-b · pi · claude-opus-5-5 · budget-out", "{s}");
+        assert_eq!(s["floor"]["validator_label"], "Validator · budget-out", "{s}");
+        assert_eq!(s["floor"]["rig-a_state"], 0, "{s}");
         let _ = fs::remove_dir_all(&home);
     }
 }
