@@ -65,12 +65,12 @@ fn the_container_starts_claude_code_on_fable_with_the_explainers_key() {
         "http://proxy:4000",
         Path::new("/ev"),
         Path::new("/out"),
+        Path::new("/run/prompt.md"),
     );
-    assert!(
-        argv.windows(2).any(|w| w[0] == "--model" && w[1] == "claude-fable-5-2"),
-        "no `--model claude-fable-5-2` in {argv:?}"
-    );
-    assert!(!argv.iter().any(|a| a == "claude-sonnet-5-5"), "Sonnet is still named in {argv:?}");
+    // B-51 runs Claude Code inside one `sh -c '...'` argument, so the model is checked on the joined line.
+    let line = argv.join(" ");
+    assert!(line.contains("--model claude-fable-5-2"), "no `--model claude-fable-5-2` in {argv:?}");
+    assert!(!line.contains("claude-sonnet-5-5"), "Sonnet is still named in {argv:?}");
     assert!(argv.iter().any(|a| a == "ANTHROPIC_API_KEY=sk-explainer-made-up"), "the key is not passed in {argv:?}");
 }
 
