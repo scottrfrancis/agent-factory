@@ -77,7 +77,7 @@ fn decision(with_plan_check: bool) -> String {
     if with_plan_check {
         s.push_str(PLAN_CHECK);
     }
-    for h in ["Cues", "Design decisions", "Alternatives", "Departures", "Tests and self-test", "Limits"] {
+    for h in ["Design problem", "Cues", "Design decisions", "Alternatives", "Departures", "Tests and self-test", "Limits"] {
         s.push_str(&format!("\n## {h}\n\nThe rig read the text (`T2`) and built it (`src/main.rs:2`).\n"));
     }
     s
@@ -94,7 +94,7 @@ fn repo(with_plan_check: bool) -> PathBuf {
     }
     write(&root, "2026/book/README.md", "# Book\n");
     let m = "```mermaid\nflowchart TD\n  A --> B\n```\n\n";
-    write(&root, "2026/book/day-03.md", &format!("# Day 3\n\n## Part 1\n\nText.\n\n{m}{m}"));
+    write(&root, "2026/book/day-03.md", &format!("# Day 3\n\n## Part 1\n\n### The design problem\n\nText.\n\n{m}{m}### How the rigs differ\n\nThey differ.\n"));
     root
 }
 

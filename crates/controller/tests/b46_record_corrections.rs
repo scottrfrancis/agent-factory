@@ -288,6 +288,15 @@ const YAML: &str = "model_list:
       cache_read_input_token_cost: 0.0000001
       cache_creation_input_token_cost: 0.0000025
 
+  - model_name: claude-fable-5-2
+    litellm_params:
+      model: anthropic/claude-fable-5-2
+    model_info:
+      input_cost_per_token: 0.000008
+      output_cost_per_token: 0.00004
+      cache_read_input_token_cost: 0.0000002
+      cache_creation_input_token_cost: 0.00001
+
   - model_name: coder
     litellm_params:
       model: openai/coder
@@ -369,6 +378,7 @@ fn the_explainers_row_is_priced_from_its_stream_at_its_models_prices() {
     assert_eq!(row.tokens_output, 8000);
     assert_eq!(row.tokens_input, 1000);
     assert_eq!(row.tokens_cached, 30000);
-    assert!(close(row.cost_usd, 1000.0 * 2e-6 + 8000.0 * 1e-5 + 30000.0 * 1e-7 + 200.0 * 2.5e-6), "{}", row.cost_usd);
+    // B-52: the explainer runs on Fable 5.2, priced from its entry.
+    assert!(close(row.cost_usd, 1000.0 * 8e-6 + 8000.0 * 4e-5 + 30000.0 * 2e-7 + 200.0 * 1e-5), "{}", row.cost_usd);
     assert!(row.cost_usd > 0.0 && (row.wall_seconds - 600.0).abs() < 1e-9);
 }

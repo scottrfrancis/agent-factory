@@ -12,7 +12,7 @@
 //!
 //! * The explainer container is a `docker run` whose environment holds `ANTHROPIC_API_KEY` set to
 //!   the value of `LITELLM_KEY_EXPLAINER` from `~/.config/agent-factory/env` (the world sets it
-//!   to `key-explainer`), and whose argv runs `claude` with `--model claude-sonnet-5-5`. The
+//!   to `key-explainer`), and whose argv runs `claude` with `--model claude-fable-5-2` (B-52). The
 //!   container is detached (B-51), so its prompt is the run's `prompt.md`, mounted read-only at
 //!   `/prompt.md`.
 //! * The rigs' evidence is one read-only bind mount at `/evidence`
@@ -250,6 +250,10 @@ catalog_version: 1
 
 # Decision record, @RIG@
 
+## Design problem
+
+Double a number without overflow, `PLAN.md:1`.
+
 ## Cues
 
 The text says to double the number, `PLAN.md:1`.
@@ -282,11 +286,12 @@ EOF
   done
   mkdir -p "$out/$root/book"
   {
-    printf '# Day 5: Doubling\n\n## Part 1\n\nDoubling is a shift.\n\n'
+    printf '# Day 5: Doubling\n\n## Part 1\n\n### The design problem\n\nDoubling is a shift.\n\n'
     printf '%s\n' '```mermaid' 'flowchart LR' '  A[input] --> B[double] --> C[answer]' '```' ''
     if [ ! -f "$F/exp-one-diagram" ]; then
       printf '%s\n' '```mermaid' 'flowchart TD' '  X[read] --> Y[print]' '```' ''
     fi
+    printf '### How the rigs differ\n\nThey differ.\n\n'
     printf '%s\n' "$links"
     if [ -f "$F/exp-broken-link" ]; then printf '\n[gone](missing-chapter.md)\n'; fi
   } > "$out/$root/book/day-05.md"
@@ -978,7 +983,7 @@ fn a_part_whose_every_line_has_ended_starts_one_explainer_container_with_its_key
     assert!(line.split_whitespace().any(|t| t == "-d") && !line.contains("--rm"), "{line}");
     assert!(line.contains("dst=/prompt.md,readonly"), "the prompt is a read-only file: {line}");
     assert!(line.contains("ANTHROPIC_API_KEY=key-explainer"), "its own proxy key: {line}");
-    assert!(line.contains("claude") && line.contains("--model claude-sonnet-5-5"), "Claude Code on Sonnet 5.5: {line}");
+    assert!(line.contains("claude") && line.contains("--model claude-fable-5-2"), "Claude Code on Fable 5.2: {line}");
     assert!(line.contains("--output-format stream-json"), "{line}");
     assert!(line.contains("dst=/evidence,readonly"), "the evidence is read-only: {line}");
     assert!(line.contains("dst=/out") && !line.contains("dst=/out,readonly"), "a writable output directory: {line}");

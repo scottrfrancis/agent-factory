@@ -31,11 +31,22 @@ const YEAR: u16 = 2026;
 pub const DECISION_FILE: &str = "DECISION.md";
 
 /// The headings every decision record holds, at any level.
-pub const REQUIRED_SECTIONS: [&str; 7] =
-    [PLAN_CHECK, "Cues", "Design decisions", "Alternatives", "Departures", "Tests and self-test", "Limits"];
+pub const REQUIRED_SECTIONS: [&str; 8] = [
+    PLAN_CHECK,
+    DESIGN_PROBLEM,
+    "Cues",
+    "Design decisions",
+    "Alternatives",
+    "Departures",
+    "Tests and self-test",
+    "Limits",
+];
 
 /// The plan check's heading in a decision record (B-45).
 pub const PLAN_CHECK: &str = "Plan check";
+
+/// The design problem as the rig framed it, after the plan check (B-52).
+pub const DESIGN_PROBLEM: &str = "Design problem";
 
 /// The sections of a rig's `PLAN.md` that the plan check marks one by one.
 pub const PLAN_SECTIONS: [&str; 5] = ["Approach", "Input", "Data structures", "Algorithm", "Edge cases"];
@@ -53,6 +64,11 @@ pub const PLAN_CHECK_FIELDS: [&str; 6] = [
 
 /// The front matter keys every decision record holds.
 pub const REQUIRED_FIELDS: [&str; 3] = ["principle", "category", "catalog_version"];
+
+/// The headings each part's section of a chapter holds, at any level (B-52):
+/// the design problem the part poses, before the principle, and how the rigs'
+/// designs differ, at the end.
+pub const CHAPTER_SECTIONS: [&str; 2] = ["The design problem", "How the rigs differ"];
 
 /// The least number of Mermaid diagrams in each part's section of a chapter.
 pub const MIN_DIAGRAMS: usize = 2;
@@ -133,7 +149,10 @@ pub fn prompt_in(root: &str, day: u8, part: u8, rigs: &[&str]) -> String {
          `Reported:`, beside each departure the check finds, with any the build left unreported as a bullet \
          beginning `Unreported:`, each with its pointers.\n\
          - `Gaps`: one bullet per gap in the plan, a choice the builder had to make that the plan left open.\n\n\
-         After the plan check, the body has these headings: `Cues` (what the rig took from the puzzle), \
+         After the plan check comes the heading `{DESIGN_PROBLEM}`: the problem as this rig framed it, from its plan \
+         and its transcript, with the forces it named, such as the input's size, the cost that rules out the \
+         obvious approach and the cases the examples leave out, and the options it saw, each with its pointer.\n\n\
+         After the design problem, the body has these headings: `Cues` (what the rig took from the puzzle), \
          `Design decisions`, `Alternatives` (what it weighed and why it set them aside), `Departures` (where its \
          work left its PLAN.md), `Tests and self-test` (with their results) and `Limits` (what the evidence does \
          not show, such as reasoning a transcript withheld).\n\n\
@@ -144,23 +163,32 @@ pub fn prompt_in(root: &str, day: u8, part: u8, rigs: &[&str]) -> String {
          list under `Limits` any reason the evidence does not show, rather than guess.\n\n\
          ## The chapter\n\n\
          Write the `Part {part}` section of `{chapter}` from the decision records alone, like a computer-science \
-         textbook, and never quote the puzzle. Teach the principle first, in general: what it is, a small worked \
-         example and its cost. Then show how the puzzle poses the principle, and present each rig's design as a \
-         worked variation drawn from its plan: its data structures, its algorithm and cost, and the run's lines \
-         of code, tokens, time and result, side by side in a table. Set the rigs' plan checks side by side in one \
-         more table: sections followed and departed, planned tests found, tests added beyond the plan, unreported \
-         departures and gaps. Say where the rigs read the puzzle differently. Cross-reference \
-         earlier chapters that share the principle or the category, with relative links.\n\n\
+         textbook, and never quote the puzzle. Open the section with the heading `{problem}`: the problem the \
+         part poses to any designer, its forces, the realistic designs with their costs, and what decides between \
+         them. Then teach the principle in general: what it is, a small worked example and its cost. After that, \
+         show how the puzzle poses the principle, and present each rig's design as a worked variation drawn from \
+         its plan: its data structures, its algorithm and cost, and the run's lines of code, tokens, time and \
+         result, side by side in a table. Set the rigs' plan checks side by side in one more table: sections \
+         followed and departed, planned tests found, tests added beyond the plan, unreported departures and gaps. \
+         Cross-reference earlier chapters that share the principle or the category, with relative links.\n\n\
          Diagrams carry as much of the explanation as they can: put at least {MIN_DIAGRAMS} ```mermaid diagram \
          blocks in the section, for the algorithm's steps or states, the data structures, and the path from input \
-         to answer.\n",
-        sections = PLAN_SECTIONS.join("`, `")
+         to answer.\n\n\
+         Close the section with the heading `{differ}`: where the rigs read the puzzle differently, where their \
+         designs split and at which decision, the cue in the puzzle or the plan each rig took, what the split cost \
+         or bought in time, tokens, lines of code and correctness, and which differences trace to the harness or \
+         the model.\n",
+        sections = PLAN_SECTIONS.join("`, `"),
+        problem = CHAPTER_SECTIONS[0],
+        differ = CHAPTER_SECTIONS[1],
     ));
     if part == 2 {
-        p.push_str(
+        p.push_str(&format!(
             "\nThis is Part 2: keep the Part 1 section, and add a Part 2 section that shows how the second part \
-             extended the principle and how each rig changed its design, with its own diagrams.\n",
-        );
+             extended the principle and how each rig changed its design, with its own diagrams and its own `{}` and \
+             `{}` headings.\n",
+            CHAPTER_SECTIONS[0], CHAPTER_SECTIONS[1]
+        ));
     }
     p.push_str(&format!(
         "\nFinally, list the chapter in `{toc}`, the table of contents, by day and under its category.\n"
@@ -398,6 +426,22 @@ fn diagrams_by_part(text: &str) -> BTreeMap<u8, usize> {
     out
 }
 
+/// The headings in each `Part N` section of a chapter, in lower case and
+/// outside fences, other than the `Part N` headings themselves.
+fn headings_by_part(text: &str) -> BTreeMap<u8, Vec<String>> {
+    let mut out: BTreeMap<u8, Vec<String>> = BTreeMap::new();
+    let mut current = None;
+    for h in prose_lines(text).filter_map(heading) {
+        if let Some(p) = part_heading(h) {
+            current = Some(p);
+            out.entry(p).or_default();
+        } else if let Some(p) = current {
+            out.entry(p).or_default().push(h.to_lowercase());
+        }
+    }
+    out
+}
+
 /// Does the plan check apply to a rig's `PLAN.md`? It holds the work against
 /// a design document written under the plain contract (B-43). A crate with no
 /// `PLAN.md` has nothing to check against, and a plan that keeps B-38's
@@ -409,8 +453,8 @@ pub fn plan_check_applies(plan: &str) -> bool {
 
 /// The coverage check: each rig's decision record holds every required
 /// section and front matter field, and the chapter has a `Part N` section for
-/// each part up to `part`, each with at least two Mermaid diagrams. An empty
-/// vector is a pass.
+/// each part up to `part`, each with at least two Mermaid diagrams and its own
+/// [`CHAPTER_SECTIONS`] headings. An empty vector is a pass.
 pub fn check_coverage(root: &Path, year: u16, day: u8, part: u8, rigs: &[&str]) -> Vec<String> {
     let mut problems = Vec::new();
     for rig in rigs {
@@ -447,6 +491,7 @@ pub fn check_coverage(root: &Path, year: u16, day: u8, part: u8, rigs: &[&str]) 
         Err(_) => problems.push(format!("no chapter at {chapter}")),
         Ok(text) => {
             let counts = diagrams_by_part(&text);
+            let headings = headings_by_part(&text);
             for p in 1..=part {
                 match counts.get(&p) {
                     None => problems.push(format!("{chapter} has no Part {p} section")),
@@ -454,6 +499,12 @@ pub fn check_coverage(root: &Path, year: u16, day: u8, part: u8, rigs: &[&str]) 
                         "{chapter}: Part {p} holds {n} mermaid diagrams, fewer than {MIN_DIAGRAMS}"
                     )),
                     Some(_) => {}
+                }
+                let Some(found) = headings.get(&p) else { continue };
+                for section in CHAPTER_SECTIONS {
+                    if !found.iter().any(|h| *h == section.to_lowercase()) {
+                        problems.push(format!("{chapter}: Part {p} lacks the heading {section}"));
+                    }
                 }
             }
         }
@@ -711,8 +762,8 @@ pub fn crate_readme(rig: &str, day: u8) -> String {
     )
 }
 
-/// The explainer's model: Sonnet 5.5, the validator's, which no solver uses.
-pub const MODEL: &str = "claude-sonnet-5-5";
+/// The explainer's model: Fable 5.2, which no other seat uses (B-52).
+pub const MODEL: &str = "claude-fable-5-2";
 
 /// The explainer's rig name in the run record.
 pub const RIG: &str = "explainer";
@@ -954,6 +1005,26 @@ mod tests {
         let c = diagrams_by_part(text);
         assert_eq!(c.get(&1), Some(&1));
         assert_eq!(c.get(&2), Some(&1));
+    }
+
+    #[test]
+    fn a_heading_counts_for_its_own_part_only_and_never_inside_a_fence() {
+        let text = "# Day 3\n## Early\n## Part 1\n### The Design Problem\n```text\n## How the rigs differ\n```\n\
+                    ## Part 2: more\n#### How the rigs differ ##\n";
+        let h = headings_by_part(text);
+        assert_eq!(h.get(&1), Some(&vec!["the design problem".to_string()]));
+        assert_eq!(h.get(&2), Some(&vec!["how the rigs differ".to_string()]));
+        assert_eq!(h.len(), 2, "a heading before any part counts for none: {h:?}");
+    }
+
+    #[test]
+    fn the_part_two_prompt_asks_for_its_own_design_problem_and_differences() {
+        let p = prompt(3, 2, &["alpha"]);
+        let part2 = p.split_once("This is Part 2").expect("the Part 2 paragraph").1;
+        for h in CHAPTER_SECTIONS {
+            assert!(part2.contains(&format!("`{h}`")), "{h} missing from the Part 2 paragraph:\n{part2}");
+        }
+        assert!(!prompt(3, 1, &["alpha"]).contains("This is Part 2"));
     }
 
     #[test]

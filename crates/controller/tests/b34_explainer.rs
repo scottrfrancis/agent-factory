@@ -76,7 +76,7 @@ fn decision(extra: &str, skip: Option<&str>) -> String {
     let mut s = String::from(
         "---\nprinciple: \"bottom-k selection\"\ncategory: sorting and selection\ncatalog_version: 1\n---\n\n# Decision record\n",
     );
-    for h in ["Cues", "Design decisions", "Alternatives", "Departures", "Tests and self-test", "Limits"] {
+    for h in ["Design problem", "Cues", "Design decisions", "Alternatives", "Departures", "Tests and self-test", "Limits"] {
         if Some(h) == skip {
             continue;
         }
@@ -94,7 +94,7 @@ fn mermaid(n: usize) -> String {
 
 fn chapter(part1_diagrams: usize, link: &str) -> String {
     format!(
-        "# Day 3\n\n## Part 1\n\nSelection. See [the contents](README.md) and [day 2]({link}).\n\n{}",
+        "# Day 3\n\n## Part 1\n\n### The design problem\n\nSelection. See [the contents](README.md) and [day 2]({link}).\n\n{}### How the rigs differ\n\nThey differ.\n\n",
         mermaid(part1_diagrams)
     )
 }
@@ -292,10 +292,10 @@ fn a_part_with_fewer_than_two_diagrams_fails_coverage() {
 fn part_two_needs_its_own_section_and_diagrams() {
     let root = good_repo();
     assert!(!check_coverage(&root, 2026, 3, 2, &RIGS).is_empty(), "no Part 2 section yet");
-    let two = format!("{}## Part 2\n\nExtended.\n\n{}", chapter(2, "day-02.md"), mermaid(1));
+    let two = format!("{}## Part 2\n\n### The design problem\n\nExtended.\n\n{}### How the rigs differ\n\nThey differ.\n", chapter(2, "day-02.md"), mermaid(1));
     write(&root, "2026/book/day-03.md", &two);
     assert!(!check_coverage(&root, 2026, 3, 2, &RIGS).is_empty(), "one diagram in part 2");
-    let ok = format!("{}## Part 2\n\nExtended.\n\n{}", chapter(2, "day-02.md"), mermaid(2));
+    let ok = format!("{}## Part 2\n\n### The design problem\n\nExtended.\n\n{}### How the rigs differ\n\nThey differ.\n", chapter(2, "day-02.md"), mermaid(2));
     write(&root, "2026/book/day-03.md", &ok);
     assert_eq!(check_coverage(&root, 2026, 3, 2, &RIGS), Vec::<String>::new());
 }
@@ -303,7 +303,7 @@ fn part_two_needs_its_own_section_and_diagrams() {
 #[test]
 fn diagrams_of_part_two_do_not_make_up_part_one() {
     let root = good_repo();
-    let text = format!("{}## Part 2\n\nExtended.\n\n{}", chapter(1, "day-02.md"), mermaid(3));
+    let text = format!("{}## Part 2\n\n### The design problem\n\nExtended.\n\n{}### How the rigs differ\n\nThey differ.\n", chapter(1, "day-02.md"), mermaid(3));
     write(&root, "2026/book/day-03.md", &text);
     assert!(!check_coverage(&root, 2026, 3, 2, &RIGS).is_empty());
 }
