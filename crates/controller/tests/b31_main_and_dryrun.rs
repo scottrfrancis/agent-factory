@@ -829,7 +829,9 @@ fn every_finished_rigs_crate_and_record_are_pushed_to_a_branch_a_failing_one_inc
 
     let rigs = rig_names();
     assert_eq!(rigs.len(), 3, "the tests assume the three rigs of config/rigs.toml");
-    let commented: Vec<String> = w.new_results().iter().map(|r| r.rig.clone()).collect();
+    // The two agreeing lines are commented in the order their seats end, so the names are sorted.
+    let mut commented: Vec<String> = w.new_results().iter().map(|r| r.rig.clone()).collect();
+    commented.sort();
     assert_eq!(
         commented,
         vec!["rig-a".to_string(), "rig-b".to_string()],
