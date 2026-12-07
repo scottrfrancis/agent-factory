@@ -767,9 +767,11 @@ fn committed_rows(w: &World) -> Vec<serde_json::Value> {
 }
 
 fn committed_row_of(w: &World, rig: &str) -> serde_json::Value {
+    // A rig that ran twice has a row on each run's branch: the newest run's row wins.
     committed_rows(w)
         .into_iter()
-        .find(|r| r["rig"] == rig && r["role"] == "solver")
+        .filter(|r| r["rig"] == rig && r["role"] == "solver")
+        .max_by_key(|r| r["run"].as_u64().unwrap_or(0))
         .unwrap_or_else(|| panic!("no committed row for {rig}"))
 }
 
@@ -1231,4 +1233,54 @@ fn on_a_rerun_each_line_inside_the_bounds_is_commented_on_its_own_and_one_outsid
     constant(&w, "rig-b", "30");
     w.run_ok(&[]);
     assert_eq!(commented_rigs(&w), ["rig-b"], "42 is out of the bounds, 30 is inside: {}", w.log("controller.log"));
+}
+
+// ---- a lone passer ----------------------------------------------------------------------------
+
+#[test]
+fn a_lone_round_1_passer_is_commented_with_a_consensus_row_when_another_line_prints_its_answer_in_round_2() {
+    let mut w = World::new("joined-passer");
+    live_issue(&mut w);
+    behave(&w, "rig-a", DOUBLE);
+    behave(&w, "rig-b", WRONG);
+    behave(&w, "rig-c", CRASH_ON_REAL);
+    behave_run(&w, "rig-b", 2, DOUBLE);
+    w.run_ok(&[]);
+    assert!(commented_rigs(&w).is_empty(), "round 1: rig-a passes alone: {:?}", w.new_results());
+    next_second();
+    w.run_ok(&[]);
+
+    assert_eq!(commented_rigs(&w), ["rig-a", "rig-b"], "{}", w.log("controller.log"));
+    assert_eq!(w.posted_by_program(), 2);
+    let a = result_of(&w, "rig-a");
+    let b = result_of(&w, "rig-b");
+    assert_eq!(a.answer.as_deref(), Some("42"));
+    assert_eq!(b.answer.as_deref(), Some("42"));
+    assert!(a.branch.ends_with("-r1"), "rig-a is commented from its round-1 branch: {}", a.branch);
+    assert!(b.branch.ends_with("-r2"), "rig-b is commented from its round-2 seat: {}", b.branch);
+    assert_consensus_row(&w, "rig-a");
+    assert_consensus_row(&w, "rig-b");
+}
+
+#[test]
+fn a_lone_passer_with_no_partner_is_commented_stuck_once_and_no_answer_is_commented() {
+    let mut w = World::new("lone-stuck");
+    live_issue(&mut w);
+    behave(&w, "rig-a", DOUBLE);
+    constant(&w, "rig-b", "7");
+    constant(&w, "rig-c", "9");
+    for _ in 0..8 {
+        next_second();
+        w.run_ok(&[]);
+        if !stuck_comments(&w).is_empty() {
+            break;
+        }
+    }
+    assert_eq!(stuck_comments(&w).len(), 1, "stuck once every line is out of runs: {}", w.log("controller.log"));
+    next_second();
+    w.run_ok(&[]);
+    next_second();
+    w.run_ok(&[]);
+    assert_eq!(stuck_comments(&w).len(), 1, "and never again");
+    assert!(commented_rigs(&w).is_empty(), "no answer reached the gate: {:?}", w.new_results());
 }
