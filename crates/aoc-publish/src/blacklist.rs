@@ -13,13 +13,18 @@
 //! consecutive non-blank lines of `input.txt`, trimmed. A line holds another
 //! when it contains it, so a line in quotes, ending in a `\n\` continuation
 //! or behind a comment marker still counts.
+//!
+//! Since B-67, [`Check`] names the check a line's code failed, so the line
+//! can be withheld and named on the scoreboard, and [`Cache`] hands the same
+//! pages and input to the [`Redactor`] that scrubs the markdown.
 
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
 use crate::Error;
-use crate::filter::check_bytes;
+use crate::filter::contains_answer;
+use crate::redact::Redactor;
 
 /// What published code must not hold. [`Blacklist::answers`] holds only the
 /// accepted answers, as the filter checked before B-62.
@@ -53,6 +58,69 @@ impl Blacklist {
     /// [`Error::Cache`] when the cache holds neither page or no input, so the
     /// check cannot pass for want of them.
     pub fn read(cache_dir: &Path, answers: &[String]) -> Result<Blacklist, Error> {
+        Cache::read(cache_dir).map(|cache| cache.blacklist(answers))
+    }
+
+    /// The first check `bytes` fail: an accepted answer anywhere, an example
+    /// block or a run of the input.
+    pub(crate) fn find(&self, bytes: &[u8]) -> Option<Check> {
+        if contains_answer(bytes, &self.answers) {
+            return Some(Check::Answer);
+        }
+        let text = String::from_utf8_lossy(bytes);
+        let lines: Vec<&str> = text.lines().collect();
+        if self.examples.iter().any(|block| holds(&lines, block)) {
+            return Some(Check::ExampleBlock);
+        }
+        let mut runs = self.input.windows(INPUT_RUN).filter(|run| run.iter().all(|l| !l.is_empty()));
+        runs.any(|run| holds(&lines, run)).then_some(Check::InputRun)
+    }
+
+    /// Fails with [`Error::Leak`] when `bytes` hold an accepted answer, an
+    /// example block or a run of the input. The message names `what`, never
+    /// what leaked.
+    pub(crate) fn check(&self, what: &str, bytes: &[u8]) -> Result<(), Error> {
+        let Some(check) = self.find(bytes) else { return Ok(()) };
+        let found = match check {
+            Check::Answer => "an accepted answer",
+            Check::ExampleBlock => "an example block of the puzzle",
+            Check::InputRun => "a run of the puzzle input",
+        };
+        Err(Error::Leak(format!("{found} appears in {what}")))
+    }
+}
+
+/// The check a published text failed, named as the scoreboard names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    Answer,
+    ExampleBlock,
+    InputRun,
+}
+
+impl Check {
+    /// `answer`, `example-block` or `input-run`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Check::Answer => "answer",
+            Check::ExampleBlock => "example-block",
+            Check::InputRun => "input-run",
+        }
+    }
+}
+
+/// The day's puzzle as the intake caches it: its pages and its input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cache {
+    pub pages: Vec<String>,
+    pub input: String,
+}
+
+impl Cache {
+    /// Reads `page-part1.html`, `page-part2.html` and `input.txt` from
+    /// `cache_dir`. Fails with [`Error::Cache`] when it holds neither page or
+    /// no input, so no check can pass for want of them.
+    pub fn read(cache_dir: &Path) -> Result<Cache, Error> {
         let mut pages = Vec::new();
         for name in ["page-part1.html", "page-part2.html"] {
             pages.extend(read_cached(&cache_dir.join(name))?);
@@ -62,25 +130,22 @@ impl Blacklist {
         }
         let input = read_cached(&cache_dir.join("input.txt"))?
             .ok_or_else(|| Error::Cache(format!("no cached input in {}", cache_dir.display())))?;
-        let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
-        Ok(Blacklist::new(answers, &pages, &input))
+        Ok(Cache { pages, input })
     }
 
-    /// Fails with [`Error::Leak`] when `bytes` hold an accepted answer, an
-    /// example block or a run of the input. The message names `what`, never
-    /// what leaked.
-    pub(crate) fn check(&self, what: &str, bytes: &[u8]) -> Result<(), Error> {
-        check_bytes(what, bytes, &self.answers)?;
-        let text = String::from_utf8_lossy(bytes);
-        let lines: Vec<&str> = text.lines().collect();
-        if self.examples.iter().any(|block| holds(&lines, block)) {
-            return Err(Error::Leak(format!("an example block of the puzzle appears in {what}")));
-        }
-        let mut runs = self.input.windows(INPUT_RUN).filter(|run| run.iter().all(|l| !l.is_empty()));
-        if runs.any(|run| holds(&lines, run)) {
-            return Err(Error::Leak(format!("a run of the puzzle input appears in {what}")));
-        }
-        Ok(())
+    /// The black list for code: `answers`, this puzzle's examples and input.
+    pub fn blacklist(&self, answers: &[String]) -> Blacklist {
+        Blacklist::new(answers, &self.page_texts(), &self.input)
+    }
+
+    /// The redaction rules for markdown: `answers`, this puzzle's examples,
+    /// input and prose.
+    pub fn redactor(&self, answers: &[String]) -> Redactor {
+        Redactor::new(answers, &self.page_texts(), &self.input)
+    }
+
+    fn page_texts(&self) -> Vec<&str> {
+        self.pages.iter().map(String::as_str).collect()
     }
 }
 
@@ -102,7 +167,7 @@ const BLOCK_OPEN: &str = "<pre><code>";
 const BLOCK_CLOSE: &str = "</code>";
 
 /// The example blocks of a puzzle page.
-fn example_blocks(html: &str) -> Vec<Vec<String>> {
+pub(crate) fn example_blocks(html: &str) -> Vec<Vec<String>> {
     let mut blocks = Vec::new();
     let mut rest = html;
     while let Some(open) = rest.find(BLOCK_OPEN) {
@@ -136,7 +201,7 @@ fn untag(html: &str) -> String {
 }
 
 /// Decodes `&lt;`, `&gt;` and `&amp;` in one pass, so `&amp;lt;` is `&lt;`.
-fn decode(text: &str) -> String {
+pub(crate) fn decode(text: &str) -> String {
     const ENTITIES: [(&str, char); 3] = [("&lt;", '<'), ("&gt;", '>'), ("&amp;", '&')];
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -216,6 +281,27 @@ mod tests {
             assert!(m.contains("src/f.rs"), "{m}");
             assert!(!m.contains("x &lt; y") && !m.contains("a1"), "{m}");
         }
+    }
+
+    #[test]
+    fn each_check_has_the_name_the_scoreboard_gives_it_and_find_names_the_first_failed() {
+        let names = [Check::Answer, Check::ExampleBlock, Check::InputRun].map(Check::name);
+        assert_eq!(names, ["answer", "example-block", "input-run"]);
+        let b = Blacklist::new(&["4001111".into()], &[PAGE], "a1\nb2\nc3\n");
+        assert_eq!(b.find(b"clean"), None);
+        assert_eq!(b.find(b"x &lt; y\n\nz > 1\n4001111"), Some(Check::Answer));
+        assert_eq!(b.find(b"x &lt; y\n\nz > 1\na1\nb2\nc3\n"), Some(Check::ExampleBlock));
+        assert_eq!(b.find(b"a1\nb2\nc3\n"), Some(Check::InputRun));
+    }
+
+    #[test]
+    fn the_cache_gives_the_black_list_and_the_redactor_the_same_puzzle() {
+        let cache = Cache { pages: vec![PAGE.to_string()], input: "a1\nb2\nc3\n".into() };
+        assert!(leaks(&cache.blacklist(&["777".into()]), "777"));
+        assert!(leaks(&cache.blacklist(&[]), "x &lt; y\n\nz > 1\n"));
+        assert!(leaks(&cache.blacklist(&[]), "a1\nb2\nc3\n"));
+        let r = cache.redactor(&["777".into()]);
+        assert_eq!(r.redact("777\nx &lt; y\n\nz > 1\na1\nb2\nc3\n").0, "[answer]\n[puzzle example removed]\n[input removed]\n[input removed]\n[input removed]\n");
     }
 
     fn tmp(name: &str) -> PathBuf {

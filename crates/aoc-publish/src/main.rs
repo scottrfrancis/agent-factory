@@ -4,12 +4,14 @@
 //! It reads the day from what the factory keeps: each line's newest run
 //! record on the data repo's `main` and the answers hasami's ledger records
 //! as accepted. It writes the scoreboard with answers to the data repo, and
-//! opens the day's PR in the public repo through the filter with every `src/`
-//! of each passing line `config/publish.toml` names and the scoreboard
-//! without answers. The filter checks the code against the answers and
-//! against the day's puzzle pages and input in the cache; a day whose cache
-//! holds no page or no input fails. It prints one validated word: the
-//! outcome, `usage`, `leak` or `failed`.
+//! opens the day's PR in the public repo, from `publish/day-DD-full`, with
+//! what B-67 publishes: every `src/` and the redacted design files of each
+//! line `config/publish.toml` names that has a crate, passing or not, the
+//! redacted book chapter, the day's run records without answers, and the
+//! scoreboard without answers, naming each line withheld for a leak in its
+//! code. The checks read the day's puzzle pages and input in the cache; a
+//! day whose cache holds no page or no input fails. It prints one validated
+//! word: the outcome, `usage`, `leak` or `failed`.
 //!
 //! Environment, from `~/.config/agent-factory/env`: `AOC_DATA_DIR` (a
 //! checkout of the data repo), `AF_PUBLIC_DIR` (a checkout of the public
@@ -26,8 +28,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aoc_publish::{
-    Blacklist, Config, DayRuns, Error, Outcome, PUBLIC_REPO, PublicRepo, Request, Solution, branch_name, parse_lines,
-    pr_open_or_merged, run_with, screen, write_board,
+    Cache, Config, DayRuns, Error, Outcome, PUBLIC_REPO, Publication, PublicRepo, Request, branch_name, parse_lines,
+    pr_open_or_merged, run_publication, write_board,
 };
 
 fn main() -> ExitCode {
@@ -86,22 +88,12 @@ fn publish(request: Request) -> Result<Outcome, Error> {
     let data = Git { checkout: PathBuf::from(env("AOC_DATA_DIR")?) };
     data.git(&["pull", "--ff-only", "--quiet"])?;
     let runs = DayRuns::read(&data.checkout, day, &ledger)?;
-    let cache = af.join("cache/aoc/2026").join(format!("day-{day:02}"));
-    let black = Blacklist::read(&cache, &runs.accepted_answers())?;
+    let cache = Cache::read(&af.join("cache/aoc/2026").join(format!("day-{day:02}")))?;
 
-    // Every src/ of each passing named line. A publication the filter would
+    // Every named line's code and design files, the chapter, the records and
+    // the board, read and checked in memory. A publication the filter would
     // refuse writes nothing, private or public.
-    let solutions: Vec<Solution> = runs
-        .passing()
-        .into_iter()
-        .filter(|rig| lines.contains(rig))
-        .map(|rig| {
-            let crate_dir = data.checkout.join("2026/rigs").join(&rig).join(format!("day-{day:02}"));
-            Solution { rig, crate_dir }
-        })
-        .collect();
-    let board = runs.render(false);
-    screen(day, &solutions, &board, &black)?;
+    let publication = Publication::assemble(day, &data.checkout, &lines, &runs, &cache)?;
     // The day's PR state is read before either repo is written, so a state
     // the check does not know fails the run with nothing pushed.
     let checked = Checked { repo: &public, exists: public.pr_exists(&branch_name(day))? };
@@ -116,13 +108,13 @@ fn publish(request: Request) -> Result<Outcome, Error> {
         data.git(&["push", "--quiet"])?;
     }
 
-    // The public side, through the filter.
-    run_with(&checked, &config, now, day, &solutions, &board, &black)
+    // The public side, already through the filter.
+    run_publication(&checked, &config, now, &publication)
 }
 
 /// The public repo with its PR check already answered, a Proxy over [`Git`]:
 /// [`publish`] reads the day's PR state before it writes anything, and
-/// [`run_with`] gets that answer without asking `gh` a second time.
+/// [`run_publication`] gets that answer without asking `gh` a second time.
 struct Checked<'a> {
     repo: &'a Git,
     exists: bool,
