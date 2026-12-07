@@ -1,14 +1,17 @@
 //! The data-diode filter: only `src/` trees and the public scoreboard pass,
-//! and nothing passes if any accepted answer appears in it. A rig's crate is
-//! often a Cargo workspace, so every `src/` below the crate passes at its
-//! path, such as `common/src/` and `day04/src/`. The filter never enters a
-//! directory named `vendor`, `target` or `tests`, at any depth.
+//! and nothing passes if what would pass holds anything on the [`Blacklist`].
+//! A rig's crate is often a Cargo workspace, so every `src/` below the crate
+//! passes at its path, such as `common/src/` and `day04/src/`. The filter
+//! never enters a directory named `vendor`, `target` or `tests`, at any depth.
+//! Each `.rs` file passes without its `#[cfg(test)]` items, and a file that
+//! only `#[cfg(test)]` declarations reach does not pass (B-62).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::{Error, check_day};
+use crate::strip::{ModDecl, strip};
+use crate::{Blacklist, Error, check_day};
 
 /// One passing rig crate: a full crate directory from the private data repo,
 /// a single crate or a Cargo workspace.
@@ -34,13 +37,7 @@ pub(crate) fn check_text(what: &str, text: &str, answers: &[String]) -> Result<(
     check_bytes(what, text.as_bytes(), answers)
 }
 
-/// Copies every `src/` directory under each solution's crate to
-/// `out/2026/day-NN/<rig>/<path below the crate>` and writes `scoreboard` to
-/// `out/2026/day-NN/scoreboard.md`, nothing else. Symlinks are skipped,
-/// never followed, and [`SKIPPED_DIRS`] are never entered. A crate with no
-/// file under a `src/` is refused. Every file is read and checked before any
-/// is written, so a leak leaves nothing under `out`. Returns the published
-/// paths, relative to `out`, sorted.
+/// [`stage_with`] against only the accepted answers.
 pub fn stage(
     day: u8,
     solutions: &[Solution],
@@ -48,12 +45,53 @@ pub fn stage(
     answers: &[String],
     out: &Path,
 ) -> Result<Vec<PathBuf>, Error> {
+    stage_with(day, solutions, scoreboard, &Blacklist::answers(answers), out)
+}
+
+/// Copies every `src/` directory under each solution's crate to
+/// `out/2026/day-NN/<rig>/<path below the crate>` and writes `scoreboard` to
+/// `out/2026/day-NN/scoreboard.md`, nothing else. Symlinks are skipped,
+/// never followed, and [`SKIPPED_DIRS`] are never entered. Each `.rs` file is
+/// copied without its `#[cfg(test)]` items, and a file only they declare is
+/// left out. A crate with no file under a `src/`, a `.rs` file that is not
+/// UTF-8 and a test item that never closes are refused. Every copied file is
+/// checked against `black`, and the scoreboard and paths against its
+/// answers, before any is written, so a refusal leaves nothing under `out`.
+/// Returns the published paths, relative to `out`, sorted.
+pub fn stage_with(
+    day: u8,
+    solutions: &[Solution],
+    scoreboard: &str,
+    black: &Blacklist,
+    out: &Path,
+) -> Result<Vec<PathBuf>, Error> {
+    let files = gather(day, solutions, scoreboard, black)?;
+    if let Err(e) = write_all(out, &files) {
+        let _ = fs::remove_dir_all(out.join(format!("2026/day-{day:02}")));
+        return Err(e);
+    }
+    Ok(files.keys().map(PathBuf::from).collect())
+}
+
+/// Refuses what [`stage_with`] would refuse, writing nothing, so the helper
+/// can stop before it writes the private side.
+pub fn screen(day: u8, solutions: &[Solution], scoreboard: &str, black: &Blacklist) -> Result<(), Error> {
+    gather(day, solutions, scoreboard, black).map(|_| ())
+}
+
+/// What [`stage_with`] publishes, read and checked in memory: each path
+/// relative to `out`, with `/`, and its contents.
+fn gather(
+    day: u8,
+    solutions: &[Solution],
+    scoreboard: &str,
+    black: &Blacklist,
+) -> Result<BTreeMap<String, Vec<u8>>, Error> {
     check_day(day)?;
     let day_dir = format!("2026/day-{day:02}");
 
-    // Relative path (with `/`) to contents, all gathered before writing.
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    check_text("the scoreboard", scoreboard, answers)?;
+    check_text("the scoreboard", scoreboard, &black.answers)?;
     files.insert(format!("{day_dir}/scoreboard.md"), scoreboard.as_bytes().to_vec());
 
     let mut seen = Vec::new();
@@ -76,20 +114,70 @@ pub fn stage(
         if found.is_empty() {
             return Err(Error::Solution(format!("{} has no file under a src/", s.crate_dir.display())));
         }
-        for (rel, path) in found {
-            let bytes = fs::read(&path).map_err(|e| Error::Io(format!("reading {}: {e}", path.display())))?;
+        for (rel, bytes) in publishable(found)? {
             let published = format!("{day_dir}/{}/{rel}", s.rig);
-            check_text(&format!("the path {published}"), &format!("{}/{rel}", s.rig), answers)?;
-            check_bytes(&published, &bytes, answers)?;
+            check_text(&format!("the path {published}"), &format!("{}/{rel}", s.rig), &black.answers)?;
+            black.check(&published, &bytes)?;
             files.insert(published, bytes);
         }
     }
+    Ok(files)
+}
 
-    if let Err(e) = write_all(out, &files) {
-        let _ = fs::remove_dir_all(out.join(&day_dir));
-        return Err(e);
+/// Reads one crate's `found` files and returns what of them may pass: each
+/// `.rs` file without its `#[cfg(test)]` items, and no file that only test
+/// code declares.
+fn publishable(found: Vec<(String, PathBuf)>) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let mut files = Vec::new();
+    let mut decls = Vec::new();
+    for (rel, path) in found {
+        let bytes = fs::read(&path).map_err(|e| Error::Io(format!("reading {}: {e}", path.display())))?;
+        if !rel.ends_with(".rs") {
+            files.push((rel, bytes));
+            continue;
+        }
+        let src = String::from_utf8(bytes).map_err(|_| Error::Solution(format!("{} is not UTF-8", path.display())))?;
+        let stripped = strip(&src)
+            .map_err(|_| Error::Solution(format!("{}: a #[cfg(test)] item never closes", path.display())))?;
+        decls.push((rel.clone(), stripped.mods));
+        files.push((rel, stripped.text.into_bytes()));
     }
-    Ok(files.keys().map(PathBuf::from).collect())
+    let left_out = test_only(&decls);
+    files.retain(|(rel, _)| !left_out.contains(rel));
+    Ok(files)
+}
+
+/// The files that only test code declares: each is the target of a
+/// `#[cfg(test)]` declaration, or of a declaration in a file that is itself
+/// test-only, and of no other. `decls` holds each `.rs` file's declarations.
+fn test_only(decls: &[(String, Vec<ModDecl>)]) -> BTreeSet<String> {
+    let mut left_out = BTreeSet::new();
+    loop {
+        let mut test = BTreeSet::new();
+        let mut plain = BTreeSet::new();
+        for (file, mods) in decls {
+            let dir = module_dir(file);
+            for m in mods {
+                let set = if m.test || left_out.contains(file) { &mut test } else { &mut plain };
+                let base = format!("{dir}/{}", m.path.join("/"));
+                set.insert(format!("{base}.rs"));
+                set.insert(format!("{base}/mod.rs"));
+            }
+        }
+        let next: BTreeSet<String> = test.difference(&plain).cloned().collect();
+        if next == left_out {
+            return left_out;
+        }
+        left_out = next;
+    }
+}
+
+/// The directory where a file's `mod NAME;` declarations find their files:
+/// its own for a crate root or a `mod.rs`, else one named after the file.
+fn module_dir(file: &str) -> String {
+    let (dir, name) = file.rsplit_once('/').unwrap_or(("", file));
+    let root = matches!(name, "lib.rs" | "main.rs" | "mod.rs") || format!("/{dir}").ends_with("/src/bin");
+    if root { dir.to_string() } else { format!("{dir}/{}", name.trim_end_matches(".rs")) }
 }
 
 /// Directories the filter never enters: vendored crates, build output and
@@ -254,6 +342,123 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, Error::Leak(_)), "{err:?}");
         assert!(staged(&out).is_empty());
+    }
+
+    fn put_text(root: &Path, rel: &str, text: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+
+    fn sol(rig: &str, crate_dir: PathBuf) -> Solution {
+        Solution { rig: rig.into(), crate_dir }
+    }
+
+    #[test]
+    fn test_items_leave_rs_files_only_and_an_answer_inside_one_does_not_leak() {
+        let c = tmp("strip-crate");
+        put_text(&c, "src/main.rs", "fn main() {}\n#[cfg(test)]\nmod tests {\n    const A: &str = \"4001111\";\n}\n");
+        put_text(&c, "src/notes.txt", "#[cfg(test)]\nmod tests {}\n");
+        let out = tmp("strip-out");
+        stage(4, &[sol("rig-a", c)], "board\n", &["4001111".into()], &out).unwrap();
+        let read = |rel: &str| fs::read_to_string(out.join("2026/day-04/rig-a").join(rel)).unwrap();
+        assert_eq!(read("src/main.rs"), "fn main() {}\n");
+        assert_eq!(read("src/notes.txt"), "#[cfg(test)]\nmod tests {}\n");
+    }
+
+    #[test]
+    fn a_test_item_that_never_closes_or_a_source_that_is_not_utf8_refuses_the_publication() {
+        let c = tmp("unclosed-crate");
+        put_text(&c, "src/main.rs", "fn main() {}\n");
+        put_text(&c, "src/lib.rs", "#[cfg(test)]\nmod tests {\n");
+        let out = tmp("unclosed-out");
+        let err = stage(4, &[sol("rig-a", c)], "board\n", &[], &out).unwrap_err();
+        assert!(matches!(err, Error::Solution(_)), "{err:?}");
+        assert!(staged(&out).is_empty());
+        let c = tmp("latin1-crate");
+        fs::create_dir_all(c.join("src")).unwrap();
+        fs::write(c.join("src/main.rs"), b"// caf\xe9\nfn main() {}\n").unwrap();
+        let err = stage(4, &[sol("rig-a", c)], "board\n", &[], &out).unwrap_err();
+        assert!(matches!(err, Error::Solution(_)), "{err:?}");
+        assert!(staged(&out).is_empty());
+    }
+
+    #[test]
+    fn a_file_that_only_cfg_test_declarations_reach_is_left_out() {
+        let a = tmp("decl-a");
+        for (rel, text) in [
+            ("w/src/lib.rs", "#[cfg(test)]\nmod tests;\nmod foo;\n#[cfg(test)]\nmod both;\nmod inline {\n    #[cfg(test)]\n    mod deep;\n}\n"),
+            ("w/src/main.rs", "mod both;\n"),
+            ("w/src/both.rs", "// declared plainly in main.rs\n"),
+            ("w/src/tests.rs", "mod fixtures;\n"),
+            ("w/src/tests/fixtures.rs", "// reached only through tests.rs\n"),
+            ("w/src/foo.rs", "#[cfg(test)]\nmod helper;\n"),
+            ("w/src/foo/helper.rs", "// foo's test helper\n"),
+            ("w/src/helper.rs", "// declared by nothing\n"),
+            ("w/src/inline/deep/mod.rs", "// a mod.rs under an inline module\n"),
+            ("w/src/bin/x.rs", "#[cfg(test)]\nmod util;\nfn main() {}\n"),
+            ("w/src/bin/util.rs", "// a bin's test module\n"),
+            ("v/src/lib.rs", "mod tests;\n"),
+            ("v/src/tests.rs", "// declared without cfg(test)\n"),
+        ] {
+            put_text(&a, rel, text);
+        }
+        let b = tmp("decl-b");
+        put_text(&b, "src/bin/y.rs", "#[cfg(test)]\nmod t;\nfn main() {}\n");
+        put_text(&b, "src/bin/t.rs", "// y's test module\n");
+        put_text(&b, "src/main.rs", "fn main() {}\n");
+        let out = tmp("decl-out");
+        stage(4, &[sol("rig-a", a), sol("rig-b", b)], "board\n", &[], &out).unwrap();
+        let want = [
+            "2026/day-04/rig-a/v/src/lib.rs",
+            "2026/day-04/rig-a/v/src/tests.rs",
+            "2026/day-04/rig-a/w/src/bin/x.rs",
+            "2026/day-04/rig-a/w/src/both.rs",
+            "2026/day-04/rig-a/w/src/foo.rs",
+            "2026/day-04/rig-a/w/src/helper.rs",
+            "2026/day-04/rig-a/w/src/lib.rs",
+            "2026/day-04/rig-a/w/src/main.rs",
+            "2026/day-04/rig-b/src/bin/y.rs",
+            "2026/day-04/rig-b/src/main.rs",
+            "2026/day-04/scoreboard.md",
+        ];
+        assert_eq!(staged(&out), want);
+    }
+
+    #[test]
+    fn examples_and_input_are_checked_in_every_published_file_after_the_test_items_go() {
+        let page = "<pre><code>ex-one\nex-two\n</code></pre>";
+        let black = Blacklist::new(&[], &[page], "in-1\nin-2\nin-3\n");
+        let c = tmp("black-crate");
+        put_text(&c, "src/main.rs", "fn main() {}\n#[cfg(test)]\nmod tests {\n    // ex-one\n    // ex-two\n}\n");
+        let out = tmp("black-out");
+        stage_with(4, &[sol("rig-a", c.clone())], "board\n", &black, &out).unwrap();
+        put_text(&c, "src/example.txt", "ex-one\nex-two\n");
+        let out = tmp("black-out2");
+        let err = stage_with(4, &[sol("rig-a", c.clone())], "board\n", &black, &out).unwrap_err();
+        assert!(matches!(err, Error::Leak(_)), "{err:?}");
+        assert!(staged(&out).is_empty());
+        fs::remove_file(c.join("src/example.txt")).unwrap();
+        put_text(&c, "src/lib.rs", "// in-1\n// in-2\n// in-3\n");
+        let err = stage_with(4, &[sol("rig-a", c)], "board\n", &black, &out).unwrap_err();
+        assert!(matches!(err, Error::Leak(_)), "{err:?}");
+        // Without the cache's text, the same files pass.
+        let out = tmp("black-out3");
+        let c = tmp("black-crate");
+        put_text(&c, "src/lib.rs", "// in-1\n// in-2\n// in-3\n// ex-one\n// ex-two\n");
+        stage(4, &[sol("rig-a", c)], "board\n", &[], &out).unwrap();
+    }
+
+    #[test]
+    fn screening_refuses_what_staging_refuses() {
+        let black = Blacklist::new(&[], &["<pre><code>ex-one\nex-two\n</code></pre>"], "");
+        let c = tmp("screen-crate");
+        put_text(&c, "src/main.rs", "fn main() {}\n");
+        let sols = [sol("rig-a", c.clone())];
+        assert!(screen(4, &sols, "board\n", &black).is_ok());
+        put_text(&c, "src/lib.rs", "// ex-one\n// ex-two\n");
+        assert!(matches!(screen(4, &sols, "board\n", &black), Err(Error::Leak(_))));
+        assert!(matches!(screen(0, &sols, "board\n", &black), Err(Error::InvalidDay(0))));
     }
 
     #[test]
