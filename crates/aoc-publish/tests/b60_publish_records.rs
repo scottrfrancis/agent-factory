@@ -31,7 +31,7 @@
 //!   `2026/day-DD/<rig>/<path below the crate>`. Nothing under `vendor/` or `target/`, no
 //!   `tests/`, `Cargo.toml`, `Cargo.lock`, `PLAN.md`, `TRANSCRIPT.md` or input. `gh` is called
 //!   exactly twice: `pr list --repo scottrfrancis/agent-factory --state all --head
-//!   publish/day-DD --json number --jq length`, then `pr create --repo
+//!   publish/day-DD --json state --jq '.[].state'`, then `pr create --repo
 //!   scottrfrancis/agent-factory --base main --head publish/day-DD --title "publish: day D
 //!   solutions and scoreboard" --body-file -` with the body on standard input.
 //! * The public scoreboard lists, for every rig with records that day (named or not), its
@@ -285,7 +285,7 @@ if [ "$1" = pr ] && [ "$2" = list ]; then
     if [ "$prev" = --head ]; then head="$a"; fi
     prev="$a"
   done
-  if grep -qx -- "$head" "$dir/existing" 2>/dev/null; then echo 1; else echo 0; fi
+  if grep -qx -- "$head" "$dir/existing" 2>/dev/null; then echo OPEN; fi
   exit 0
 fi
 echo "https://example.invalid/pull/1"
@@ -481,9 +481,9 @@ fn pr_list(day: u8) -> Vec<String> {
         "--head",
         &format!("publish/day-{day:02}"),
         "--json",
-        "number",
+        "state",
         "--jq",
-        "length",
+        ".[].state",
     ]
     .iter()
     .map(|s| s.to_string())
