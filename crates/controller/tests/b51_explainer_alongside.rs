@@ -949,11 +949,12 @@ fn assert_crate_on_main(w: &World, root: &str, rigs: &[&str]) {
 
 const RIGS: [&str; 3] = ["rig-a", "rig-b", "rig-c"];
 
-/// A world with the live issue and rig-a right, rig-b wrong, rig-c crashing on the real input.
+/// A world with the live issue and rig-a and rig-b right, rig-c crashing on the real input (B-59: two lines must print an answer).
 fn live_world(name: &str) -> World {
     let mut w = World::new(name);
     live_issue(&mut w);
-    behave(&w, "rig-b", WRONG);
+    // B-59: an answer ships only when two lines print it, so rig-b agrees with rig-a.
+    behave(&w, "rig-b", "read n < input.txt; echo $((n * 2))");
     behave(&w, "rig-c", CRASH_ON_REAL);
     w
 }

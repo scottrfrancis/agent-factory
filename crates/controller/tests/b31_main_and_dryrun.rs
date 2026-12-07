@@ -823,14 +823,20 @@ fn assert_crate_on_main(w: &World, root: &str, rigs: &[&str]) {
 fn every_finished_rigs_crate_and_record_are_pushed_to_a_branch_a_failing_one_included() {
     let mut w = World::new("push-all");
     live_issue(&mut w);
-    behave(&w, "rig-b", WRONG);
+    // B-59: rig-b prints the right answer too, so two lines agree and the gate gets it.
     behave(&w, "rig-c", CRASH_ON_REAL);
     w.run_ok(&[]);
 
     let rigs = rig_names();
     assert_eq!(rigs.len(), 3, "the tests assume the three rigs of config/rigs.toml");
-    let commented: Vec<String> = w.new_results().iter().map(|r| r.rig.clone()).collect();
-    assert_eq!(commented, vec!["rig-a".to_string()], "only the answer that reaches the gate is commented");
+    // The two agreeing lines are commented in the order their seats end, so the names are sorted.
+    let mut commented: Vec<String> = w.new_results().iter().map(|r| r.rig.clone()).collect();
+    commented.sort();
+    assert_eq!(
+        commented,
+        vec!["rig-a".to_string(), "rig-b".to_string()],
+        "only the answer two lines print reaches the gate, and it is commented for each of them"
+    );
     for rig in &rigs {
         let prefix = format!("{}/", crate_path("2026", rig));
         let branches = branches_holding(&w, &prefix);
@@ -845,7 +851,7 @@ fn every_finished_rigs_crate_and_record_are_pushed_to_a_branch_a_failing_one_inc
 fn nothing_reaches_main_and_no_pr_opens_before_the_part_is_accepted() {
     let mut w = World::new("not-yet");
     live_issue(&mut w);
-    behave(&w, "rig-b", WRONG);
+    // B-59: rig-b prints the right answer too, so two lines agree and the gate gets it.
     behave(&w, "rig-c", CRASH_ON_REAL);
     let before = main_hash(&w);
     w.run_ok(&[]);
@@ -863,10 +869,10 @@ fn nothing_reaches_main_and_no_pr_opens_before_the_part_is_accepted() {
 // ---- once accepted, every rig's crate reaches main -----------------------------------------
 
 #[test]
-fn an_accepted_part_puts_every_rigs_crate_on_main_the_wrong_and_the_crashing_ones_too() {
+fn an_accepted_part_puts_every_rigs_crate_on_main_the_crashing_one_too() {
     let mut w = World::new("accepted");
     live_issue(&mut w);
-    behave(&w, "rig-b", WRONG);
+    // B-59: rig-b prints the right answer too, so two lines agree and the gate gets it.
     behave(&w, "rig-c", CRASH_ON_REAL);
     w.run_ok(&[]);
     let a = result_of(&w, "rig-a");
@@ -896,7 +902,7 @@ fn an_accepted_part_puts_every_rigs_crate_on_main_the_wrong_and_the_crashing_one
 fn a_rig_the_gate_already_merged_gets_no_second_pr_and_the_others_still_merge() {
     let mut w = World::new("gate-merged");
     live_issue(&mut w);
-    behave(&w, "rig-b", WRONG);
+    // B-59: rig-b prints the right answer too, so two lines agree and the gate gets it.
     behave(&w, "rig-c", CRASH_ON_REAL);
     w.run_ok(&[]);
     let a = result_of(&w, "rig-a");
@@ -915,7 +921,7 @@ fn a_rig_the_gate_already_merged_gets_no_second_pr_and_the_others_still_merge() 
 fn a_closed_issue_whose_part_was_accepted_still_gets_its_crates_merged_and_starts_no_run() {
     let mut w = World::new("closed-accepted");
     live_issue(&mut w);
-    behave(&w, "rig-b", WRONG);
+    // B-59: rig-b prints the right answer too, so two lines agree and the gate gets it.
     behave(&w, "rig-c", CRASH_ON_REAL);
     w.run_ok(&[]);
     let a = result_of(&w, "rig-a");
@@ -934,7 +940,7 @@ fn a_closed_issue_whose_part_was_accepted_still_gets_its_crates_merged_and_start
 fn a_second_pass_after_the_merge_opens_no_more_prs() {
     let mut w = World::new("idempotent");
     live_issue(&mut w);
-    behave(&w, "rig-b", WRONG);
+    // B-59: rig-b prints the right answer too, so two lines agree and the gate gets it.
     behave(&w, "rig-c", CRASH_ON_REAL);
     w.run_ok(&[]);
     let a = result_of(&w, "rig-a");
@@ -991,11 +997,12 @@ fn no_rig_is_merged_while_a_seat_still_runs() {
 fn a_rigs_last_branch_is_merged_after_a_rerun_and_not_an_earlier_one() {
     let mut w = World::new("rerun-last");
     live_issue(&mut w);
-    behave(&w, "rig-b", TOO_LOW_ON_REAL);
+    // B-59: an answer is commented only when two lines print it, so rig-a, rig-b and rig-c all
+    // print 42 on the first run and the gate's verdict on rig-b is the test's own.
     marker(&w, "rig-b", "run1\n");
     w.run_ok(&[]);
     let (a, b) = (result_of(&w, "rig-a"), result_of(&w, "rig-b"));
-    assert_eq!(b.answer.as_deref(), Some("41"));
+    assert_eq!(b.answer.as_deref(), Some("42"));
     let first_branch = controller::solve_branch(5, 1, "rig-b", 12, 1);
 
     // The gate calls rig-b's answer too low and accepts rig-a's. rig-b reruns.
@@ -1027,7 +1034,7 @@ fn a_dry_run_parts_crates_are_pushed_under_dryrun_and_never_under_2026_rigs() {
     let mut w = World::new("dry-push");
     seed_main(&w, &[("dryrun/2023/day-05/input.txt", "21\n")]);
     dry_issue(&mut w, 1, 12);
-    behave(&w, "rig-b", WRONG);
+    // B-59: rig-b prints the right answer too, so two lines agree and the gate gets it.
     behave(&w, "rig-c", CRASH_ON_REAL);
     w.run_ok(&[]);
 
@@ -1045,7 +1052,7 @@ fn an_accepted_dry_run_part_puts_every_crate_on_main_under_dryrun_only() {
     let mut w = World::new("dry-merge");
     seed_main(&w, &[("dryrun/2023/day-05/input.txt", "21\n")]);
     dry_issue(&mut w, 1, 12);
-    behave(&w, "rig-b", WRONG);
+    // B-59: rig-b prints the right answer too, so two lines agree and the gate gets it.
     behave(&w, "rig-c", CRASH_ON_REAL);
     w.run_ok(&[]);
     let a = result_of(&w, "rig-a");

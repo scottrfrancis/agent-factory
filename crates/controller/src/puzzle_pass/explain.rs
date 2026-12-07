@@ -34,10 +34,10 @@ use controller::explainer::{self, LineState};
 use controller::runner::{PROMPT_FILE, STDERR_FILE, STREAM_FILE};
 use controller::usage::{Prices, RunContext, utc_rfc3339};
 use controller::github::GhCli;
-use controller::{Counters, FailureStep, Github, Limits, PartState, PartThread, RunStatus, plan_failure};
+use controller::{Counters, FailureStep, Github, Limits, PartState, PartThread, RunStatus, plan_failure_with};
 use serde_json::{Value, json};
 
-use super::{DATA_REPO, Part, extract, holds, origin_solve_branches, suite_has_cases, write_atomic};
+use super::{DATA_REPO, Part, alone_to_the_gate, extract, holds, origin_solve_branches, suite_has_cases, write_atomic};
 use crate::{NETWORK, PROXY_IN_NETWORK, append, git, log, now, sh};
 
 /// The explainer's wall-clock limit, unless `AF_EXPLAINER_SECONDS` says otherwise.
@@ -423,7 +423,7 @@ impl Part<'_> {
         if plan.is_empty() && !thread.at_the_gate() {
             let mut next = state.clone();
             next.empty_suite = !suite_has_cases(&suite_dir);
-            if let FailureStep::Rerun(r) = plan_failure(&mut next, false) {
+            if let FailureStep::Rerun(r) = plan_failure_with(&mut next, alone_to_the_gate(self.mode)) {
                 reruns = r.into_iter().map(|r| r.rig).collect();
             }
         }

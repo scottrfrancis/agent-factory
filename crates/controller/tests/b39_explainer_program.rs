@@ -910,11 +910,12 @@ fn assert_crate_on_main(w: &World, root: &str, rigs: &[&str]) {
 
 const RIGS: [&str; 3] = ["rig-a", "rig-b", "rig-c"];
 
-/// A world with the live issue and rig-a right, rig-b wrong, rig-c crashing on the real input.
+/// A world with the live issue and rig-a and rig-b right, rig-c crashing on the real input (B-59: two lines must print an answer).
 fn live_world(name: &str) -> World {
     let mut w = World::new(name);
     live_issue(&mut w);
-    behave(&w, "rig-b", WRONG);
+    // B-59: an answer ships only when two lines print it, so rig-b agrees with rig-a.
+    behave(&w, "rig-b", "read n < input.txt; echo $((n * 2))");
     behave(&w, "rig-c", CRASH_ON_REAL);
     w
 }
@@ -1051,8 +1052,8 @@ fn the_explainer_starts_after_the_result_comments_which_it_does_not_delay() {
     settle(&w);
 
     assert_eq!(explainer_starts(&w), 1);
-    assert!(explainer_log(&w)[0].starts_with("EXPLAINER comments=1 "), "rig-a's result comment came first: {:?}", explainer_log(&w));
-    assert_eq!(w.new_results().len(), 1, "the result comment stands: {:?}", w.new_results());
+    assert!(explainer_log(&w)[0].starts_with("EXPLAINER comments=2 "), "the two agreeing lines' result comments came first: {:?}", explainer_log(&w));
+    assert_eq!(w.new_results().len(), 2, "the result comment stands: {:?}", w.new_results());
 }
 
 #[test]
@@ -1224,7 +1225,7 @@ fn a_dry_run_parts_explanation_lands_under_dryrun_and_nothing_under_2026_book() 
     let mut w = World::new("dry-explain");
     seed_main(&w, &[("dryrun/2023/day-05/input.txt", "21\n")]);
     dry_issue(&mut w, 1, 12);
-    behave(&w, "rig-b", WRONG);
+    // B-59: rig-b agrees with rig-a, the default solver, so the part has two commenting lines.
     behave(&w, "rig-c", CRASH_ON_REAL);
     settle(&w);
     assert_eq!(explainer_starts(&w), 1, "a dry-run part is explained too: {:?}", explainer_log(&w));

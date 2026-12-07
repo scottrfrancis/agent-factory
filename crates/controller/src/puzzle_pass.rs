@@ -9,26 +9,27 @@
 //! into the suite, and nothing it infers, so the suite may be empty. Each
 //! solver's crate is built in the toolchain container, and its binary runs on
 //! every case and on the real input only through the acceptance runner's
-//! container. An answer reaches the gate in one of two ways, always inside
-//! the bounds: it passes a non-empty suite, or two or more rigs print it on
-//! the real input (consensus, N-version programming without the acceptance
-//! test). Each such answer is pushed with its record to a `solve/` branch of
-//! the data repo and commented, and the record says `suite` or `consensus`
-//! with the examples the binary failed. A result already on the issue is
-//! never commented again. Every other finished rig's crate is pushed to its
-//! run's branch too, uncommented, and once the gate has accepted the part and
-//! every seat has ended, each rig's last branch goes to `main` by a merged PR,
-//! so `main` holds every rig's crate side by side. A part 1 workspace starts
-//! empty; a part 2 workspace starts from the rig's own part 1 branch for the
-//! day's newest part 1 issue, or from `main` once the gate has merged that
-//! branch and deleted it.
+//! container. An answer reaches the gate when two or more rigs print it on
+//! the real input inside the bounds (consensus, N-version programming without
+//! the acceptance test), looked for each time a seat ends (B-59). Only on a
+//! rerun does a single rig's answer that passes the suite, an empty one
+//! included, go to the gate on its own. Each such answer is pushed with its
+//! record to a `solve/` branch of the data repo and commented, and the record
+//! says `suite` or `consensus` with the examples the binary failed. A result
+//! already on the issue is never commented again. Every other finished rig's
+//! crate is pushed to its run's branch too, uncommented, and once the gate has
+//! accepted the part and every seat has ended, each rig's last branch goes to
+//! `main` by a merged PR, so `main` holds every rig's crate side by side. A
+//! part 1 workspace starts empty; a part 2 workspace starts from the rig's own
+//! part 1 branch for the day's newest part 1 issue, or from `main` once the
+//! gate has merged that branch and deleted it.
 //!
 //! Each solver's last answer and the cases its binary failed, with what it
 //! printed, go into the part's state file. On a later pass with nothing to
-//! start and no answer at the gate, [`plan_failure`] decides from them: each
-//! rig with failing cases reruns on its own code with its own failing cases,
-//! and the validator does not rerun; a part with no run left, or with an
-//! empty suite and no two rigs that agree, is commented stuck once.
+//! start and no answer at the gate, [`plan_failure_with`] decides from them:
+//! each rig with failing cases reruns on its own code with its own failing
+//! cases, and the validator does not rerun; a part with no run left, or with
+//! an empty suite and no two rigs that agree, is commented stuck once.
 //!
 //! A rerun whose issue carries `rig:<name>` labels (B-56) seats only the rigs
 //! they name, takes the part's suite from its newest earlier run in place of
@@ -51,8 +52,8 @@ use controller::usage::{
 };
 use controller::{
     Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, PLAN_FILE, PartPlan, PartTower, PartState, PartThread, PlanFacts, Posted, REAL_CASE, RigRerun,
-    RunResult, RunSpec, RunStatus, SolverPlan, may_start_run, plan_failure, plan_part, post_result_with_retry,
-    post_stuck, puzzle_result, rerun_feedback, run_suite_timed, solve_branch,
+    RunResult, RunSpec, RunStatus, SolverPlan, may_start_run, plan_failure_with, plan_part, post_result_with_retry,
+    post_stuck, puzzle_result, rerun_feedback, run_suite_timed, solve_branch, to_comment,
 };
 use factory_core::{PuzzleIssue, ResultComment, Rig, RigConfig};
 use serde_json::{Value, json};
@@ -180,6 +181,14 @@ fn mode_of(labels: &[String], dry_run: bool) -> &'static str {
     } else {
         "live"
     }
+}
+
+/// Whether a single line's answer that passes the suite inside the bounds goes to the gate on
+/// its own on a part of `mode` (B-59): only on a rerun, which the gate answers from its ledger,
+/// and there an empty suite counts as passed. On any other part an answer goes to the gate only
+/// when two lines print it.
+fn alone_to_the_gate(mode: &str) -> bool {
+    mode == "rerun"
 }
 
 /// The rigs a rerun's `rig:<name>` labels limit it to (B-56), in the labels'
@@ -878,9 +887,11 @@ impl Part<'_> {
     /// Starts `seats` in parallel and checks each solver as soon as its run
     /// ends and the suite is in place: at once when the round has no
     /// validator, else once the validator's suite is taken, in the order the
-    /// solvers finished. Each answer that passes is commented then, so the
-    /// result comments arrive in the order the rigs passed. Each solver's
-    /// last answer and failed cases go into the part's state file.
+    /// solvers finished. After each check every line whose answer another
+    /// line printed is commented by consensus at once, while the other seats
+    /// run on (B-59), so the result comments arrive in the order the lines
+    /// agreed. Each solver's last answer and failed cases go into the part's
+    /// state file.
     fn round(&self, ctx: &Ctx, seats: &[Seat], gh: &GhCli, state: &mut PartState) -> Result<bool, String> {
         let cfg = self.cfg;
         let suite_dir = self.suite_dir();
@@ -905,12 +916,12 @@ impl Part<'_> {
         let lock = move || tower.lock().unwrap_or_else(|e| e.into_inner());
         let round_started = Instant::now();
         // Each seat's result comes back as soon as its run ends, so a rig is
-        // checked and commented without waiting for the other seats, first
-        // past the post (docs/plan.md#controller). A solver that ends before
-        // the round's validator waits in `waiting`, in finishing order, until
-        // the suite is in place.
+        // checked, and commented once another line agrees, without waiting
+        // for the other seats, first past the post (docs/plan.md#controller).
+        // A solver that ends before the round's validator waits in `waiting`,
+        // in finishing order, until the suite is in place.
         let mut outcomes: Vec<Option<Result<RunResult, String>>> = seats.iter().map(|_| None).collect();
-        let mut checks: Vec<(usize, Checked)> = Vec::new();
+        let mut ended = Ended::default();
         let mut check_seconds = 0.0;
         thread::scope(|s| -> Result<(), String> {
             let (tx, rx) = mpsc::channel::<(usize, Result<RunResult, String>)>();
@@ -995,12 +1006,12 @@ impl Part<'_> {
                     suite_ready = true;
                     for j in std::mem::take(&mut waiting) {
                         let started = Instant::now();
-                        checks.push((j, self.check_seat(&seats[j], outcomes[j].as_ref().expect("received"), ctx, gh, state)));
+                        self.seat_ended(j, seats, &outcomes, ctx, gh, state, &mut ended);
                         check_seconds += started.elapsed().as_secs_f64();
                     }
                 } else if suite_ready {
                     let started = Instant::now();
-                    checks.push((i, self.check_seat(seat, outcomes[i].as_ref().expect("just set"), ctx, gh, state)));
+                    self.seat_ended(i, seats, &outcomes, ctx, gh, state, &mut ended);
                     check_seconds += started.elapsed().as_secs_f64();
                 } else {
                     waiting.push(i);
@@ -1010,7 +1021,7 @@ impl Part<'_> {
             // be checked against the suite already in place.
             for j in waiting {
                 let started = Instant::now();
-                checks.push((j, self.check_seat(&seats[j], outcomes[j].as_ref().expect("received"), ctx, gh, state)));
+                self.seat_ended(j, seats, &outcomes, ctx, gh, state, &mut ended);
                 check_seconds += started.elapsed().as_secs_f64();
             }
             Ok(())
@@ -1021,15 +1032,13 @@ impl Part<'_> {
             t.state("checking");
         }
         let check_started = Instant::now();
-        let mut solved: Vec<(&Seat, Option<&RunResult>, Checked)> = checks
+        let Ended { checks, earlier } = ended;
+        let solved: Vec<(&Seat, Option<&RunResult>, Checked)> = checks
             .into_iter()
             .map(|(i, checked)| (&seats[i], outcomes[i].as_ref().and_then(|r| r.as_ref().ok()), checked))
             .collect();
         self.save(state)?;
 
-        // Two or more rigs that print the same answer go to the gate by
-        // consensus, without the suite, once the second has printed it.
-        let earlier = self.by_consensus(ctx, gh, state, &mut solved)?;
         // Every other finished rig's crate goes to its branch too, a failing
         // one included, so it can reach `main` once the part is accepted.
         for (seat, run, checked) in &solved {
@@ -1077,9 +1086,9 @@ impl Part<'_> {
         self.record(seat, r.as_ref().ok(), &checked)
     }
 
-    /// Checks one solver's finished run against the suite in place, which
-    /// pushes and comments an answer that passes, and keeps its answer and
-    /// failed cases in the state.
+    /// Checks one solver's finished run against the suite in place, which on
+    /// a rerun pushes and comments an answer that passes, and keeps its
+    /// answer and failed cases in the state.
     fn check_seat(&self, seat: &Seat, r: &Result<RunResult, String>, ctx: &Ctx, gh: &GhCli, state: &mut PartState) -> Checked {
         let cfg = self.cfg;
         log(cfg, &format!("{}: {} {}", self.item(), seat.rig.name, status_word(r)));
@@ -1114,7 +1123,7 @@ impl Part<'_> {
         log(cfg, &format!("{}: {} {}", self.item(), seat.rig.name, checked.verdict));
         self.remember(state, &seat.rig.name, &checked);
         if let Some((n, m)) = checked.suite {
-            let passed = checked.gate_path == Some("suite");
+            let passed = checked.failed.is_empty();
             let mut t = self.tower();
             t.seat_outcome(&seat.rig.name, passed);
             t.suite_check(&seat.rig.name, passed.then_some((n, m)));
@@ -1122,101 +1131,130 @@ impl Part<'_> {
         checked
     }
 
-    /// Pushes and comments each rig whose answer another rig shares, inside
-    /// the bounds, unless that rig already went to the gate with it. The
-    /// rigs of this round are updated in `solved`; a rig whose answer came
-    /// from an earlier round is pushed from its last workspace, and returned
-    /// with what was done for the record. A push or comment that fails is
-    /// logged for its rig and holds back no other rig, so the round still
-    /// writes every seat's row (B-49).
-    fn by_consensus<'s>(
+    /// Checks solver seat `j` of the round, whose run has ended, against the
+    /// suite in place, then comments by consensus every line that now agrees
+    /// with another (B-59), while the other seats run on.
+    #[allow(clippy::too_many_arguments)]
+    fn seat_ended(
         &self,
+        j: usize,
+        seats: &[Seat],
+        outcomes: &[Option<Result<RunResult, String>>],
+        ctx: &Ctx,
+        gh: &GhCli,
+        state: &mut PartState,
+        ended: &mut Ended,
+    ) {
+        let checked = self.check_seat(&seats[j], outcomes[j].as_ref().expect("received"), ctx, gh, state);
+        ended.checks.push((j, checked));
+        self.vote(seats, outcomes, ctx, gh, state, ended);
+    }
+
+    /// Pushes and comments by consensus each line [`to_comment`] picks from
+    /// the thread as it is now: a line of this round from its own seat, and a
+    /// line whose answer came from an earlier round from its last workspace,
+    /// kept in `ended` with what was done for its record. A seat of this
+    /// round still running waits until it ends. An answer that a run of this
+    /// round sent to the gate by the suite, on a rerun, takes no consensus
+    /// comment. A push or comment that fails is logged for its line and holds
+    /// back no other line, so the round still writes every seat's row (B-49),
+    /// and the next seat to end tries it again.
+    fn vote(
+        &self,
+        seats: &[Seat],
+        outcomes: &[Option<Result<RunResult, String>>],
         ctx: &Ctx,
         gh: &GhCli,
         state: &PartState,
-        solved: &mut [(&'s Seat, Option<&'s RunResult>, Checked)],
-    ) -> Result<Vec<(Seat, Checked)>, String> {
-        let groups = controller::consensus(state);
-        if groups.is_empty() {
-            return Ok(Vec::new());
+        ended: &mut Ended,
+    ) {
+        if controller::consensus(state).is_empty() {
+            return;
         }
-        let comments = gh.comments(self.number).map_err(|e| e.to_string())?;
-        let thread = PartThread::read(self.issue.part, &comments);
-        let bounds = thread.bounds();
-        let mut earlier = Vec::new();
-        for (answer, rigs) in groups {
-            if bounds.check(&answer).is_err() {
-                log(self.cfg, &format!("{}: {rigs:?} agree on {answer}, which the bounds rule out", self.item()));
+        let thread = match gh.comments(self.number) {
+            Ok(comments) => PartThread::read(self.issue.part, &comments),
+            Err(e) => {
+                log(self.cfg, &format!("{}: agreement not checked: {e}", self.item()));
+                return;
+            }
+        };
+        let names: Vec<String> = seats.iter().map(|s| s.rig.name.clone()).collect();
+        let checked: Vec<usize> = ended.checks.iter().map(|(i, _)| *i).collect();
+        let running = running(&names, &checked);
+        // First past the post: the lines are commented in the order their
+        // seats ended, a line from an earlier round first.
+        let mut picks = to_comment(state, &thread.bounds(), &thread, &running);
+        picks.sort_by_key(|(_, name)| ended.checks.iter().position(|(i, _)| &seats[*i].rig.name == name));
+        for (answer, name) in picks {
+            if passed_the_suite(ended.checks.iter().map(|(_, c)| c), &answer) {
+                // On a rerun the answer is at the gate by the suite already; a
+                // rig that failed an example adds nothing to it, and its record
+                // keeps the examples it failed with no path to the gate.
                 continue;
             }
-            if passed_the_suite(solved.iter().map(|(_, _, c)| c), &answer) {
-                // The answer is at the gate by the suite already; a rig that
-                // failed an example adds nothing to it, and its record keeps
-                // the examples it failed with no path to the gate.
+            if let Some((i, checked)) = ended.checks.iter_mut().find(|(i, _)| seats[*i].rig.name == name) {
+                if checked.gate_path.is_some() {
+                    continue;
+                }
+                let run = outcomes[*i].as_ref().and_then(|r| r.as_ref().ok());
+                match self.comment_consensus(&seats[*i], run, ctx, gh, &answer, &checked.examples_failed) {
+                    Ok(verdict) => {
+                        checked.verdict = verdict;
+                        checked.gate_path = Some("consensus");
+                        log(self.cfg, &format!("{}: {name} {}", self.item(), checked.verdict));
+                    }
+                    Err(e) => log(self.cfg, &format!("{}: {name} consensus on {answer} not sent: {e}", self.item())),
+                }
                 continue;
             }
-            for name in &rigs {
-                let at_gate = thread.results.iter().any(|(_, r)| &r.rig == name && r.answer.as_deref() == Some(answer.as_str()));
-                if at_gate {
+            let Some(rig) = self.rigs.rigs.iter().find(|r| r.name == name) else { continue };
+            let Some((ws, run_dir)) = self.last_workspace(&name) else {
+                log(self.cfg, &format!("{}: {name} agrees on {answer} but has no workspace to push", self.item()));
+                continue;
+            };
+            let base = match self.branch_base(ctx, &name) {
+                Ok((base, _)) => base,
+                Err(e) => {
+                    log(self.cfg, &format!("{}: {name} consensus on {answer} not sent: {e}", self.item()));
                     continue;
                 }
-                if let Some((seat, run, checked)) = solved.iter_mut().find(|(s, _, _)| &s.rig.name == name) {
-                    if checked.gate_path.is_some() {
-                        continue;
-                    }
-                    match self.comment_consensus(seat, *run, ctx, gh, &answer, &checked.examples_failed) {
-                        Ok(verdict) => {
-                            checked.verdict = verdict;
-                            checked.gate_path = Some("consensus");
-                            log(self.cfg, &format!("{}: {name} {}", self.item(), checked.verdict));
-                        }
-                        Err(e) => log(self.cfg, &format!("{}: {name} consensus on {answer} not sent: {e}", self.item())),
-                    }
+            };
+            let seat = Seat {
+                rig: rig.clone(),
+                validator: false,
+                run: state.rigs.get(&name).map_or(1, |s| s.runs),
+                name: String::new(),
+                ws,
+                puzzle: ctx.puzzle.clone(),
+                run_dir,
+                key: String::new(),
+                tokens: 0,
+                flags: Vec::new(),
+                layers_dir: None,
+                recipe: String::new(),
+                base,
+                remote: None,
+                appended: None,
+                thinking: None,
+            };
+            let failed = examples_failed(&state.rigs.get(&name).map(|s| s.failed.clone()).unwrap_or_default());
+            let verdict = match self.comment_consensus(&seat, None, ctx, gh, &answer, &failed) {
+                Ok(v) => v,
+                Err(e) => {
+                    log(self.cfg, &format!("{}: {name} consensus on {answer} not sent: {e}", self.item()));
                     continue;
                 }
-                let Some(rig) = self.rigs.rigs.iter().find(|r| &r.name == name) else { continue };
-                let Some((ws, run_dir)) = self.last_workspace(name) else {
-                    log(self.cfg, &format!("{}: {name} agrees on {answer} but has no workspace to push", self.item()));
-                    continue;
-                };
-                let seat = Seat {
-                    rig: rig.clone(),
-                    validator: false,
-                    run: state.rigs.get(name).map_or(1, |s| s.runs),
-                    name: String::new(),
-                    ws,
-                    puzzle: ctx.puzzle.clone(),
-                    run_dir,
-                    key: String::new(),
-                    tokens: 0,
-                    flags: Vec::new(),
-                    layers_dir: None,
-                    recipe: String::new(),
-                    base: self.branch_base(ctx, name)?.0,
-                    remote: None,
-                    appended: None,
-                    thinking: None,
-                };
-                let failed = examples_failed(&state.rigs.get(name).map(|s| s.failed.clone()).unwrap_or_default());
-                let verdict = match self.comment_consensus(&seat, None, ctx, gh, &answer, &failed) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        log(self.cfg, &format!("{}: {name} consensus on {answer} not sent: {e}", self.item()));
-                        continue;
-                    }
-                };
-                log(self.cfg, &format!("{}: {name} {verdict}", self.item()));
-                let checked = Checked {
-                    verdict,
-                    answer: Some(answer.clone()),
-                    examples_failed: failed,
-                    gate_path: Some("consensus"),
-                    ..Checked::default()
-                };
-                earlier.push((seat, checked));
-            }
+            };
+            log(self.cfg, &format!("{}: {name} {verdict}", self.item()));
+            let checked = Checked {
+                verdict,
+                answer: Some(answer.clone()),
+                examples_failed: failed,
+                gate_path: Some("consensus"),
+                ..Checked::default()
+            };
+            ended.earlier.push((seat, checked));
         }
-        Ok(earlier)
     }
 
     /// Pushes a rig's crate and its record on its solve branch, and comments
@@ -1270,13 +1308,13 @@ impl Part<'_> {
         s.failed = checked.failed.clone();
     }
 
-    /// No rig's answer passed the suite and every seat has finished: send
-    /// the failing cases of rigs that agree to the validator, rerun rigs
-    /// that differ with their own, or say once that the part is stuck.
+    /// No answer is at the gate and every seat has finished: rerun the rigs
+    /// with failing cases with their own, or say once that the part is stuck
+    /// ([`plan_failure_with`]).
     fn nothing_passed(&self, gh: &GhCli, thread: &PartThread, state: PartState) -> Result<bool, String> {
         let mut next = state;
         next.empty_suite = !suite_has_cases(&self.suite_dir());
-        match plan_failure(&mut next, false) {
+        match plan_failure_with(&mut next, alone_to_the_gate(self.mode)) {
             FailureStep::Idle => Ok(false),
             FailureStep::Stuck(body) => self.stuck(gh, &next, &body).map(|()| false),
             FailureStep::Rerun(mut reruns) => {
@@ -1593,7 +1631,8 @@ impl Part<'_> {
     }
 
     /// Builds a solver's crate, runs its binary on the suite and the real
-    /// input in containers, and pushes and comments an answer that passes.
+    /// input in containers, and on a rerun pushes and comments an answer
+    /// that passes (B-59).
     fn check(
         &self,
         seat: &Seat,
@@ -1649,22 +1688,21 @@ impl Part<'_> {
             let passed = report.results.iter().filter(|c| c.outcome == acceptance::Outcome::Pass).count();
             out.suite = Some((passed as u64, report.results.len() as u64));
         }
-        if suite.cases.is_empty() {
-            out.verdict = match &answer {
-                Some(a) => format!("no example in the suite; printed {a}"),
-                None => "no example in the suite; no answer inside the bounds".into(),
+        // Only on a rerun does an answer that passes the suite, an empty one
+        // included, go to the gate on its own; on any other part it waits
+        // for a second line to print it (B-59).
+        let passed = report.passed();
+        let Some(answer) = answer.clone().filter(|_| passed && alone_to_the_gate(self.mode)) else {
+            out.verdict = if suite.cases.is_empty() {
+                match &answer {
+                    Some(a) => format!("no example in the suite; printed {a}"),
+                    None => "no example in the suite; no answer inside the bounds".into(),
+                }
+            } else if passed {
+                "passed the suite; waits for a second line".into()
+            } else {
+                failed_suite(&report)
             };
-            return Ok(out);
-        }
-        let Some(answer) = answer.filter(|_| report.passed()) else {
-            let failing: Vec<String> = report
-                .results
-                .iter()
-                .chain(report.real.iter())
-                .filter(|c| c.outcome != acceptance::Outcome::Pass)
-                .map(|c| format!("{}: {:?}", c.name, c.outcome))
-                .collect();
-            out.verdict = format!("failed the suite ({})", failing.join(", "));
             return Ok(out);
         };
         // A placeholder commit only asks whether every other field fits its
@@ -1947,6 +1985,35 @@ struct Checked {
     /// The suite cases the binary passed and the suite's size, when the suite has cases.
     suite: Option<(u64, u64)>,
     run: Option<RunResult>,
+}
+
+/// What a round has checked so far: each ended solver seat's check, by its
+/// index in the round's seats, and the lines whose answer came from an
+/// earlier round and went to the gate by consensus during it, with what was
+/// done for their records.
+#[derive(Default)]
+struct Ended {
+    checks: Vec<(usize, Checked)>,
+    earlier: Vec<(Seat, Checked)>,
+}
+
+/// The lines of a round whose seats are not checked yet, in seat order:
+/// `names` are the seats' rigs and `checked` the indices of those checked.
+fn running(names: &[String], checked: &[usize]) -> Vec<String> {
+    names.iter().enumerate().filter(|(i, _)| !checked.contains(i)).map(|(_, n)| n.clone()).collect()
+}
+
+/// The verdict of a binary that failed the suite: every case it did not
+/// pass, the real input included, with how it ended.
+fn failed_suite(report: &acceptance::Report) -> String {
+    let failing: Vec<String> = report
+        .results
+        .iter()
+        .chain(report.real.iter())
+        .filter(|c| c.outcome != acceptance::Outcome::Pass)
+        .map(|c| format!("{}: {:?}", c.name, c.outcome))
+        .collect();
+    format!("failed the suite ({})", failing.join(", "))
 }
 
 /// Whether some run of the round sent `answer` to the gate by the suite.
@@ -2496,5 +2563,38 @@ mod tests {
         fs::write(d.join("other"), "").unwrap();
         fs::set_permissions(d.join("other"), fs::Permissions::from_mode(0o755)).unwrap();
         assert!(release_binary(&d).is_none(), "two binaries are ambiguous");
+    }
+}
+
+#[cfg(test)]
+mod vote_tests {
+    use super::*;
+
+    #[test]
+    fn the_running_lines_are_the_seats_not_checked_yet_in_seat_order() {
+        let names: Vec<String> = ["validator", "rig-a", "rig-b", "rig-c"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(running(&names, &[]), names);
+        assert_eq!(running(&names, &[2, 0]), ["rig-a", "rig-c"]);
+        assert!(running(&names, &[3, 1, 0, 2]).is_empty());
+    }
+
+    #[test]
+    fn a_failed_suite_names_each_case_that_did_not_pass_the_real_input_included() {
+        let case = |name: &str, outcome| acceptance::CaseResult { name: name.into(), outcome };
+        let report = acceptance::Report {
+            results: vec![case("01", acceptance::Outcome::Pass), case("02", acceptance::Outcome::Wrong)],
+            real: Some(case("real", acceptance::Outcome::Crashed)),
+        };
+        assert_eq!(failed_suite(&report), "failed the suite (02: Wrong, real: Crashed)");
+    }
+
+    #[test]
+    fn only_a_rerun_sends_a_lone_suite_passing_answer_to_the_gate() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(alone_to_the_gate(mode_of(&l(&["puzzle", "rerun", "rig:rig-a"]), false)));
+        assert!(alone_to_the_gate(mode_of(&l(&["puzzle", "rerun"]), false)));
+        for (labels, dry) in [(l(&["puzzle"]), false), (l(&["puzzle", "backfill"]), false), (l(&["puzzle"]), true)] {
+            assert!(!alone_to_the_gate(mode_of(&labels, dry)), "{labels:?} dry run {dry}");
+        }
     }
 }
