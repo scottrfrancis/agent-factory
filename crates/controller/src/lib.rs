@@ -52,7 +52,7 @@ pub use github::{Github, Posted, post_agreed, post_result, post_stuck};
 pub use mutation::post_then_mutate;
 pub use part::{
     FailedCase, FailureStep, MAX_RUNS, PartPlan, PartState, PartThread, REAL_CASE, RECORDS_DIR, RigRerun, RunState,
-    STUCK_HEADLINE, SolverPlan, consensus, last_branch, last_record, part1_base, plan_failure, plan_failure_with, plan_part,
+    STUCK_HEADLINE, SolverPlan, consensus, last_branch, last_record, part1_base, plan_failure, plan_failure_held, plan_failure_with, plan_part,
     record_run, rerun_feedback, solve_branch, solve_branch_run, to_comment,
 };
 pub use retry::{
