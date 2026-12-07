@@ -6,14 +6,17 @@
 //! as accepted. It writes the scoreboard with answers to the data repo, and
 //! opens the day's PR in the public repo through the filter with every `src/`
 //! of each passing line `config/publish.toml` names and the scoreboard
-//! without answers. It prints one validated word: the outcome, `usage`,
-//! `leak` or `failed`.
+//! without answers. The filter checks the code against the answers and
+//! against the day's puzzle pages and input in the cache; a day whose cache
+//! holds no page or no input fails. It prints one validated word: the
+//! outcome, `usage`, `leak` or `failed`.
 //!
 //! Environment, from `~/.config/agent-factory/env`: `AOC_DATA_DIR` (a
 //! checkout of the data repo), `AF_PUBLIC_DIR` (a checkout of the public
 //! repo, used only for publishing), and optionally `AF_HOME` (default
-//! `~/af`), which holds `STOP`, the gate's `ledger.txt` and the staging area
-//! under `publish/`, `AF_PUBLISH_CONFIG` (default
+//! `~/af`), which holds `STOP`, the gate's `ledger.txt`, the puzzle cache
+//! under `cache/aoc/2026/day-DD/` and the staging area under `publish/`,
+//! `AF_PUBLISH_CONFIG` (default
 //! `$AF_PUBLIC_DIR/config/publish.toml`), and `AF_NOW`, unix seconds that
 //! stand in for the clock.
 
@@ -23,7 +26,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aoc_publish::{
-    Config, DayRuns, Error, Outcome, PUBLIC_REPO, PublicRepo, Request, Solution, parse_lines, run, write_board,
+    Blacklist, Config, DayRuns, Error, Outcome, PUBLIC_REPO, PublicRepo, Request, Solution, parse_lines, run_with,
+    screen, write_board,
 };
 
 fn main() -> ExitCode {
@@ -82,6 +86,22 @@ fn publish(request: Request) -> Result<Outcome, Error> {
     let data = Git { checkout: PathBuf::from(env("AOC_DATA_DIR")?) };
     data.git(&["pull", "--ff-only", "--quiet"])?;
     let runs = DayRuns::read(&data.checkout, day, &ledger)?;
+    let cache = af.join("cache/aoc/2026").join(format!("day-{day:02}"));
+    let black = Blacklist::read(&cache, &runs.accepted_answers())?;
+
+    // Every src/ of each passing named line. A publication the filter would
+    // refuse writes nothing, private or public.
+    let solutions: Vec<Solution> = runs
+        .passing()
+        .into_iter()
+        .filter(|rig| lines.contains(rig))
+        .map(|rig| {
+            let crate_dir = data.checkout.join("2026/rigs").join(&rig).join(format!("day-{day:02}"));
+            Solution { rig, crate_dir }
+        })
+        .collect();
+    let board = runs.render(false);
+    screen(day, &solutions, &board, &black)?;
 
     // The private side: the scoreboard with answers.
     write_board(&data.checkout, day, &runs.render(true))?;
@@ -93,17 +113,8 @@ fn publish(request: Request) -> Result<Outcome, Error> {
         data.git(&["push", "--quiet"])?;
     }
 
-    // The public side: every src/ of each passing named line, through the filter.
-    let solutions: Vec<Solution> = runs
-        .passing()
-        .into_iter()
-        .filter(|rig| lines.contains(rig))
-        .map(|rig| {
-            let crate_dir = data.checkout.join("2026/rigs").join(&rig).join(format!("day-{day:02}"));
-            Solution { rig, crate_dir }
-        })
-        .collect();
-    run(&public, &config, now, day, &solutions, &runs.render(false), &runs.accepted_answers())
+    // The public side, through the filter.
+    run_with(&public, &config, now, day, &solutions, &board, &black)
 }
 
 /// `AF_NOW` when set, else the system clock, in unix seconds.

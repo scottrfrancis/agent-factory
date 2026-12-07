@@ -244,6 +244,15 @@ fn day5_ledger() -> String {
 
 // ---- the world ----
 
+/// B-62: the publish filter reads the day's cached puzzle pages and input, so each world has a
+/// made-up cache whose example and input lines appear in none of its sources.
+fn write_cache(af: &Path, day: u8) {
+    let dir = af.join(format!("cache/aoc/2026/day-{day:02}"));
+    write(&dir.join("page-part1.html"), "<article><pre><code>qzv-example-one\nqzv-example-two\n</code></pre></article>\n");
+    write(&dir.join("page-part2.html"), "<article><pre><code>qzv-example-three\nqzv-example-four\n</code></pre></article>\n");
+    write(&dir.join("input.txt"), "qzv-input-one\nqzv-input-two\nqzv-input-three\n");
+}
+
 struct World {
     root: PathBuf,
     data_bare: PathBuf,
@@ -363,6 +372,8 @@ impl World {
 
         let af = root.join("af");
         write(&af.join("ledger.txt"), &day5_ledger());
+        write_cache(&af, 4);
+        write_cache(&af, 5);
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
         let bin = root.join("bin");

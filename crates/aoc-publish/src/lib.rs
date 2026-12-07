@@ -11,27 +11,33 @@
 //! fixed allow list of arguments: the nightly run, or a backfill of a past
 //! day.
 //!
-//! [`stage`] is the data-diode filter: it lets only `src/` trees and the
-//! public scoreboard through, never follows a symlink, and refuses the whole
-//! publication if any accepted answer appears in what it would write. It
-//! checks everything in memory before it writes a byte, so a refusal leaves
-//! nothing behind. The public repo is behind the [`PublicRepo`] trait, a
-//! Strategy, so the binary wires `git` and `gh` while the tests use a fake.
-//! A `STOP` file makes the helper do nothing (jidoka).
+//! [`stage_with`] is the data-diode filter: it lets only `src/` trees and the
+//! public scoreboard through, never follows a symlink, removes the
+//! `#[cfg(test)]` items from each `.rs` file and leaves out files only test
+//! code declares, and refuses the whole publication if what it would write
+//! holds anything on the [`Blacklist`]: an accepted answer, an example block
+//! of the day's puzzle or a run of its input. It checks everything in memory
+//! before it writes a byte, so a refusal leaves nothing behind. The public
+//! repo is behind the [`PublicRepo`] trait, a Strategy, so the binary wires
+//! `git` and `gh` while the tests use a fake. A `STOP` file makes the helper
+//! do nothing (jidoka).
 
+mod blacklist;
 mod clock;
 mod day;
 mod filter;
 mod lines;
 mod private;
 mod request;
+mod strip;
 
 use std::fs;
 use std::path::PathBuf;
 
+pub use blacklist::Blacklist;
 pub use clock::{day_over_at, due_day};
 pub use day::{DayRuns, RECORDS_DIR, RecordName, Row, Run, ledger_answers};
-pub use filter::{Solution, stage};
+pub use filter::{Solution, screen, stage, stage_with};
 pub use lines::parse_lines;
 pub use private::{accepted_answers, write_board, write_private};
 pub use request::Request;
@@ -43,8 +49,8 @@ pub const DATA_REPO: &str = "scottrfrancis/agent-factory-data";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// An accepted answer appears in what would be published. The message
-    /// names where, never the answer.
+    /// An accepted answer, an example block or a run of the input appears
+    /// in what would be published. The message names where, never what.
     #[error("leak: {0}")]
     Leak(String),
     #[error("repo: {0}")]
@@ -62,6 +68,9 @@ pub enum Error {
     /// The lines file is missing or not `lines = [...]` of rig names.
     #[error("config: {0}")]
     Config(String),
+    /// The day's puzzle cache lacks a page or the input.
+    #[error("cache: {0}")]
+    Cache(String),
 }
 
 /// What a run did.
@@ -109,9 +118,7 @@ pub(crate) fn check_day(day: u8) -> Result<(), Error> {
     if (1..=25).contains(&day) { Ok(()) } else { Err(Error::InvalidDay(day)) }
 }
 
-/// Publishes `day` once it is over: stages the filtered tree and opens one
-/// PR from [`branch_name`]. Does nothing with `STOP` present, before the
-/// next unlock, or when the PR already exists.
+/// [`run_with`] against only the accepted answers.
 pub fn run<R: PublicRepo>(
     repo: &R,
     config: &Config,
@@ -120,6 +127,21 @@ pub fn run<R: PublicRepo>(
     solutions: &[Solution],
     scoreboard: &str,
     answers: &[String],
+) -> Result<Outcome, Error> {
+    run_with(repo, config, now, day, solutions, scoreboard, &Blacklist::answers(answers))
+}
+
+/// Publishes `day` once it is over: stages the filtered tree, checked
+/// against `black`, and opens one PR from [`branch_name`]. Does nothing with
+/// `STOP` present, before the next unlock, or when the PR already exists.
+pub fn run_with<R: PublicRepo>(
+    repo: &R,
+    config: &Config,
+    now: i64,
+    day: u8,
+    solutions: &[Solution],
+    scoreboard: &str,
+    black: &Blacklist,
 ) -> Result<Outcome, Error> {
     check_day(day)?;
     if config.stopped() {
@@ -139,7 +161,7 @@ pub fn run<R: PublicRepo>(
     }
     fs::create_dir_all(&out).map_err(|e| Error::Io(format!("creating {}: {e}", out.display())))?;
 
-    let paths = stage(day, solutions, scoreboard, answers, &out)?;
+    let paths = stage_with(day, solutions, scoreboard, black, &out)?;
     let title = format!("publish: day {day} solutions and scoreboard");
     let mut rigs: Vec<&str> = solutions.iter().map(|s| s.rig.as_str()).collect();
     rigs.sort_unstable();
@@ -151,8 +173,8 @@ pub fn run<R: PublicRepo>(
     for p in &paths {
         body.push_str(&format!("- `{}`\n", p.to_string_lossy().replace('\\', "/")));
     }
-    filter::check_text("the PR title", &title, answers)?;
-    filter::check_text("the PR body", &body, answers)?;
+    filter::check_text("the PR title", &title, &black.answers)?;
+    filter::check_text("the PR body", &body, &black.answers)?;
 
     repo.open_pr(&branch, &title, &body, &out)?;
     Ok(Outcome::Opened)
