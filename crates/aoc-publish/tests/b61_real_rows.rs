@@ -435,9 +435,16 @@ fn pr_create(day: u8) -> Vec<String> {
     .collect()
 }
 
+/// The whole published tree of a day in these worlds: the scoreboard, the records, and for
+/// each line its `src/` files and `PLAN.md` (the crates hold no `DECISION.md` or `README.md`,
+/// and the data repo no book chapter).
 fn src_files(day: u8, rigs: &[&str]) -> Vec<String> {
-    let mut v = vec![format!("2026/day-{day:02}/scoreboard.md")];
+    let mut v = vec![
+        format!("2026/day-{day:02}/scoreboard.md"),
+        format!("2026/day-{day:02}/records.jsonl"),
+    ];
     for r in rigs {
+        v.push(format!("2026/day-{day:02}/{r}/PLAN.md"));
         for f in src_paths(r, day) {
             v.push(format!("2026/day-{day:02}/{r}/{f}"));
         }
