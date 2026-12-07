@@ -1178,12 +1178,9 @@ impl Part<'_> {
                 return;
             }
         };
-        let running: Vec<String> = seats
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !ended.checks.iter().any(|(j, _)| j == i))
-            .map(|(_, s)| s.rig.name.clone())
-            .collect();
+        let names: Vec<String> = seats.iter().map(|s| s.rig.name.clone()).collect();
+        let checked: Vec<usize> = ended.checks.iter().map(|(i, _)| *i).collect();
+        let running = running(&names, &checked);
         // First past the post: the lines are commented in the order their
         // seats ended, a line from an earlier round first.
         let mut picks = to_comment(state, &thread.bounds(), &thread, &running);
@@ -1704,14 +1701,7 @@ impl Part<'_> {
             } else if passed {
                 "passed the suite; waits for a second line".into()
             } else {
-                let failing: Vec<String> = report
-                    .results
-                    .iter()
-                    .chain(report.real.iter())
-                    .filter(|c| c.outcome != acceptance::Outcome::Pass)
-                    .map(|c| format!("{}: {:?}", c.name, c.outcome))
-                    .collect();
-                format!("failed the suite ({})", failing.join(", "))
+                failed_suite(&report)
             };
             return Ok(out);
         };
@@ -2005,6 +1995,25 @@ struct Checked {
 struct Ended {
     checks: Vec<(usize, Checked)>,
     earlier: Vec<(Seat, Checked)>,
+}
+
+/// The lines of a round whose seats are not checked yet, in seat order:
+/// `names` are the seats' rigs and `checked` the indices of those checked.
+fn running(names: &[String], checked: &[usize]) -> Vec<String> {
+    names.iter().enumerate().filter(|(i, _)| !checked.contains(i)).map(|(_, n)| n.clone()).collect()
+}
+
+/// The verdict of a binary that failed the suite: every case it did not
+/// pass, the real input included, with how it ended.
+fn failed_suite(report: &acceptance::Report) -> String {
+    let failing: Vec<String> = report
+        .results
+        .iter()
+        .chain(report.real.iter())
+        .filter(|c| c.outcome != acceptance::Outcome::Pass)
+        .map(|c| format!("{}: {:?}", c.name, c.outcome))
+        .collect();
+    format!("failed the suite ({})", failing.join(", "))
 }
 
 /// Whether some run of the round sent `answer` to the gate by the suite.
@@ -2560,6 +2569,24 @@ mod tests {
 #[cfg(test)]
 mod vote_tests {
     use super::*;
+
+    #[test]
+    fn the_running_lines_are_the_seats_not_checked_yet_in_seat_order() {
+        let names: Vec<String> = ["validator", "rig-a", "rig-b", "rig-c"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(running(&names, &[]), names);
+        assert_eq!(running(&names, &[2, 0]), ["rig-a", "rig-c"]);
+        assert!(running(&names, &[3, 1, 0, 2]).is_empty());
+    }
+
+    #[test]
+    fn a_failed_suite_names_each_case_that_did_not_pass_the_real_input_included() {
+        let case = |name: &str, outcome| acceptance::CaseResult { name: name.into(), outcome };
+        let report = acceptance::Report {
+            results: vec![case("01", acceptance::Outcome::Pass), case("02", acceptance::Outcome::Wrong)],
+            real: Some(case("real", acceptance::Outcome::Crashed)),
+        };
+        assert_eq!(failed_suite(&report), "failed the suite (02: Wrong, real: Crashed)");
+    }
 
     #[test]
     fn only_a_rerun_sends_a_lone_suite_passing_answer_to_the_gate() {

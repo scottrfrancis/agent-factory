@@ -413,8 +413,8 @@ pub fn plan_failure(state: &mut PartState, revised: bool) -> FailureStep {
 /// runs it starts there (before they start, as [`PartState::started`] does).
 /// The suite holds only the puzzle's examples, so the validator never reruns
 /// here. `alone` says whether a single line's answer that passed the suite
-/// went to the gate on its own: true on a rerun, false on a live or backfill
-/// part, where that answer waits for a second line to print it (B-59).
+/// went to the gate on its own: true on a rerun, false on a live, backfill or
+/// dry-run part, where that answer waits for a second line to print it (B-59).
 ///
 /// - A part already commented stuck, or one no rig has run on, starts
 ///   nothing.
@@ -427,9 +427,9 @@ pub fn plan_failure(state: &mut PartState, revised: bool) -> FailureStep {
 ///   own failing cases.
 /// - When nothing can start and no rig has a run left, the part is stuck:
 ///   the body of the one stuck comment lists each rig's last answer and
-///   failing cases. A part with nothing to start where a rig still has a run
-///   left (its crate never built, or its answer passed the suite alone, say)
-///   waits.
+///   failing cases. Without `alone`, a line whose answer passed the suite
+///   alone counts as out of runs. A part with nothing to start where a rig
+///   still has a run left (its crate never built, say) waits.
 pub fn plan_failure_with(state: &mut PartState, alone: bool) -> FailureStep {
     if state.stuck || state.rigs.values().all(|s| s.runs == 0) {
         return FailureStep::Idle;
@@ -459,15 +459,23 @@ pub fn plan_failure_with(state: &mut PartState, alone: bool) -> FailureStep {
         return FailureStep::Rerun(reruns);
     }
 
-    if state.rigs.values().any(|s| s.runs < MAX_RUNS && !s.budget_out && !s.dropout) {
+    if state.rigs.values().any(|s| s.runs < MAX_RUNS && !s.budget_out && !s.dropout && !waits_alone(s, alone)) {
         // A rig with a run left but no failing case (its crate never
         // built, say) is not out of runs, so the part is not yet stuck. A
         // `budget-out` seat can answer nothing more, so the part waits for
-        // no such seat.
+        // no such seat, nor for a line whose answer passed the suite alone
+        // where one line is not a vote.
         return FailureStep::Idle;
     }
     state.stuck = true;
     FailureStep::Stuck(stuck_body(state))
+}
+
+/// Whether a line's answer passed the suite alone on a part where it does not
+/// go to the gate on its own (B-59): a live, backfill or dry-run part. The
+/// line has nothing to fix, so it never reruns, and it counts as out of runs.
+fn waits_alone(s: &RunState, alone: bool) -> bool {
+    !alone && s.answer.is_some() && s.failed.is_empty()
 }
 
 /// The longest case input a prompt quotes inline; a longer one is only named
@@ -1210,6 +1218,32 @@ mod vote_tests {
         assert_eq!(r.iter().map(|x| x.rig.as_str()).collect::<Vec<_>>(), ["rig-b"]);
         let mut rerun = answered(&seats);
         assert_eq!(plan_failure_with(&mut rerun, true), FailureStep::Idle, "on a rerun the passing answer went alone");
+    }
+
+    #[test]
+    fn on_a_live_part_a_lone_suite_passer_counts_as_out_of_runs_so_the_part_is_stuck_once() {
+        let seats = [("rig-a", Some("42"), vec![]), ("rig-b", Some("41"), vec![example("01")])];
+        // rig-a passed alone in its first run; rig-b has used every run.
+        let spent_b = |mut s: PartState| {
+            s.rigs.get_mut("rig-b").unwrap().runs = MAX_RUNS;
+            s
+        };
+        let mut live = spent_b(answered(&seats));
+        let FailureStep::Stuck(body) = plan_failure_with(&mut live, false) else { panic!("expected Stuck") };
+        assert!(body.contains("rig-a: last answer `42`"), "{body}");
+        assert!(live.stuck);
+        assert_eq!(plan_failure_with(&mut live, false), FailureStep::Idle, "said once");
+        let mut rerun = spent_b(answered(&seats));
+        assert_eq!(plan_failure_with(&mut rerun, true), FailureStep::Idle, "on a rerun its answer went alone");
+    }
+
+    #[test]
+    fn on_a_live_part_a_line_with_a_run_left_and_no_answer_still_keeps_the_part_from_stuck() {
+        // rig-b never built: no answer and no failing case, with a run left.
+        let mut live = answered(&[("rig-a", Some("1"), vec![example("01")]), ("rig-b", None, vec![])]);
+        live.rigs.get_mut("rig-a").unwrap().runs = MAX_RUNS;
+        assert_eq!(plan_failure_with(&mut live, false), FailureStep::Idle);
+        assert!(!live.stuck);
     }
 
     #[test]
