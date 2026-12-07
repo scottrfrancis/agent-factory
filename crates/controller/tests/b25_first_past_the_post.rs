@@ -1,7 +1,8 @@
 //! Acceptance tests for B-25, controller side (docs/plan.md#controller): the controller checks and
 //! comments each rig's result as soon as that rig finishes and the suite is in place, without
-//! waiting for the other seats, so the result comments arrive in the order the rigs passed, and a
-//! rig that finishes before the validator is checked once the suite arrives. Standard library,
+//! waiting for the other seats, and a rig that finishes before the validator is checked once the
+//! suite arrives. Since B-66 an answer two lines print is one comment, written when the second
+//! prints it, naming the lines that had agreed by then in the order they passed. Standard library,
 //! `factory-core` and the fakes of B-29's tests: the real `controller` binary runs a pass against a
 //! fake `gh` and `docker` on its PATH and real `git` over local bare repositories.
 //!
@@ -19,7 +20,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use factory_core::{PuzzleIssue, ResultComment, RigConfig, SCOTT_ACCOUNT, Verdict};
+use factory_core::{AgreedResult, PuzzleIssue, ResultComment, RigConfig, SCOTT_ACCOUNT, Verdict};
 
 const HASAMI: &str = "hasami-scootersoft";
 const DATA: &str = "agent-factory-data";
@@ -390,6 +391,16 @@ impl World {
             .collect()
     }
 
+    /// Like `new_results`, with each comment's `rigs:` (B-66: an agreed answer is one comment).
+    fn new_agreed(&self) -> Vec<AgreedResult> {
+        let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
+        self.comments()
+            .into_iter()
+            .skip(seeded)
+            .filter_map(|(a, b)| AgreedResult::parse(&a, &b).ok())
+            .collect()
+    }
+
     fn posted_by_program(&self) -> usize {
         let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
         self.comments().len() - seeded
@@ -529,8 +540,10 @@ fn validator_runs(w: &World) -> usize {
     rig_starts(w).iter().filter(|k| *k == "key-validator").count()
 }
 
+/// The lines the result comments name, `rigs:` or `rig:`, sorted (B-66: an agreed answer is one
+/// comment naming every line that agreed when it was written).
 fn commented_rigs(w: &World) -> Vec<String> {
-    let mut v: Vec<String> = w.new_results().iter().map(|r| r.rig.clone()).collect();
+    let mut v: Vec<String> = w.new_agreed().iter().flat_map(|a| a.lines()).collect();
     v.sort();
     v
 }
@@ -557,16 +570,19 @@ fn a_rig_that_finishes_early_is_commented_before_a_slower_rig_ends() {
 
     let ev = events(&w);
     let slow_ends = position(&ev, "END key-rig-a");
-    for rig in ["rig-b", "rig-c"] {
-        let c = position(&ev, &format!("COMMENT {rig}"));
-        assert!(c < slow_ends, "{rig} is commented before rig-a ends: {ev:?}");
-    }
-    assert!(position(&ev, "COMMENT rig-a") > slow_ends, "rig-a is commented once it has finished: {ev:?}");
-    assert_eq!(commented_rigs(&w), ["rig-a", "rig-b", "rig-c"]);
+    // B-66: rig-b and rig-c agree, and their answer is one comment written when the second of
+    // them prints it, before rig-a ends. Which of them printed first varies, so the event is
+    // found by prefix and the lines by set. rig-a prints the answer after that comment, so it
+    // adds none.
+    let comments: Vec<usize> =
+        ev.iter().enumerate().filter(|(_, e)| e.starts_with("COMMENT rig-")).map(|(i, _)| i).collect();
+    assert_eq!(comments.len(), 1, "one comment for the agreed answer: {ev:?}");
+    assert!(comments[0] < slow_ends, "the agreed answer is commented before rig-a ends: {ev:?}");
+    assert_eq!(commented_rigs(&w), ["rig-b", "rig-c"], "rig-a is not named: it printed it later");
 }
 
 #[test]
-fn result_comments_arrive_in_the_order_the_rigs_passed() {
+fn the_one_comment_names_the_rigs_in_the_order_they_passed() {
     let mut w = World::new("order");
     puzzle_issue_open(&mut w);
     // The validator is the slowest seat, so every rig is checked once the suite arrives, and
@@ -576,8 +592,15 @@ fn result_comments_arrive_in_the_order_the_rigs_passed() {
     delay(&w, "key-validator", 7);
     w.run_ok(&[]);
 
-    let order: Vec<String> = w.new_results().iter().map(|r| r.rig.clone()).collect();
-    assert_eq!(order, ["rig-c", "rig-b", "rig-a"], "comments follow the finishing order");
+    // B-66: the answer is one comment, written once the suite arrives, and `rigs:` lists the
+    // lines in the order they printed it.
+    let agreed = w.new_agreed();
+    assert_eq!(agreed.len(), 1, "{agreed:?}");
+    // The comment names the lines that had agreed when it was written: rig-c and rig-b for sure,
+    // in the order they printed, and rig-a too when its answer was in by then.
+    let lines = agreed[0].lines();
+    assert!(["rig-c", "rig-b", "rig-a"].starts_with(&lines.iter().map(String::as_str).collect::<Vec<_>>()[..]) && lines.len() >= 2, "{lines:?}");
+    assert_eq!(agreed[0].result.rig, "rig-c", "rig: is the line that printed first");
 }
 
 #[test]
@@ -593,8 +616,14 @@ fn a_rig_that_finishes_before_the_validator_is_checked_once_the_suite_arrives() 
     let suite_in = position(&ev, "END key-validator");
     let first = ev.iter().position(|e| e.starts_with("COMMENT rig-")).expect("a result comment");
     assert!(first > suite_in, "no result is commented before the suite exists: {ev:?}");
-    let order: Vec<String> = w.new_results().iter().map(|r| r.rig.clone()).collect();
-    assert_eq!(order, ["rig-c", "rig-b", "rig-a"], "every passing rig is commented, in finishing order");
+    // B-66: one comment, naming the rigs that had agreed, in finishing order.
+    let agreed = w.new_agreed();
+    assert_eq!(agreed.len(), 1, "{agreed:?}");
+    let lines = agreed[0].lines();
+    assert!(
+        ["rig-c", "rig-b", "rig-a"].starts_with(&lines.iter().map(String::as_str).collect::<Vec<_>>()[..]) && lines.len() >= 2,
+        "the rigs that had agreed are named, in finishing order: {lines:?}"
+    );
 }
 
 #[test]
@@ -607,6 +636,7 @@ fn a_rig_that_fails_the_suite_is_not_commented_and_does_not_hold_up_the_others()
 
     let ev = events(&w);
     let slow_ends = position(&ev, "END key-rig-a");
-    assert!(position(&ev, "COMMENT rig-b") < slow_ends, "rig-b does not wait for rig-a: {ev:?}");
-    assert_eq!(commented_rigs(&w), ["rig-b", "rig-c"]);
+    let first = ev.iter().position(|e| e.starts_with("COMMENT rig-")).expect("a result comment");
+    assert!(first < slow_ends, "the others do not wait for rig-a: {ev:?}");
+    assert_eq!(commented_rigs(&w), ["rig-b", "rig-c"], "rig-a failed the suite and is not named");
 }

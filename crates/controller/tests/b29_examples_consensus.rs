@@ -26,7 +26,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use factory_core::{PuzzleIssue, ResultComment, RigConfig, SCOTT_ACCOUNT, Verdict};
+use factory_core::{AgreedResult, PuzzleIssue, ResultComment, RigConfig, SCOTT_ACCOUNT, Verdict};
 
 const HASAMI: &str = "hasami-scootersoft";
 const DATA: &str = "agent-factory-data";
@@ -394,6 +394,16 @@ impl World {
             .collect()
     }
 
+    /// Like `new_results`, with each comment's `rigs:` (B-66: an agreed answer is one comment).
+    fn new_agreed(&self) -> Vec<AgreedResult> {
+        let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
+        self.comments()
+            .into_iter()
+            .skip(seeded)
+            .filter_map(|(a, b)| AgreedResult::parse(&a, &b).ok())
+            .collect()
+    }
+
     fn posted_by_program(&self) -> usize {
         let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
         self.comments().len() - seeded
@@ -539,8 +549,10 @@ fn validator_runs(w: &World) -> usize {
     rig_starts(w).iter().filter(|k| *k == "key-validator").count()
 }
 
+/// The lines the result comments name, `rigs:` or `rig:`, sorted. B-66: an agreed answer is one
+/// comment naming the lines that agreed, so `rig:` alone is whichever line printed first.
 fn commented_rigs(w: &World) -> Vec<String> {
-    let mut v: Vec<String> = w.new_results().iter().map(|r| r.rig.clone()).collect();
+    let mut v: Vec<String> = w.new_agreed().iter().flat_map(|a| a.lines()).collect();
     v.sort();
     v
 }
@@ -595,13 +607,18 @@ fn two_rigs_that_print_the_same_answer_go_to_the_gate_by_consensus_though_they_f
     w.run_ok(&[]);
 
     assert_eq!(commented_rigs(&w), ["rig-a", "rig-b"], "the agreeing rigs, and not rig-c");
-    let results = w.new_results();
-    assert!(results.iter().all(|r| r.answer.as_deref() == Some("42") && r.kind == "puzzle" && r.part == Some(1)));
-    for r in &results {
-        let body = w.comments().into_iter().find(|(_, b)| b.trim_end() == r.render()).expect("rendered exactly");
+    let agreed = w.new_agreed();
+    assert_eq!(agreed.len(), 1, "one comment for the agreed answer: {agreed:?}");
+    for a in &agreed {
+        let r = &a.result;
+        assert!(r.answer.as_deref() == Some("42") && r.kind == "puzzle" && r.part == Some(1));
+        let body = w.comments().into_iter().find(|(_, b)| b.trim_end() == a.render()).expect("rendered exactly");
         assert_eq!(body.0, SCOTT_ACCOUNT);
         let tip = git(&w.data_bare(), &["rev-parse", &format!("refs/heads/{}", r.branch)]);
-        assert_eq!(tip, r.commit, "each agreeing rig's branch is pushed");
+        assert_eq!(tip, r.commit, "the comment's rig's branch is pushed");
+    }
+    for rig in ["rig-a", "rig-b"] {
+        committed_row_of(&w, rig);
     }
     assert_eq!(validator_runs(&w), 1, "consensus starts no validator run");
 }
@@ -636,7 +653,7 @@ fn a_restart_does_not_comment_a_consensus_result_twice() {
     assert_eq!(commented_rigs(&w), ["rig-a", "rig-b"]);
     next_second();
     w.run_ok(&[]);
-    assert_eq!(commented_rigs(&w), ["rig-a", "rig-b"], "each is commented once");
+    assert_eq!(commented_rigs(&w), ["rig-a", "rig-b"], "the agreed answer is commented once, naming both");
 }
 
 #[test]

@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use controller::usage::{Prices, RunContext, run_row};
-use factory_core::{PuzzleIssue, ResultComment, Rig, RigConfig, RunRecord, SCOTT_ACCOUNT, Verdict};
+use factory_core::{AgreedResult, PuzzleIssue, ResultComment, Rig, RigConfig, RunRecord, SCOTT_ACCOUNT, Verdict};
 
 const HASAMI: &str = "hasami-scootersoft";
 const DATA: &str = "agent-factory-data";
@@ -441,6 +441,16 @@ impl World {
             .into_iter()
             .skip(seeded)
             .filter_map(|(a, b)| ResultComment::parse(&a, &b).ok())
+            .collect()
+    }
+
+    /// Like `new_results`, with each comment's `rigs:` (B-66: an agreed answer is one comment).
+    fn new_agreed(&self) -> Vec<AgreedResult> {
+        let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
+        self.comments()
+            .into_iter()
+            .skip(seeded)
+            .filter_map(|(a, b)| AgreedResult::parse(&a, &b).ok())
             .collect()
     }
 
@@ -926,7 +936,8 @@ fn a_version_read_that_prints_nothing_is_logged_and_the_row_is_still_written() {
         "the Codex read succeeded and is not logged as a failure:\n{log}"
     );
     assert_eq!(row_of(&w, "rig-cx")["harness_version"], "codex-cli 0.174.0");
-    assert_eq!(w.new_results().len(), 4, "every run still posted its result");
+    // B-66: the four runs agree, so their answer is one comment, written whatever a read did.
+    assert_eq!(w.new_results().len(), 1, "the runs still posted their agreed result");
 }
 
 // ---- 2. model_seconds ------------------------------------------------------------------------

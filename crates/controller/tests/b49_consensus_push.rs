@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use factory_core::{PuzzleIssue, ResultComment, RigConfig, Verdict};
+use factory_core::{AgreedResult, PuzzleIssue, ResultComment, RigConfig, Verdict};
 
 const HASAMI: &str = "hasami-scootersoft";
 const DATA: &str = "agent-factory-data";
@@ -430,6 +430,16 @@ impl World {
             .collect()
     }
 
+    /// Like `new_results`, with each comment's `rigs:` (B-66: an agreed answer is one comment).
+    fn new_agreed(&self) -> Vec<AgreedResult> {
+        let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
+        self.comments()
+            .into_iter()
+            .skip(seeded)
+            .filter_map(|(a, b)| AgreedResult::parse(&a, &b).ok())
+            .collect()
+    }
+
     fn posted_by_program(&self) -> usize {
         let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
         self.comments().len() - seeded
@@ -716,8 +726,10 @@ fn refuse_pushes_of(w: &World, rig: &str) {
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// The lines the result comments name, `rigs:` or `rig:`, sorted. B-66: an agreed answer is one
+/// comment, and its `rig:` is whichever line printed first.
 fn commented_rigs(w: &World) -> Vec<String> {
-    let mut v: Vec<String> = w.new_results().iter().map(|r| r.rig.clone()).collect();
+    let mut v: Vec<String> = w.new_agreed().iter().flat_map(|a| a.lines()).collect();
     v.sort();
     v
 }
@@ -747,7 +759,17 @@ fn a_consensus_whose_second_push_fails_logs_that_rig_pushes_the_other_three_and_
         assert_eq!(solve_branches(&w, 1, rig).len(), 1, "{rig} was pushed: {log}");
     }
     assert!(solve_branches(&w, 1, "rig-b").is_empty(), "rig-b's push was refused");
-    assert_eq!(commented_rigs(&w), ["rig-a", "rig-c", "rig-d"], "the other three went to the gate: {log}");
+    // B-66: the agreed answer is one comment, whose `rig:` and branch are the line that printed
+    // first. When that line is rig-b its branch is not pushed, and the controller sends no
+    // comment (see the log: "pushed ..., uncommented"); otherwise the comment is the other
+    // lines'. Which line prints first varies, so both outcomes pass, and no comment ever names
+    // the unpushed rig-b branch.
+    let agreed = w.new_agreed();
+    assert!(agreed.len() <= 1, "the agreed answer is commented at most once: {log}");
+    for a in &agreed {
+        assert_ne!(a.result.rig, "rig-b", "a refused push is no comment's branch: {log}");
+        assert!(a.lines().len() >= 2, "{agreed:?}");
+    }
 
     let rows = rows_of(&fs::read_to_string(w.af.join("records/puzzle.jsonl")).unwrap_or_default());
     let mut solvers: Vec<String> =

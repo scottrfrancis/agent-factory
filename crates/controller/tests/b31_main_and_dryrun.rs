@@ -35,7 +35,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use factory_core::{PuzzleIssue, ResultComment, RigConfig, SCOTT_ACCOUNT, Verdict};
+use factory_core::{AgreedResult, PuzzleIssue, ResultComment, RigConfig, SCOTT_ACCOUNT, Verdict};
 
 const HASAMI: &str = "hasami-scootersoft";
 const DATA: &str = "agent-factory-data";
@@ -449,6 +449,16 @@ impl World {
             .collect()
     }
 
+    /// Like `new_results`, with each comment's `rigs:` (B-66: an agreed answer is one comment).
+    fn new_agreed(&self) -> Vec<AgreedResult> {
+        let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
+        self.comments()
+            .into_iter()
+            .skip(seeded)
+            .filter_map(|(a, b)| AgreedResult::parse(&a, &b).ok())
+            .collect()
+    }
+
     fn posted_by_program(&self) -> usize {
         let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
         self.comments().len() - seeded
@@ -543,6 +553,8 @@ fn rig_starts(w: &World) -> Vec<String> {
 
 /// Right on every input.
 const DOUBLE: &str = "read n < input.txt; echo $((n * 2))";
+/// Right on the examples, 43 on the real input.
+const DOUBLE_PLUS_ONE_ON_REAL: &str = "read n < input.txt; if [ \"$n\" = 21 ]; then echo 43; else echo $((n * 2)); fi";
 /// Prints 42 on the real input and 7 on every example: it fails both examples.
 const WRONG_ON_EXAMPLES_42: &str = "read n < input.txt; if [ \"$n\" = 21 ]; then echo 42; else echo 7; fi";
 /// Right on the examples, crashes on the real input.
@@ -598,8 +610,9 @@ fn validator_runs(w: &World) -> usize {
     rig_starts(w).iter().filter(|k| *k == "key-validator").count()
 }
 
+/// The lines the result comments name, `rigs:` or `rig:`, sorted.
 fn commented_rigs(w: &World) -> Vec<String> {
-    let mut v: Vec<String> = w.new_results().iter().map(|r| r.rig.clone()).collect();
+    let mut v: Vec<String> = w.new_agreed().iter().flat_map(|a| a.lines()).collect();
     v.sort();
     v
 }
@@ -776,8 +789,22 @@ fn reject(w: &mut World, r: &ResultComment, word: &str) {
     w.add_comment(DATA, 12, HASAMI, &v.render());
 }
 
+/// The result comment that names `rig` among its lines. B-66: an agreed answer is one comment,
+/// whose `rig:` is whichever line printed first, so a test finds it by any line it names.
 fn result_of(w: &World, rig: &str) -> ResultComment {
-    w.new_results().into_iter().find(|r| r.rig == rig).unwrap_or_else(|| panic!("no result comment of {rig}"))
+    w.new_agreed()
+        .into_iter()
+        .find(|a| a.lines().iter().any(|l| l == rig))
+        .map(|a| a.result)
+        .unwrap_or_else(|| panic!("no result comment names {rig}"))
+}
+
+/// The result comment for `answer`.
+fn result_for(w: &World, answer: &str) -> ResultComment {
+    w.new_results()
+        .into_iter()
+        .find(|r| r.answer.as_deref() == Some(answer))
+        .unwrap_or_else(|| panic!("no result comment for {answer}"))
 }
 
 fn close_issue(w: &World, n: u64) {
@@ -829,13 +856,12 @@ fn every_finished_rigs_crate_and_record_are_pushed_to_a_branch_a_failing_one_inc
 
     let rigs = rig_names();
     assert_eq!(rigs.len(), 3, "the tests assume the three rigs of config/rigs.toml");
-    // The two agreeing lines are commented in the order their seats end, so the names are sorted.
-    let mut commented: Vec<String> = w.new_results().iter().map(|r| r.rig.clone()).collect();
-    commented.sort();
+    // B-66: the answer two lines print is one comment naming both; which printed first varies.
+    assert_eq!(w.new_results().len(), 1, "one comment for the agreed answer");
     assert_eq!(
-        commented,
+        commented_rigs(&w),
         vec!["rig-a".to_string(), "rig-b".to_string()],
-        "only the answer two lines print reaches the gate, and it is commented for each of them"
+        "only the answer two lines print reaches the gate, and the comment names both"
     );
     for rig in &rigs {
         let prefix = format!("{}/", crate_path("2026", rig));
@@ -998,18 +1024,25 @@ fn a_rigs_last_branch_is_merged_after_a_rerun_and_not_an_earlier_one() {
     let mut w = World::new("rerun-last");
     live_issue(&mut w);
     // B-59: an answer is commented only when two lines print it, so rig-a, rig-b and rig-c all
-    // print 42 on the first run and the gate's verdict on rig-b is the test's own.
+    // print 42 on the first run. B-66: that is one comment, and its rejection holds the part and
+    // starts every line again, so the second round prints 43 on the real input (the examples
+    // still pass) and the gate's verdict on it is the test's own.
     marker(&w, "rig-b", "run1\n");
     w.run_ok(&[]);
-    let (a, b) = (result_of(&w, "rig-a"), result_of(&w, "rig-b"));
+    let b = result_of(&w, "rig-b");
     assert_eq!(b.answer.as_deref(), Some("42"));
     let first_branch = controller::solve_branch(5, 1, "rig-b", 12, 1);
 
-    // The gate calls rig-b's answer too low and accepts rig-a's. rig-b reruns.
+    // The gate calls 42 too low. Every line reruns, rig-b included, and 43 is commented.
     reject(&mut w, &b, "too-low");
-    accept(&mut w, &a);
-    behave(&w, "rig-b", DOUBLE);
+    for rig in rig_names() {
+        behave(&w, &rig, DOUBLE_PLUS_ONE_ON_REAL);
+    }
     marker(&w, "rig-b", "run2\n");
+    w.run_ok(&[]);
+    w.run_ok(&[]);
+    let a = result_for(&w, "43");
+    accept(&mut w, &a);
     w.run_ok(&[]);
     w.run_ok(&[]);
 
