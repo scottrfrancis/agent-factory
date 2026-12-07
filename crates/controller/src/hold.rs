@@ -172,6 +172,15 @@ pub struct Agreement {
     pub commented: bool,
 }
 
+/// The lines an agreed answer's one comment names: `rig:` is the first line in the order they
+/// printed it whose crate was `pushed`, so one refused push never stops the answer reaching the
+/// gate (B-49), and `rigs:` every line that agrees. `None` when no agreeing line's push
+/// succeeded: nothing is commented, and the vote is tried again.
+pub fn comment_lines(a: &Agreement, pushed: &[String]) -> Option<(String, Vec<String>)> {
+    let first = a.lines.iter().find(|l| pushed.contains(l))?;
+    Some((first.clone(), a.lines.clone()))
+}
+
 /// The agreed answers as a seat ends: each answer two or more lines printed inside `bounds`
 /// ([`consensus`]), in this round or an earlier one, marked `commented` when the thread holds a
 /// result of it since the newest rejection. A result posted before a rejection never reaches AoC,
@@ -439,6 +448,21 @@ mod tests {
             agreements(&s, &quiet.bounds(), &quiet, &[], false).iter().map(|x| (x.answer.as_str(), x.commented)).collect::<Vec<_>>(),
             [("30", true), ("42", false)]
         );
+    }
+
+    #[test]
+    fn the_comment_names_the_first_line_in_print_order_whose_push_succeeded_and_every_agreeing_line() {
+        let a = Agreement {
+            answer: "42".into(),
+            first: "rig-b".into(),
+            lines: vec!["rig-b".into(), "rig-a".into(), "rig-c".into()],
+            commented: false,
+        };
+        let pushed = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(comment_lines(&a, &pushed(&["rig-c", "rig-a"])), Some(("rig-a".to_string(), a.lines.clone())), "print order, not push order");
+        assert_eq!(comment_lines(&a, &pushed(&["rig-b", "rig-c"])), Some(("rig-b".to_string(), a.lines.clone())));
+        assert_eq!(comment_lines(&a, &pushed(&["rig-d"])), None, "a line that does not agree");
+        assert_eq!(comment_lines(&a, &[]), None, "no push succeeded: no comment");
     }
 
     #[test]

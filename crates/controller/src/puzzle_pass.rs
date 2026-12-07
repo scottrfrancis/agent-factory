@@ -665,6 +665,19 @@ impl Part<'_> {
             self.save(&state)?;
         }
         if plan.is_empty() {
+            // An agreed answer that no push could carry is tried again (B-49).
+            if self.holds() && controller::hold::agreements(&state, &bounds, &thread, &[], false).iter().any(|a| !a.commented) {
+                let ctxs = vec![self.prepare()?];
+                let mut ended = Ended::default();
+                self.vote(&[], &[], &ctxs, &gh, &state, &mut ended);
+                for (seat, checked) in &ended.earlier {
+                    self.record(seat, None, checked)?;
+                }
+                if ended.earlier.iter().any(|(_, c)| c.gate_path.is_some()) {
+                    self.tower().state("gate");
+                    return Ok(true);
+                }
+            }
             // Every seat of the last pass has finished, since a pass waits
             // for its runs. With no answer at the gate, nothing passed the
             // suite, so the controller acts on the suite's own results.
@@ -1052,33 +1065,43 @@ impl Part<'_> {
                         Err(_) => break,
                     }
                 };
-                if let Some((i, r)) = got {
-                    if outcomes.get(i).is_none_or(Option::is_some) {
-                        continue;
-                    }
-                    outcomes[i] = Some(r);
-                    let suite_ready = !validator_running(&seats, &outcomes);
-                    if seats[i].validator {
-                        self.take_suite(&seats[i], outcomes[i].as_ref().expect("just set"), &suite_dir, state)?;
-                        if suite_ready {
-                            let ready = std::mem::take(&mut waiting);
-                            let started = Instant::now();
-                            if ready.is_empty() {
-                                // The recheck has ended: a held part may ship now.
-                                self.vote(&seats, &outcomes, &ctxs, gh, state, &mut ended);
-                            }
-                            for j in ready {
-                                self.seat_ended(j, &seats, &outcomes, &ctxs, gh, state, &mut ended);
-                            }
-                            check_seconds += started.elapsed().as_secs_f64();
+                if let Some(first) = got {
+                    // Every seat that has reported by now is checked before the vote, so one
+                    // comment names every line that agrees among them (B-66).
+                    let started = Instant::now();
+                    let mut vote = false;
+                    let mut next = Some(first);
+                    while let Some((i, r)) = next.take() {
+                        next = rx.try_recv().ok();
+                        if outcomes.get(i).is_none_or(Option::is_some) {
+                            continue;
                         }
-                    } else if suite_ready {
-                        let started = Instant::now();
-                        self.seat_ended(i, &seats, &outcomes, &ctxs, gh, state, &mut ended);
-                        check_seconds += started.elapsed().as_secs_f64();
-                    } else {
-                        waiting.push(i);
+                        outcomes[i] = Some(r);
+                        let suite_ready = !validator_running(&seats, &outcomes);
+                        if seats[i].validator {
+                            self.take_suite(&seats[i], outcomes[i].as_ref().expect("just set"), &suite_dir, state)?;
+                            if suite_ready {
+                                // The suite is in: the seats that waited for it are checked, and
+                                // the recheck having ended, a held part may ship now.
+                                for j in std::mem::take(&mut waiting) {
+                                    self.check_ended(j, &seats, &outcomes, &ctxs, gh, state, &mut ended);
+                                }
+                                vote = true;
+                            }
+                        } else if suite_ready {
+                            self.check_ended(i, &seats, &outcomes, &ctxs, gh, state, &mut ended);
+                            vote = true;
+                        } else {
+                            waiting.push(i);
+                        }
+                        if next.is_none() {
+                            next = rx.try_recv().ok();
+                        }
                     }
+                    if vote {
+                        self.vote(&seats, &outcomes, &ctxs, gh, state, &mut ended);
+                    }
+                    check_seconds += started.elapsed().as_secs_f64();
                 } else if !watch {
                     continue;
                 }
@@ -1104,9 +1127,12 @@ impl Part<'_> {
             }
             // A validator that never reported leaves its waiting solvers to
             // be checked against the suite already in place.
-            for j in waiting {
+            if !waiting.is_empty() {
                 let started = Instant::now();
-                self.seat_ended(j, &seats, &outcomes, &ctxs, gh, state, &mut ended);
+                for j in waiting {
+                    self.check_ended(j, &seats, &outcomes, &ctxs, gh, state, &mut ended);
+                }
+                self.vote(&seats, &outcomes, &ctxs, gh, state, &mut ended);
                 check_seconds += started.elapsed().as_secs_f64();
             }
             Ok(())
@@ -1366,10 +1392,10 @@ impl Part<'_> {
     }
 
     /// Checks solver seat `j` of the round, whose run has ended, against the
-    /// suite in place, then comments by consensus every line that now agrees
-    /// with another (B-59), while the other seats run on.
+    /// suite in place. The round then comments by consensus every line that
+    /// agrees with another (B-59), while the other seats run on.
     #[allow(clippy::too_many_arguments)]
-    fn seat_ended(
+    fn check_ended(
         &self,
         j: usize,
         seats: &[Seat],
@@ -1381,7 +1407,6 @@ impl Part<'_> {
     ) {
         let checked = self.check_seat(&seats[j], outcomes[j].as_ref().expect("received"), &ctxs[seats[j].ctx], gh, state);
         ended.checks.push((j, checked));
-        self.vote(seats, outcomes, ctxs, gh, state, ended);
     }
 
     /// The vote as a seat ends: one result comment per agreed answer on a
@@ -1414,12 +1439,13 @@ impl Part<'_> {
     }
 
     /// Comments each agreed answer [`controller::hold::agreements`] picks once
-    /// (B-66): `rig:` is the line that printed it first, whose crate is pushed
-    /// and whose branch and commit the comment names, and `rigs:` every line
-    /// that printed it, in that order. Each other named line that has ended is
-    /// pushed with a consensus row. Nothing ships on a held part while the
-    /// validator's recheck runs. A push or comment that fails is logged and
-    /// tried again when the next seat ends, so the round still writes every
+    /// (B-66). Every agreeing line that has ended is pushed with a consensus
+    /// row; `rig:` is the first of them in print order whose push succeeded
+    /// ([`controller::hold::comment_lines`]), whose branch and commit the
+    /// comment names, and `rigs:` every line that printed the answer. Nothing
+    /// ships on a held part while the validator's recheck runs. When no push
+    /// succeeds, or the comment fails, it is logged and tried again when the
+    /// next seat ends or on the next pass, so the round still writes every
     /// seat's row (B-49).
     #[allow(clippy::too_many_arguments)]
     fn vote_once(
@@ -1457,24 +1483,33 @@ impl Part<'_> {
                 }
                 continue;
             }
-            let comment = |branch: &str, base: &str, commit: &str| -> Option<AgreedResult> {
-                let result = result_comment(&a.first, self.issue.part, branch, base, commit, answer)?;
-                let agreed = AgreedResult { result, rigs: Some(a.lines.clone()) };
+            let comment = |rig: &str, rigs: &[String], branch: &str, base: &str, commit: &str| -> Option<AgreedResult> {
+                let result = result_comment(rig, self.issue.part, branch, base, commit, answer)?;
+                let agreed = AgreedResult { result, rigs: Some(rigs.to_vec()) };
                 (AgreedResult::parse(factory_core::SCOTT_ACCOUNT, &agreed.render()).ok()? == agreed).then_some(agreed)
             };
             let probe = solve_branch(self.issue.day, self.issue.part, &a.first, self.number, 1);
-            if comment(&probe, &"0".repeat(40), &"0".repeat(40)).is_none() {
+            if comment(&a.first, &a.lines, &probe, &"0".repeat(40), &"0".repeat(40)).is_none() {
                 log(self.cfg, &format!("{}: {} agree on {answer}, which does not fit the result format", self.item(), a.lines.join(", ")));
                 continue;
             }
-            let (line, branch, base, commit) = match self.push_line(&a.first, answer, seats, outcomes, ctxs, state, ended) {
-                Ok(p) => p,
-                Err(e) => {
-                    log(self.cfg, &format!("{}: {} consensus on {answer} not sent: {e}", self.item(), a.first));
-                    continue;
+            // Every agreeing line that has ended is pushed first, so one refused push never stops
+            // the answer reaching the gate: the comment goes under the first line that pushed.
+            let mut pushed: Vec<(String, Line, String, String, String)> = Vec::new();
+            for name in a.lines.iter().filter(|l| !running.contains(l)) {
+                match self.push_line(name, answer, seats, outcomes, ctxs, state, ended) {
+                    Ok((line, branch, base, commit)) => pushed.push((name.clone(), line, branch, base, commit)),
+                    Err(e) => log(self.cfg, &format!("{}: {name} consensus on {answer} not pushed: {e}", self.item())),
                 }
+            }
+            let names: Vec<String> = pushed.iter().map(|p| p.0.clone()).collect();
+            let Some((first, rigs)) = controller::hold::comment_lines(&a, &names) else {
+                log(self.cfg, &format!("{}: {} agree on {answer}, but no push succeeded; not commented, tried again", self.item(), a.lines.join(", ")));
+                continue;
             };
-            let Some(agreed) = comment(&branch, &base, &commit) else { continue };
+            let Some(at) = pushed.iter().position(|p| p.0 == first) else { continue };
+            let (_, _, branch, base, commit) = &pushed[at];
+            let Some(agreed) = comment(&first, &rigs, branch, base, commit) else { continue };
             let posted = controller::post_agreed(gh, self.number, &agreed).or_else(|e| match e {
                 controller::Error::Format(_) => Err(e),
                 _ => {
@@ -1482,25 +1517,22 @@ impl Part<'_> {
                     controller::post_agreed(gh, self.number, &agreed)
                 }
             });
-            let verdict = match posted {
-                Ok(Posted::New) => format!("consensus on {answer} with {}; commented {commit} on {branch}", a.lines.join(", ")),
+            let commented = match posted {
+                Ok(Posted::New) => format!("consensus on {answer} with {}; commented {commit} on {branch}", rigs.join(", ")),
                 Ok(Posted::AlreadyThere) => format!("consensus on {answer}; {commit} already commented"),
                 Err(e) => {
-                    log(self.cfg, &format!("{}: {} consensus on {answer} not sent: {e}", self.item(), a.first));
+                    log(self.cfg, &format!("{}: {first} consensus on {answer} not sent: {e}", self.item()));
                     continue;
                 }
             };
-            log(self.cfg, &format!("{}: {} {verdict}", self.item(), a.first));
-            self.mark(line, verdict, answer, ended);
-            for other in a.lines.iter().filter(|l| **l != a.first && !running.contains(l)) {
-                match self.push_line(other, answer, seats, outcomes, ctxs, state, ended) {
-                    Ok((line, branch, _, commit)) => {
-                        let verdict = format!("consensus on {answer}, named in {}'s comment; pushed {commit} on {branch}", a.first);
-                        log(self.cfg, &format!("{}: {other} {verdict}", self.item()));
-                        self.mark(line, verdict, answer, ended);
-                    }
-                    Err(e) => log(self.cfg, &format!("{}: {other} consensus on {answer} not pushed: {e}", self.item())),
-                }
+            for (name, line, branch, _, commit) in pushed {
+                let verdict = if name == first {
+                    commented.clone()
+                } else {
+                    format!("consensus on {answer}, named in {first}'s comment; pushed {commit} on {branch}")
+                };
+                log(self.cfg, &format!("{}: {name} {verdict}", self.item()));
+                self.mark(line, verdict, answer, ended);
             }
         }
     }
