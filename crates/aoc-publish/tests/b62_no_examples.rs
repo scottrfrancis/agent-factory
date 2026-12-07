@@ -26,7 +26,10 @@
 //!   published (after the test items are removed) is a leak. A one-line block is not.
 //! * Any three consecutive non-blank lines of `input.txt`, trimmed, found on consecutive
 //!   lines of the text to be published are a leak. Two are not.
-//! * A leak prints `leak`, exit 4, and publishes nothing.
+//! * A leak in one line's `src/` withholds that line (since B-67): the day opens without any
+//!   file of it, and its scoreboard names the line under `## Withheld lines` as
+//!   `- <rig>: example-block` or `- <rig>: input-run`. Only a leak in every line's `src/`
+//!   prints `leak`, exit 4, and publishes nothing.
 //! * A day with neither cached page fails: `failed`, exit 1, nothing published.
 //!
 //! The tests that expect a refusal end by fixing the cause and expecting `opened`, so none
@@ -351,7 +354,7 @@ impl World {
 
     /// The files the PR branch adds to the public `main`, sorted.
     fn pr_files(&self, day: u8) -> Vec<String> {
-        let branch = format!("publish/day-{day:02}");
+        let branch = format!("publish/day-{day:02}-full");
         let mut v: Vec<String> = git(&self.public_bare, &["diff", "--name-only", "main", &branch])
             .lines()
             .map(String::from)
@@ -365,7 +368,7 @@ impl World {
         let out = Command::new("git")
             .arg("-C")
             .arg(&self.public_bare)
-            .args(["show", &format!("publish/day-{day:02}:{path}")])
+            .args(["show", &format!("publish/day-{day:02}-full:{path}")])
             .output()
             .expect("git starts");
         assert!(out.status.success(), "no {path} in the PR: {}", String::from_utf8_lossy(&out.stderr));
@@ -387,7 +390,7 @@ fn pr_list(day: u8) -> Vec<String> {
         "--state",
         "all",
         "--head",
-        &format!("publish/day-{day:02}"),
+        &format!("publish/day-{day:02}-full"),
         "--json",
         "state",
         "--jq",
@@ -407,7 +410,7 @@ fn pr_create(day: u8) -> Vec<String> {
         "--base",
         "main",
         "--head",
-        &format!("publish/day-{day:02}"),
+        &format!("publish/day-{day:02}-full"),
         "--title",
         &format!("publish: day {day} solutions and scoreboard"),
         "--body-file",
@@ -418,9 +421,16 @@ fn pr_create(day: u8) -> Vec<String> {
     .collect()
 }
 
+/// The whole published tree of a day in these worlds: the scoreboard, the records, and for
+/// each line its `src/` files and `PLAN.md` (the crates hold no `DECISION.md` or `README.md`,
+/// and the data repo no book chapter).
 fn src_files(day: u8, rigs: &[&str]) -> Vec<String> {
-    let mut v = vec![format!("2026/day-{day:02}/scoreboard.md")];
+    let mut v = vec![
+        format!("2026/day-{day:02}/scoreboard.md"),
+        format!("2026/day-{day:02}/records.jsonl"),
+    ];
     for r in rigs {
+        v.push(format!("2026/day-{day:02}/{r}/PLAN.md"));
         for f in src_paths(r, day) {
             v.push(format!("2026/day-{day:02}/{r}/{f}"));
         }
@@ -447,10 +457,13 @@ fn assert_failed(w: &World, o: &Out, public_before: &str) {
     assert_nothing_published(w, public_before);
 }
 
-fn assert_leak(w: &World, o: &Out, public_before: &str) {
-    assert_eq!(o.stdout, "leak\n", "stderr: {}", o.stderr);
-    assert_eq!(o.code, 4);
-    assert_nothing_published(w, public_before);
+/// The day opened with `rig` withheld for `check`: the tree holds the `others` and none of
+/// `rig`'s files, and the scoreboard names `rig` and the check.
+fn assert_withheld(w: &World, o: &Out, rig: &str, check: &str, others: &[&str]) {
+    assert_opened(w, o, 5);
+    assert_eq!(w.pr_files(5), src_files(5, others));
+    let board = w.pr_raw(5, "2026/day-05/scoreboard.md");
+    assert!(board.lines().any(|l| l.trim() == format!("- {rig}: {check}")), "{board}");
 }
 
 /// Seeds `source` as rig-a's `common/src/lib.rs`, runs, and expects `opened` with the file
@@ -603,27 +616,28 @@ fn a_file_declared_only_under_cfg_test_is_left_out_and_an_ordinary_module_stays(
 // ---- examples and input ----
 
 #[test]
-fn an_example_block_left_in_a_non_test_constant_fails_as_leak() {
+fn an_example_block_left_in_a_non_test_constant_withholds_that_line() {
     let w = World::new("leak-example");
-    let public_before = w.public_main();
     // The lines are indented, and the page's entities are decoded to compare.
     let leaking = format!(
         "pub const LONE: &str = \"lone-line-example\";\npub const EXAMPLE: &str = r#\"\n{BLOCK1_IN_SOURCE}\"#;\n"
     );
     w.seed_data(LIB_DATA, &leaking, "an example in a constant");
     let o = w.run(&["backfill", "5"], after_day5());
-    assert_leak(&w, &o, &public_before);
-    // Without the block, and with the one-line example still there, it publishes.
+    assert_withheld(&w, &o, "rig-a", "example-block", &["rig-b"]);
+    // Without the block, and with the one-line example still there, a fresh day publishes
+    // both lines and withholds none.
+    let w = World::new("leak-example-fixed");
     w.seed_data(LIB_DATA, "pub const LONE: &str = \"lone-line-example\";\n", "the block removed");
     let o = w.run(&["backfill", "5"], after_day5());
     assert_opened(&w, &o, 5);
     assert_eq!(w.pr_files(5), src_files(5, &["rig-a", "rig-b"]));
+    assert!(w.pr_raw(5, "2026/day-05/scoreboard.md").lines().any(|l| l.trim() == "- none"));
 }
 
 #[test]
-fn an_example_block_of_part_two_in_another_rigs_source_fails_as_leak() {
+fn an_example_block_of_part_two_in_another_rigs_source_withholds_that_line() {
     let w = World::new("leak-part2");
-    let public_before = w.public_main();
     let path = "2026/rigs/rig-b/day-05/solve/src/main.rs";
     w.seed_data(
         path,
@@ -631,37 +645,43 @@ fn an_example_block_of_part_two_in_another_rigs_source_fails_as_leak() {
         "a part 2 example",
     );
     let o = w.run(&["backfill", "5"], after_day5());
-    assert_leak(&w, &o, &public_before);
+    assert_withheld(&w, &o, "rig-b", "example-block", &["rig-a"]);
+    // One line only is no block: a fresh day publishes both lines.
+    let w = World::new("leak-part2-fixed");
     w.seed_data(path, "fn main() {}\nconst E: &str = \"p2<first>\";\n", "one line only");
     let o = w.run(&["backfill", "5"], after_day5());
     assert_opened(&w, &o, 5);
+    assert_eq!(w.pr_files(5), src_files(5, &["rig-a", "rig-b"]));
 }
 
 #[test]
-fn three_consecutive_input_lines_in_a_source_fail_as_leak() {
+fn three_consecutive_input_lines_in_a_source_withhold_that_line() {
     let w = World::new("leak-input3");
-    let public_before = w.public_main();
     w.seed_data(
         LIB_DATA,
         "pub const I: &str = r#\"\n   wvu 7720\n\trtp 1183  \n  mnb 9056\n\"#;\n",
         "three input lines",
     );
     let o = w.run(&["backfill", "5"], after_day5());
-    assert_leak(&w, &o, &public_before);
+    assert_withheld(&w, &o, "rig-a", "input-run", &["rig-b"]);
+    // Removed, a fresh day publishes both lines.
+    let w = World::new("leak-input3-fixed");
     w.seed_data(LIB_DATA, "pub fn shared() {}\n", "removed");
     let o = w.run(&["backfill", "5"], after_day5());
     assert_opened(&w, &o, 5);
+    assert_eq!(w.pr_files(5), src_files(5, &["rig-a", "rig-b"]));
 }
 
 #[test]
 fn two_consecutive_input_lines_in_a_source_are_not_a_leak() {
     // Two pairs, each of two consecutive lines of the input, apart in the source. A first run
-    // with three in a row confirms the check is live, so this cannot pass on a missing check.
+    // with three in a row confirms the check is live, so this cannot pass on a missing check:
+    // it withholds the line.
     let w = World::new("leak-input2");
-    let public_before = w.public_main();
     w.seed_data(LIB_DATA, "// qzx 4401\n// wvu 7720\n// rtp 1183\n", "three in a row");
     let o = w.run(&["backfill", "5"], after_day5());
-    assert_leak(&w, &o, &public_before);
+    assert_withheld(&w, &o, "rig-a", "input-run", &["rig-b"]);
+    let w = World::new("leak-input2-pairs");
     w.seed_data(
         LIB_DATA,
         "// qzx 4401\n// wvu 7720\npub fn between() {}\n// rtp 1183\n// mnb 9056\n",
@@ -669,6 +689,8 @@ fn two_consecutive_input_lines_in_a_source_are_not_a_leak() {
     );
     let o = w.run(&["backfill", "5"], after_day5());
     assert_opened(&w, &o, 5);
+    assert_eq!(w.pr_files(5), src_files(5, &["rig-a", "rig-b"]));
+    assert!(w.pr_raw(5, "2026/day-05/scoreboard.md").lines().any(|l| l.trim() == "- none"));
 }
 
 // ---- no cached page ----

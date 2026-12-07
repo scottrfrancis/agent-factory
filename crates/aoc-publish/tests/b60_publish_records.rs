@@ -25,14 +25,18 @@
 //!   is older than issue 11, run 9 older than run 10). A record with a null answer is not
 //!   right. A rerun's record counts like a live run's. Other ledger lines (`done D P step`,
 //!   build lines) are ignored. A line passes the day when it is right on both parts.
-//! * The public PR: branch `publish/day-DD`, one commit on the public `main`, adding exactly
-//!   `2026/day-DD/scoreboard.md` and, for each passing named line, every `src/` directory
-//!   under `2026/rigs/<rig>/day-DD/` on the data repo's `main`, file for file, at
-//!   `2026/day-DD/<rig>/<path below the crate>`. Nothing under `vendor/` or `target/`, no
-//!   `tests/`, `Cargo.toml`, `Cargo.lock`, `PLAN.md`, `TRANSCRIPT.md` or input. `gh` is called
+//! * The public PR: branch `publish/day-DD-full`, one commit on the public `main`, adding
+//!   `2026/day-DD/scoreboard.md`, `2026/day-DD/records.jsonl` and, for each named line that has
+//!   a crate (passing or not, since B-67), every `src/` directory under
+//!   `2026/rigs/<rig>/day-DD/` on the data repo's `main`, file for file, at
+//!   `2026/day-DD/<rig>/<path below the crate>`, plus the crate's `PLAN.md` at
+//!   `2026/day-DD/<rig>/PLAN.md` (the fixtures hold no `DECISION.md`, `README.md` or book
+//!   chapter). Nothing under `vendor/` or `target/`, no `tests/`, `Cargo.toml`, `Cargo.lock`,
+//!   `TRANSCRIPT.md` or input. A leak in one line's `src/` withholds that line, names it on the
+//!   scoreboard (`- <rig>: answer`) and the day still opens. `gh` is called
 //!   exactly twice: `pr list --repo scottrfrancis/agent-factory --state all --head
-//!   publish/day-DD --json state --jq '.[].state'`, then `pr create --repo
-//!   scottrfrancis/agent-factory --base main --head publish/day-DD --title "publish: day D
+//!   publish/day-DD-full --json state --jq '.[].state'`, then `pr create --repo
+//!   scottrfrancis/agent-factory --base main --head publish/day-DD-full --title "publish: day D
 //!   solutions and scoreboard" --body-file -` with the body on standard input.
 //! * The public scoreboard lists, for every rig with records that day (named or not), its
 //!   newest run on each part: one line holding the rig, the run's wall seconds, tokens
@@ -450,7 +454,7 @@ impl World {
 
     /// The files the PR branch adds to the public `main`, sorted.
     fn pr_files(&self, day: u8) -> Vec<String> {
-        let branch = format!("publish/day-{day:02}");
+        let branch = format!("publish/day-{day:02}-full");
         let mut v: Vec<String> =
             git(&self.public_bare, &["diff", "--name-only", "main", &branch])
                 .lines()
@@ -461,7 +465,7 @@ impl World {
     }
 
     fn pr_file(&self, day: u8, path: &str) -> String {
-        git(&self.public_bare, &["show", &format!("publish/day-{day:02}:{path}")])
+        git(&self.public_bare, &["show", &format!("publish/day-{day:02}-full:{path}")])
     }
 
     fn seed_data(&self, path: &str, text: &str, msg: &str) {
@@ -479,7 +483,7 @@ fn pr_list(day: u8) -> Vec<String> {
         "--state",
         "all",
         "--head",
-        &format!("publish/day-{day:02}"),
+        &format!("publish/day-{day:02}-full"),
         "--json",
         "state",
         "--jq",
@@ -499,7 +503,7 @@ fn pr_create(day: u8) -> Vec<String> {
         "--base",
         "main",
         "--head",
-        &format!("publish/day-{day:02}"),
+        &format!("publish/day-{day:02}-full"),
         "--title",
         &format!("publish: day {day} solutions and scoreboard"),
         "--body-file",
@@ -510,9 +514,19 @@ fn pr_create(day: u8) -> Vec<String> {
     .collect()
 }
 
+/// The lines `config/publish.toml` names in these worlds; each has a crate for day 5.
+const NAMED: [&str; 6] = ["rig-a", "rig-b", "rig-c", "rig-d", "rig-e", "rig-f"];
+
+/// The whole published tree of a day in these worlds: the scoreboard, the records, and for
+/// each line its `src/` files and `PLAN.md` (the crates hold no `DECISION.md` or `README.md`,
+/// and the data repo no book chapter).
 fn src_files(day: u8, rigs: &[&str]) -> Vec<String> {
-    let mut v = vec![format!("2026/day-{day:02}/scoreboard.md")];
+    let mut v = vec![
+        format!("2026/day-{day:02}/scoreboard.md"),
+        format!("2026/day-{day:02}/records.jsonl"),
+    ];
     for r in rigs {
+        v.push(format!("2026/day-{day:02}/{r}/PLAN.md"));
         for f in src_paths(r, day) {
             v.push(format!("2026/day-{day:02}/{r}/{f}"));
         }
@@ -536,13 +550,27 @@ fn assert_nothing_published(w: &World, public_before: &str) {
 // ---- which lines are published ----
 
 #[test]
-fn a_line_right_on_both_parts_is_published_and_one_right_on_part_one_only_is_not() {
+fn every_named_line_with_a_crate_is_published_whether_or_not_it_is_right() {
     let w = World::new("lines");
     let o = w.run(&[], nightly_day5());
     assert_opened(&w, &o, 5);
     // rig-a and rig-b are right on both parts. rig-d is right on part 1 only (its part 2
-    // answer is part 1's); rig-e has no answer on part 2; rig-f has no records.
-    assert_eq!(w.pr_files(5), src_files(5, &["rig-a", "rig-b"]));
+    // answer is part 1's), rig-e has no answer on part 2 and rig-c's newest part 2 run is wrong:
+    // all are published now, and so is rig-f, which has a crate but no records. rig-g has a
+    // crate and is not named.
+    assert_eq!(
+        w.pr_files(5),
+        src_files(5, &NAMED)
+    );
+    // Who is right still shows on the scoreboard.
+    let board = w.pr_file(5, "2026/day-05/scoreboard.md");
+    let line = |wall: &str| board.lines().find(|l| l.contains(wall)).unwrap().to_string();
+    let l = line("6102");
+    assert!(l.contains("rig-a") && l.contains("right") && !l.contains("wrong"), "{l}");
+    let l = line("6402");
+    assert!(l.contains("rig-d") && l.contains("wrong"), "{l}");
+    let l = line("6401");
+    assert!(l.contains("rig-d") && l.contains("right") && !l.contains("wrong"), "{l}");
 }
 
 #[test]
@@ -562,11 +590,17 @@ fn a_rerun_with_the_accepted_answer_counts_and_a_newer_wrong_run_beats_an_older_
     let w = World::new("rerun");
     let o = w.run(&[], nightly_day5());
     assert_opened(&w, &o, 5);
-    let files = w.pr_files(5);
+    let board = w.pr_file(5, "2026/day-05/scoreboard.md");
+    let line = |wall: &str| board.lines().find(|l| l.contains(wall)).unwrap().to_string();
     // rig-b part 2 was wrong live and is right on the newer rerun: counted right.
-    assert!(files.iter().any(|f| f.contains("/rig-b/")), "{files:?}");
-    // rig-c part 2 was right live and wrong on the newer rerun: not right.
-    assert!(!files.iter().any(|f| f.contains("/rig-c/")), "{files:?}");
+    let l = line("6221");
+    assert!(l.contains("rig-b") && l.contains("rerun") && l.contains("right") && !l.contains("wrong"), "{l}");
+    // rig-c part 2 was right live and wrong on the newer rerun: not right. Its code is
+    // published all the same.
+    let l = line("6321");
+    assert!(l.contains("rig-c") && l.contains("rerun") && l.contains("wrong"), "{l}");
+    assert!(!board.contains("6302"), "the older right run is not listed: {board}");
+    assert!(w.pr_files(5).iter().any(|f| f.contains("/rig-c/")));
 }
 
 #[test]
@@ -578,13 +612,22 @@ fn a_workspace_crate_has_every_src_copied_at_its_path_and_nothing_else() {
     let files = w.pr_files(5);
     for f in &files {
         for banned in [
-            "/vendor/", "/target/", "/tests/", "Cargo.toml", "Cargo.lock", "PLAN.md", "TRANSCRIPT.md",
+            "/vendor/", "/target/", "/tests/", "Cargo.toml", "Cargo.lock", "TRANSCRIPT.md",
             "input.txt",
         ] {
             assert!(!f.contains(banned), "{f} must not be published");
         }
+        // Only the scoreboard, the records, each line's PLAN.md and `src/` files remain.
+        let ok = f == "2026/day-05/scoreboard.md"
+            || f == "2026/day-05/records.jsonl"
+            || (f.starts_with("2026/day-05/rig-") && (f.ends_with("/PLAN.md") || f.contains("/src/")));
+        assert!(ok, "{f} must not be published");
+        if f.ends_with("PLAN.md") {
+            assert_eq!(f.matches('/').count(), 3, "{f}: PLAN.md only at the crate's root");
+        }
     }
     for (rig, m) in [("rig-a", "day05"), ("rig-b", "solve")] {
+        assert!(files.contains(&format!("2026/day-05/{rig}/PLAN.md")), "PLAN.md of {rig} missing");
         for f in [
             "common/src/lib.rs".to_string(),
             "common/src/nested/util.rs".to_string(),
@@ -603,7 +646,7 @@ fn a_workspace_crate_has_every_src_copied_at_its_path_and_nothing_else() {
     assert_eq!(w.pr_file(5, "2026/day-05/rig-b/solve/src/bin/extra.rs"), "fn main() {}");
     // One commit on the public main, and the public main itself is untouched.
     assert_eq!(w.public_main(), before);
-    assert_eq!(git(&w.public_bare, &["rev-list", "--count", "main..publish/day-05"]), "1");
+    assert_eq!(git(&w.public_bare, &["rev-list", "--count", "main..publish/day-05-full"]), "1");
 }
 
 #[test]
@@ -710,8 +753,11 @@ fn the_pr_body_names_the_published_rigs_and_holds_no_answer() {
     let o = w.run(&[], nightly_day5());
     assert_opened(&w, &o, 5);
     let body = w.gh_stdin(2);
-    assert!(body.contains("rig-a") && body.contains("rig-b"), "{body}");
-    assert!(!body.contains("rig-c") && !body.contains("rig-g"), "{body}");
+    // Every published line is named, rig-c included; rig-g is not named in the config.
+    for rig in ["rig-a", "rig-b", "rig-c"] {
+        assert!(body.contains(rig), "{rig} missing from {body}");
+    }
+    assert!(!body.contains("rig-g"), "{body}");
     for a in [P1, P2, WRONG] {
         assert!(!body.contains(a));
     }
@@ -725,7 +771,7 @@ fn the_nightly_run_publishes_only_the_day_just_ended() {
     // Day 4 is over and unpublished too (and has passing lines). The nightly run leaves it.
     let o = w.run(&[], nightly_day5());
     assert_opened(&w, &o, 5);
-    assert_eq!(w.public_branches(), vec!["main".to_string(), "publish/day-05".to_string()]);
+    assert_eq!(w.public_branches(), vec!["main".to_string(), "publish/day-05-full".to_string()]);
 }
 
 #[test]
@@ -745,7 +791,7 @@ fn the_nightly_run_before_the_first_day_is_over_says_day_not_over() {
 #[test]
 fn the_nightly_run_answers_already_exists_when_the_days_pr_exists() {
     let w = World::new("nightly-exists");
-    w.set_existing("publish/day-05");
+    w.set_existing("publish/day-05-full");
     let before = w.public_main();
     let o = w.run(&[], nightly_day5());
     assert_eq!(o.stdout, "already-exists\n", "stderr: {}", o.stderr);
@@ -768,7 +814,7 @@ fn backfill_publishes_a_past_day_that_is_over() {
     let o = w.run(&["backfill", "04"], late);
     assert_opened(&w, &o, 4);
     assert_eq!(w.pr_files(4), src_files(4, &["rig-a", "rig-b"]));
-    assert_eq!(w.public_branches(), vec!["main".to_string(), "publish/day-04".to_string()]);
+    assert_eq!(w.public_branches(), vec!["main".to_string(), "publish/day-04-full".to_string()]);
     let board = w.pr_file(4, "2026/day-04/scoreboard.md");
     assert!(board.contains("3101") && board.contains("3202"), "{board}");
     for a in [D4P1, D4P2] {
@@ -783,14 +829,14 @@ fn backfill_takes_the_day_with_or_without_a_leading_zero() {
     let late = dec(28, 12, 0);
     let o = w.run(&["backfill", "5"], late);
     assert_opened(&w, &o, 5);
-    assert_eq!(w.pr_files(5), src_files(5, &["rig-a", "rig-b"]));
+    assert_eq!(w.pr_files(5), src_files(5, &NAMED));
     // The same day in the other form finds its PR (the fake gh knows the branch).
-    w.set_existing("publish/day-05");
+    w.set_existing("publish/day-05-full");
     let o2 = w.run(&["backfill", "05"], late);
     assert_eq!(o2.stdout, "already-exists\n", "stderr: {}", o2.stderr);
     let o3 = w.run(&["backfill", "4"], late);
     assert_eq!(o3.stdout, "opened\n", "stderr: {}", o3.stderr);
-    assert!(w.public_branches().contains(&"publish/day-04".to_string()));
+    assert!(w.public_branches().contains(&"publish/day-04-full".to_string()));
 }
 
 #[test]
@@ -798,7 +844,7 @@ fn backfill_publishes_the_same_tree_as_the_nightly_run_for_the_same_day() {
     let w = World::new("backfill-same");
     let o = w.run(&["backfill", "05"], dec(28, 12, 0));
     assert_opened(&w, &o, 5);
-    assert_eq!(w.pr_files(5), src_files(5, &["rig-a", "rig-b"]));
+    assert_eq!(w.pr_files(5), src_files(5, &NAMED));
 }
 
 #[test]
@@ -848,7 +894,7 @@ fn backfill_takes_only_a_day_from_1_to_25_and_anything_else_is_usage() {
 #[test]
 fn backfill_answers_already_exists_for_a_day_whose_pr_exists() {
     let w = World::new("backfill-exists");
-    w.set_existing("publish/day-04");
+    w.set_existing("publish/day-04-full");
     let before = w.public_main();
     let o = w.run(&["backfill", "04"], dec(28, 12, 0));
     assert_eq!(o.stdout, "already-exists\n", "stderr: {}", o.stderr);
@@ -860,34 +906,44 @@ fn backfill_answers_already_exists_for_a_day_whose_pr_exists() {
 // ---- refusals: nothing published ----
 
 #[test]
-fn an_accepted_answer_planted_in_a_solutions_src_fails_as_leak_with_nothing_published() {
+fn an_accepted_answer_planted_in_a_solutions_src_withholds_that_line_and_the_others_publish() {
     let w = World::new("leak");
     w.seed_data(
         "2026/rigs/rig-a/day-05/common/src/lib.rs",
         &format!("pub fn f() {{ let _ = \"{P2}\"; }}\n"),
         "plant an answer",
     );
-    let before = w.public_main();
     let o = w.run(&[], nightly_day5());
-    assert_eq!(o.stdout, "leak\n");
-    assert_eq!(o.code, 4);
+    assert_opened(&w, &o, 5);
     assert!(!o.stderr.contains(P2), "the message names no answer");
-    assert_nothing_published(&w, &before);
+    // rig-a has no file in the PR; the other five lines publish.
+    let others = ["rig-b", "rig-c", "rig-d", "rig-e", "rig-f"];
+    assert_eq!(w.pr_files(5), src_files(5, &others));
+    let board = w.pr_file(5, "2026/day-05/scoreboard.md");
+    assert!(board.lines().any(|l| l.trim() == "- rig-a: answer"), "{board}");
+    // The answer is nowhere in what is published.
+    for f in w.pr_files(5) {
+        assert!(!w.pr_file(5, &f).contains(P2), "{f} holds the answer");
+    }
+    assert!(!w.gh_stdin(2).contains(P2));
 }
 
 #[test]
-fn a_planted_answer_fails_a_backfill_as_leak_too() {
+fn a_planted_answer_withholds_that_line_of_a_backfill_too() {
     let w = World::new("leak-backfill");
     w.seed_data(
         "2026/rigs/rig-b/day-04/solve/src/main.rs",
         &format!("fn main() {{ println!(\"{D4P1}\"); }}\n"),
         "plant an answer",
     );
-    let before = w.public_main();
     let o = w.run(&["backfill", "04"], dec(28, 12, 0));
-    assert_eq!(o.stdout, "leak\n");
-    assert_eq!(o.code, 4);
-    assert_nothing_published(&w, &before);
+    assert_opened(&w, &o, 4);
+    assert_eq!(w.pr_files(4), src_files(4, &["rig-a"]));
+    let board = w.pr_file(4, "2026/day-04/scoreboard.md");
+    assert!(board.lines().any(|l| l.trim() == "- rig-b: answer"), "{board}");
+    for f in w.pr_files(4) {
+        assert!(!w.pr_file(4, &f).contains(D4P1), "{f} holds the answer");
+    }
 }
 
 #[test]

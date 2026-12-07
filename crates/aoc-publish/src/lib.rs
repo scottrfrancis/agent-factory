@@ -5,19 +5,23 @@
 //! hasami's ledger records as accepted. Each row is read as plain JSON into a
 //! [`Row`], which keeps only the fields publishing uses. A line passes the
 //! day when it is right on both parts. [`write_board`] keeps the scoreboard
-//! with answers in the private data repo. Once the day is over, [`run`]
-//! opens one PR in the public repo with every `src/` of each passing
-//! solution and the scoreboard without answers. [`Request`] is the helper's
-//! fixed allow list of arguments: the nightly run, or a backfill of a past
-//! day.
+//! with answers in the private data repo. [`Request`] is the helper's fixed
+//! allow list of arguments: the nightly run, or a backfill of a past day.
 //!
-//! [`stage_with`] is the data-diode filter: it lets only `src/` trees and the
-//! public scoreboard through, never follows a symlink, removes the
-//! `#[cfg(test)]` items from each `.rs` file and leaves out files only test
-//! code declares, and refuses the whole publication if what it would write
-//! holds anything on the [`Blacklist`]: an accepted answer, an example block
-//! of the day's puzzle or a run of its input. It checks everything in memory
-//! before it writes a byte, so a refusal leaves nothing behind. The public
+//! Since B-67 the day's public PR carries every named line's code and design
+//! files, passing or not, the book chapter, the run records without answers
+//! and the scoreboard ([`Publication`], ADR-0016). Once the day is over,
+//! [`run_publication`] opens it from the branch [`branch_name`].
+//!
+//! The filter is a data diode (the data-diode list control pattern). Its
+//! white list is the paths a PR may hold. The [`Blacklist`] holds the
+//! accepted answers, the puzzle's example blocks and runs of its input, and
+//! code that holds any of them is refused:
+//! [`stage_with`] refuses the whole publication, and [`Publication`]
+//! withholds the line. Markdown is scrubbed by the [`Redactor`] and must then
+//! pass its gate. Everything is read and checked in memory before a byte is
+//! written, so a refusal leaves nothing behind. [`stage_with`] and [`run`]
+//! keep B-09's library interface: `src/` trees and a scoreboard. The public
 //! repo is behind the [`PublicRepo`] trait, a Strategy, so the binary wires
 //! `git` and `gh` while the tests use a fake. A `STOP` file makes the helper
 //! do nothing (jidoka).
@@ -29,19 +33,24 @@ mod filter;
 mod lines;
 mod pr_state;
 mod private;
+mod publication;
+mod redact;
 mod request;
 mod strip;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-pub use blacklist::Blacklist;
+pub use blacklist::{Blacklist, Cache, Check};
 pub use clock::{day_over_at, due_day};
 pub use day::{DayRuns, RECORDS_DIR, RecordName, Row, Run, ledger_answers};
-pub use filter::{Solution, screen, stage, stage_with};
+pub use filter::{Solution, stage, stage_with};
 pub use lines::parse_lines;
 pub use pr_state::pr_open_or_merged;
 pub use private::{accepted_answers, write_board, write_private};
+pub use publication::{BOOK_DIR, DESIGN_FILES, MARKDOWN_WITHHELD, Publication, Withheld};
+pub use redact::{Counts, MIN_ANSWER, Marker, Redactor, redactable};
 pub use request::Request;
 
 /// The public repo, where published solutions and scoreboards land.
@@ -112,9 +121,10 @@ impl Config {
     }
 }
 
-/// The public PR's branch for `day`.
+/// The public PR's branch for `day`. B-67 moved it from `publish/day-DD`,
+/// whose PRs for days 1 to 7 merged under B-60, so those days publish again.
 pub fn branch_name(day: u8) -> String {
-    format!("publish/day-{day:02}")
+    format!("publish/day-{day:02}-full")
 }
 
 pub(crate) fn check_day(day: u8) -> Result<(), Error> {
@@ -147,6 +157,58 @@ pub fn run_with<R: PublicRepo>(
     scoreboard: &str,
     black: &Blacklist,
 ) -> Result<Outcome, Error> {
+    open_day(repo, config, now, day, &black.answers, || {
+        let files = filter::gather(day, solutions, scoreboard, black)?;
+        let rigs: Vec<&str> = solutions.iter().map(|s| s.rig.as_str()).collect();
+        let summary = format!(
+            "Day {day} is over. This PR adds each passing solution's `src/` and the scoreboard without answers.\n\n\
+             Rigs: {}\n\n",
+            listed(rigs)
+        );
+        Ok((files, summary))
+    })
+}
+
+/// Opens the PR of `publication`, already read and checked, once its day is
+/// over, from [`branch_name`]. Does nothing with `STOP` present, before the
+/// next unlock, or when the day's PR is open or merged.
+pub fn run_publication<R: PublicRepo>(
+    repo: &R,
+    config: &Config,
+    now: i64,
+    publication: &Publication,
+) -> Result<Outcome, Error> {
+    let day = publication.day();
+    open_day(repo, config, now, day, publication.accepted(), || {
+        let withheld: Vec<String> =
+            publication.withheld().iter().map(|w| format!("{} ({})", w.rig, w.check.name())).collect();
+        let summary = format!(
+            "Day {day} is over. This PR adds each named line's `src/` and design files, the design files \
+             and the book chapter redacted, the day's run records without answers, and the scoreboard.\n\n\
+             Rigs: {}\n\nWithheld: {}\n\n",
+            listed(publication.published().iter().map(String::as_str).collect()),
+            listed(withheld.iter().map(String::as_str).collect()),
+        );
+        Ok((publication.files().clone(), summary))
+    })
+}
+
+/// `items` sorted, deduplicated and joined, or `none`.
+fn listed(mut items: Vec<&str>) -> String {
+    items.sort_unstable();
+    items.dedup();
+    if items.is_empty() { "none".to_string() } else { items.join(", ") }
+}
+
+/// The steps every publication shares: the checks before it, staging the
+/// files `build` returns under the config's stage directory, and one PR whose
+/// title and body, the summary `build` returns and the file list, must hold
+/// none of `answers`.
+fn open_day<R, F>(repo: &R, config: &Config, now: i64, day: u8, answers: &[String], build: F) -> Result<Outcome, Error>
+where
+    R: PublicRepo,
+    F: FnOnce() -> Result<(BTreeMap<String, Vec<u8>>, String), Error>,
+{
     check_day(day)?;
     if config.stopped() {
         return Ok(Outcome::Stopped);
@@ -165,21 +227,34 @@ pub fn run_with<R: PublicRepo>(
     }
     fs::create_dir_all(&out).map_err(|e| Error::Io(format!("creating {}: {e}", out.display())))?;
 
-    let paths = stage_with(day, solutions, scoreboard, black, &out)?;
+    let (files, summary) = build()?;
+    filter::write_staged(&out, day, &files)?;
     let title = format!("publish: day {day} solutions and scoreboard");
-    let mut rigs: Vec<&str> = solutions.iter().map(|s| s.rig.as_str()).collect();
-    rigs.sort_unstable();
-    rigs.dedup();
-    let mut body = format!(
-        "Day {day} is over. This PR adds each passing solution's `src/` and the scoreboard without answers.\n\nRigs: {}\n\nFiles:\n\n",
-        if rigs.is_empty() { "none".to_string() } else { rigs.join(", ") }
-    );
-    for p in &paths {
-        body.push_str(&format!("- `{}`\n", p.to_string_lossy().replace('\\', "/")));
+    let mut body = format!("{summary}Files:\n\n");
+    for p in files.keys() {
+        body.push_str(&format!("- `{p}`\n"));
     }
-    filter::check_text("the PR title", &title, &black.answers)?;
-    filter::check_text("the PR body", &body, &black.answers)?;
+    filter::check_text("the PR title", &title, answers)?;
+    filter::check_text("the PR body", &body, answers)?;
 
     repo.open_pr(&branch, &title, &body, &out)?;
     Ok(Outcome::Opened)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_in_a_pr_body_is_sorted_without_repeats_or_says_none() {
+        assert_eq!(listed(vec!["rig-b", "rig-a", "rig-b"]), "rig-a, rig-b");
+        assert_eq!(listed(vec!["rig-g"]), "rig-g");
+        assert_eq!(listed(Vec::new()), "none");
+    }
+
+    #[test]
+    fn the_branch_is_the_full_one() {
+        assert_eq!(branch_name(5), "publish/day-05-full");
+        assert_eq!(branch_name(25), "publish/day-25-full");
+    }
 }

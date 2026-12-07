@@ -1,4 +1,4 @@
-//! The lines whose passing solutions are published: `config/publish.toml`,
+//! The lines whose code and design files are published: `config/publish.toml`,
 //! which holds `lines = ["rig-a", ...]`.
 
 use serde::Deserialize;
@@ -26,9 +26,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_shipped_file_names_rigs_a_to_f() {
+    fn the_shipped_file_names_every_line_a_to_g() {
         let text = include_str!("../../../config/publish.toml");
-        assert_eq!(parse_lines(text).unwrap(), ["rig-a", "rig-b", "rig-c", "rig-d", "rig-e", "rig-f"]);
+        assert_eq!(parse_lines(text).unwrap(), ["rig-a", "rig-b", "rig-c", "rig-d", "rig-e", "rig-f", "rig-g"]);
     }
 
     #[test]

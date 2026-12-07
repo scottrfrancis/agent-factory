@@ -5,12 +5,18 @@
 //! never enters a directory named `vendor`, `target` or `tests`, at any depth.
 //! Each `.rs` file passes without its `#[cfg(test)]` items, and a file that
 //! only `#[cfg(test)]` declarations reach does not pass (B-62).
+//!
+//! [`stage_with`] refuses the whole publication when any file fails the
+//! black list. B-67's [`crate::Publication`] reads each line's code with
+//! [`code_files`] and asks [`failed_check`] which check it fails, so it can
+//! withhold that line alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::strip::{ModDecl, strip};
+use crate::blacklist::Check;
 use crate::{Blacklist, Error, check_day};
 
 /// One passing rig crate: a full crate directory from the private data repo,
@@ -21,20 +27,18 @@ pub struct Solution {
     pub crate_dir: PathBuf,
 }
 
-/// Fails with [`Error::Leak`] when any non-empty answer is a substring of
-/// `bytes`. The message names `what`, never the answer.
-pub(crate) fn check_bytes(what: &str, bytes: &[u8], answers: &[String]) -> Result<(), Error> {
-    for a in answers.iter().filter(|a| !a.is_empty()) {
-        let needle = a.as_bytes();
-        if bytes.windows(needle.len()).any(|w| w == needle) {
-            return Err(Error::Leak(format!("an accepted answer appears in {what}")));
-        }
-    }
-    Ok(())
+/// True when any non-empty answer is a substring of `bytes`.
+pub(crate) fn contains_answer(bytes: &[u8], answers: &[String]) -> bool {
+    answers.iter().filter(|a| !a.is_empty()).any(|a| bytes.windows(a.len()).any(|w| w == a.as_bytes()))
 }
 
+/// Fails with [`Error::Leak`] when any non-empty answer is a substring of
+/// `text`. The message names `what`, never the answer.
 pub(crate) fn check_text(what: &str, text: &str, answers: &[String]) -> Result<(), Error> {
-    check_bytes(what, text.as_bytes(), answers)
+    if contains_answer(text.as_bytes(), answers) {
+        return Err(Error::Leak(format!("an accepted answer appears in {what}")));
+    }
+    Ok(())
 }
 
 /// [`stage_with`] against only the accepted answers.
@@ -66,22 +70,23 @@ pub fn stage_with(
     out: &Path,
 ) -> Result<Vec<PathBuf>, Error> {
     let files = gather(day, solutions, scoreboard, black)?;
-    if let Err(e) = write_all(out, &files) {
-        let _ = fs::remove_dir_all(out.join(format!("2026/day-{day:02}")));
-        return Err(e);
-    }
+    write_staged(out, day, &files)?;
     Ok(files.keys().map(PathBuf::from).collect())
 }
 
-/// Refuses what [`stage_with`] would refuse, writing nothing, so the helper
-/// can stop before it writes the private side.
-pub fn screen(day: u8, solutions: &[Solution], scoreboard: &str, black: &Blacklist) -> Result<(), Error> {
-    gather(day, solutions, scoreboard, black).map(|_| ())
+/// Writes `files`, each at its path below `out`. A write that fails removes
+/// the day's directory again, so nothing half written is left.
+pub(crate) fn write_staged(out: &Path, day: u8, files: &BTreeMap<String, Vec<u8>>) -> Result<(), Error> {
+    if let Err(e) = write_all(out, files) {
+        let _ = fs::remove_dir_all(out.join(format!("2026/day-{day:02}")));
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// What [`stage_with`] publishes, read and checked in memory: each path
 /// relative to `out`, with `/`, and its contents.
-fn gather(
+pub(crate) fn gather(
     day: u8,
     solutions: &[Solution],
     scoreboard: &str,
@@ -104,17 +109,11 @@ fn gather(
         }
         seen.push(s.rig.as_str());
 
-        let meta = fs::symlink_metadata(&s.crate_dir)
-            .map_err(|e| Error::Solution(format!("{}: {e}", s.crate_dir.display())))?;
-        if !meta.is_dir() {
-            return Err(Error::Solution(format!("{} is not a directory", s.crate_dir.display())));
-        }
-        let mut found = Vec::new();
-        walk(&s.crate_dir, "", false, &mut found)?;
-        if found.is_empty() {
+        let code = code_files(&s.crate_dir)?;
+        if code.is_empty() {
             return Err(Error::Solution(format!("{} has no file under a src/", s.crate_dir.display())));
         }
-        for (rel, bytes) in publishable(found)? {
+        for (rel, bytes) in code {
             let published = format!("{day_dir}/{}/{rel}", s.rig);
             check_text(&format!("the path {published}"), &format!("{}/{rel}", s.rig), &black.answers)?;
             black.check(&published, &bytes)?;
@@ -122,6 +121,34 @@ fn gather(
         }
     }
     Ok(files)
+}
+
+/// The files of the crate at `crate_dir` that may pass, each at its path
+/// below the crate: every file under a `src/`, found as [`walk`] finds them,
+/// each `.rs` file without its `#[cfg(test)]` items, and no file only test
+/// code declares. A crate that is not a directory, a `.rs` file that is not
+/// UTF-8 and a test item that never closes are errors.
+pub(crate) fn code_files(crate_dir: &Path) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let meta =
+        fs::symlink_metadata(crate_dir).map_err(|e| Error::Solution(format!("{}: {e}", crate_dir.display())))?;
+    if !meta.is_dir() {
+        return Err(Error::Solution(format!("{} is not a directory", crate_dir.display())));
+    }
+    let mut found = Vec::new();
+    walk(crate_dir, "", false, &mut found)?;
+    publishable(found)
+}
+
+/// The first check a line's code fails, if any: an accepted answer in a
+/// file's published path, then each file against `black`, in path order.
+pub(crate) fn failed_check(rig: &str, code: &[(String, Vec<u8>)], black: &Blacklist) -> Option<Check> {
+    code.iter().find_map(|(rel, bytes)| {
+        if contains_answer(format!("{rig}/{rel}").as_bytes(), &black.answers) {
+            Some(Check::Answer)
+        } else {
+            black.find(bytes)
+        }
+    })
 }
 
 /// Reads one crate's `found` files and returns what of them may pass: each
@@ -450,15 +477,29 @@ mod tests {
     }
 
     #[test]
-    fn screening_refuses_what_staging_refuses() {
-        let black = Blacklist::new(&[], &["<pre><code>ex-one\nex-two\n</code></pre>"], "");
-        let c = tmp("screen-crate");
-        put_text(&c, "src/main.rs", "fn main() {}\n");
-        let sols = [sol("rig-a", c.clone())];
-        assert!(screen(4, &sols, "board\n", &black).is_ok());
-        put_text(&c, "src/lib.rs", "// ex-one\n// ex-two\n");
-        assert!(matches!(screen(4, &sols, "board\n", &black), Err(Error::Leak(_))));
-        assert!(matches!(screen(0, &sols, "board\n", &black), Err(Error::InvalidDay(0))));
+    fn a_lines_code_fails_the_first_check_it_meets_in_path_order() {
+        let black = Blacklist::new(&["4001111".into()], &["<pre><code>ex-one\nex-two\n</code></pre>"], "in-1\nin-2\nin-3\n");
+        let f = |rel: &str, text: &str| (rel.to_string(), text.as_bytes().to_vec());
+        assert_eq!(failed_check("rig-a", &[], &black), None);
+        assert_eq!(failed_check("rig-a", &[f("src/main.rs", "fn main() {}\n")], &black), None);
+        let both = [f("src/a.rs", "// ex-one\n// ex-two\n"), f("src/b.rs", "4001111")];
+        assert_eq!(failed_check("rig-a", &both, &black), Some(Check::ExampleBlock));
+        assert_eq!(failed_check("rig-a", &[f("src/a.rs", "in-1\nin-2\nin-3\n")], &black), Some(Check::InputRun));
+        assert_eq!(failed_check("rig-a", &[f("src/a.rs", "x 4001111 y")], &black), Some(Check::Answer));
+        assert_eq!(failed_check("rig-a", &[f("d4001111/src/a.rs", "fn a() {}")], &black), Some(Check::Answer));
+        assert_eq!(failed_check("rig-4001111", &[f("src/a.rs", "fn a() {}")], &black), Some(Check::Answer));
+    }
+
+    #[test]
+    fn a_crate_with_no_src_has_no_code_files_and_a_missing_one_is_an_error() {
+        let c = tmp("code-files");
+        put(&c, "PLAN.md");
+        put(&c, "vendor/x/src/lib.rs");
+        assert!(code_files(&c).unwrap().is_empty());
+        put(&c, "w/src/lib.rs");
+        assert_eq!(code_files(&c).unwrap(), [("w/src/lib.rs".to_string(), b"// w/src/lib.rs\n".to_vec())]);
+        assert!(matches!(code_files(&c.join("gone")), Err(Error::Solution(_))));
+        assert!(matches!(code_files(&c.join("PLAN.md")), Err(Error::Solution(_))));
     }
 
     #[test]
