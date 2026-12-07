@@ -1152,8 +1152,9 @@ fn a_pair_outside_the_bounds_is_left_and_a_later_pair_inside_them_is_commented_w
     let mut w = World::new("bounds-then-pair");
     live_issue(&mut w);
     seed_rejection(&mut w, "rig-c", "42", "too-high");
-    // Round 1: rig-a and rig-b agree on 42, which the bounds rule out. Round 2: they move to 30
-    // one after the other while rig-c is still running.
+    // Round 1: rig-a and rig-b agree on 42, which the bounds rule out. Round 2, opened by a second
+    // rejection (B-66 runs each line once in a held round; hand edit): they move to 30 one after
+    // the other while rig-c is still running.
     behave(&w, "rig-a", WRONG_ON_EXAMPLES_42);
     behave(&w, "rig-b", WRONG_ON_EXAMPLES_42);
     constant(&w, "rig-c", "9");
@@ -1163,6 +1164,20 @@ fn a_pair_outside_the_bounds_is_left_and_a_later_pair_inside_them_is_commented_w
     delay_run(&w, "key-rig-c", 2, 9);
     w.run_ok(&[]);
     assert!(commented_rigs(&w).is_empty(), "round 1: 42 is out of the bounds: {:?}", w.new_results());
+    // AoC rejects rig-c's 9 as too low, which opens round 2 with bounds of 9 to 42.
+    let r = ResultComment {
+        kind: "puzzle".into(),
+        part: Some(1),
+        rig: "rig-c".into(),
+        branch: "solve/day-05-rig-c-low".into(),
+        base: H40.into(),
+        commit: H40.into(),
+        answer: Some("9".into()),
+        tests: None,
+    };
+    w.add_comment(DATA, 12, SCOTT_ACCOUNT, &r.render());
+    let v = Verdict { commit: H40.into(), answer: Some("9".into()), result: "too-low".into(), wait_seconds: None };
+    w.add_comment(DATA, 12, HASAMI, &v.render());
     next_second();
     w.run_ok(&[]);
 
