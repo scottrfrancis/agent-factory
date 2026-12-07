@@ -1048,6 +1048,14 @@ fn nth(ev: &[String], line: &str, n: usize) -> usize {
     *positions(ev, line).get(n).unwrap_or_else(|| panic!("no event {line:?} number {n} in {ev:?}"))
 }
 
+/// The `n`th event among any of `lines`, in event order: an agreed answer is one comment, whose
+/// `rig:` is whichever named line printed first (hand edit after the B-66 solver's report).
+fn nth_any(ev: &[String], lines: &[&str], n: usize) -> usize {
+    let mut all: Vec<usize> = lines.iter().flat_map(|l| positions(ev, l)).collect();
+    all.sort_unstable();
+    *all.get(n).unwrap_or_else(|| panic!("no event among {lines:?} number {n} in {ev:?}"))
+}
+
 fn count(ev: &[String], line: &str) -> usize {
     positions(ev, line).len()
 }
@@ -1470,7 +1478,7 @@ fn the_hold_ends_when_the_recheck_has_ended_and_two_lines_agree_inside_the_bound
     assert_eq!(r[0].answer, "30", "42 is out of the bounds: {}", r[0].raw);
     assert_eq!(sorted(&r[0].lines), ["rig-a", "rig-b"], "{}", r[0].raw);
     let ev = events(w);
-    assert!(nth(&ev, "COMMENT rig-a", 0).min(nth(&ev, "COMMENT rig-b", 0)) > nth(&ev, "END key-validator", 0), "not before the recheck ended: {ev:?}");
+    assert!(nth_any(&ev, &["COMMENT rig-a", "COMMENT rig-b"], 0) > nth(&ev, "END key-validator", 0), "not before the recheck ended: {ev:?}");
     assert!(nth(&ev, "FEEDBACK", 0) < nth(&ev, "START key-rig-a", 0), "the feedback is written before any line starts: {ev:?}");
 }
 
@@ -1637,7 +1645,7 @@ fn two_lines_that_agree_inside_the_new_bounds_wait_for_the_validator_recheck_to_
     assert_eq!(sorted(&res[1].lines), ["rig-a", "rig-b"], "{}", res[1].raw);
     let ev = events(w);
     assert!(nth(&ev, "END key-rig-a", 1) < nth(&ev, "END key-validator", 1), "the lines agreed while the recheck ran: {ev:?}");
-    assert!(nth(&ev, "COMMENT rig-a", 1).min(nth(&ev, "COMMENT rig-b", 1)) > nth(&ev, "END key-validator", 1), "the hold ends with the recheck: {ev:?}");
+    assert!(nth_any(&ev, &["COMMENT rig-a", "COMMENT rig-b"], 1) > nth(&ev, "END key-validator", 1), "the hold ends with the recheck: {ev:?}");
 }
 
 // ---- a second rejection ----------------------------------------------------------------------------
