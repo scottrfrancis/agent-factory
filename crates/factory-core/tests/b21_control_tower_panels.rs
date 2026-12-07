@@ -165,7 +165,7 @@ fn no_new_panel_carries_inline_mock_data() {
 }
 
 fn rig_names() -> Vec<String> {
-    let t: toml::Value = fs::read_to_string(root().join("config/rigs.toml")).unwrap().parse().unwrap();
+    let t: toml::Value = fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rigs.toml")).unwrap().parse().unwrap();
     t["rigs"].as_table().unwrap().keys().cloned().collect()
 }
 

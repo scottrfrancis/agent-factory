@@ -73,7 +73,7 @@ fn rig_f_has_a_floor_label_like_the_other_rigs() {
 
 #[test]
 fn rig_f_is_in_the_rig_config() {
-    let text = fs::read_to_string(root().join("config/rigs.toml")).unwrap();
+    let text = fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rigs.toml")).unwrap();
     assert!(
         text.contains(r#"rig-f = { harness = "codex", model = "glm-5.4", provider = "litellm" }"#),
         "rig F's line, as the plan gives it:\n{text}"

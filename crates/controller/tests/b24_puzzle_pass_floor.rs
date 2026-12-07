@@ -258,7 +258,7 @@ impl World {
         script(&fake.join("bin/docker"), FAKE_DOCKER, &fake, &remotes);
 
         // The two repositories GitHub would hold.
-        let rigs_toml = local_rigs(&fs::read_to_string(repo_root().join("config/rigs.toml")).unwrap());
+        let rigs_toml = local_rigs(&fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rigs.toml")).unwrap());
         fs::write(af.join("config/rigs.toml"), &rigs_toml).unwrap();
         for (name, file, text) in [
             (DATA, "2026/day-05/input.txt", "21\n"),
@@ -451,7 +451,7 @@ fn local_rigs(text: &str) -> String {
 }
 
 fn rig_names() -> Vec<String> {
-    let text = local_rigs(&fs::read_to_string(repo_root().join("config/rigs.toml")).unwrap());
+    let text = local_rigs(&fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rigs.toml")).unwrap());
     RigConfig::parse(&text).unwrap().rigs.into_iter().map(|r| r.name).collect()
 }
 
@@ -493,7 +493,7 @@ fn has(m: &str, line: &str) -> bool {
 }
 
 fn rig_labels() -> Vec<(String, String)> {
-    let cfg = RigConfig::parse(&fs::read_to_string(repo_root().join("config/rigs.toml")).unwrap()).unwrap();
+    let cfg = RigConfig::parse(&fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rigs.toml")).unwrap()).unwrap();
     cfg.rigs.iter().map(|r| (r.name.clone(), format!("{} · {} · {} · idle", r.name, r.harness, r.model))).collect()
 }
 
