@@ -14,7 +14,7 @@ use acceptance::{Bounds, Rejection as Word};
 use factory_core::Feedback;
 use factory_core::thread::REJECTION_RESULTS;
 
-use crate::part::{MAX_RUNS, PartState, PartThread, consensus};
+use crate::part::{MAX_RUNS, PartPlan, PartState, PartThread, RunState, consensus};
 
 /// One rejection on a part's thread: the verdict's comment id, the rejected answer, AoC's word
 /// for it, and the lines the rejected result named.
@@ -125,6 +125,19 @@ pub fn lines_to_start(seated: &[String], state: &PartState, round: u32, running:
         })
         .cloned()
         .collect()
+}
+
+/// Whether a line has run in feedback `round` of a held part, so it does not run again until
+/// the next rejection opens a new round. Before any rejection no part is held.
+pub fn ran_in_round(seat: &RunState, round: u32) -> bool {
+    round > 0 && seat.runs > 0 && seat.round >= round
+}
+
+/// Drops from `plan` every line that has run in feedback `round` of a held part: a line runs at
+/// most once in a round, its reruns on a `mismatch`, `build-failed` or `tests-failed` verdict
+/// included. The validator's recheck keeps its own rule ([`validator_rechecks`]).
+pub fn one_run_per_round(plan: &mut PartPlan, state: &PartState, round: u32) {
+    plan.solvers.retain(|p| !state.rigs.get(&p.rig).is_some_and(|s| ran_in_round(s, round)));
 }
 
 /// Whether the validator starts its recheck of the examples for `round` (B-29): once per round
@@ -323,6 +336,24 @@ mod tests {
         s.rigs.get_mut("rig-b").unwrap().budget_out = true;
         s.rigs.get_mut("rig-c").unwrap().dropout = true;
         assert_eq!(lines_to_start(&rigs(), &s, 1, &[]), ["rig-d"]);
+    }
+
+    #[test]
+    fn on_a_held_part_a_planned_rerun_of_a_line_that_ran_in_the_round_is_dropped() {
+        use crate::part::{PartPlan, SolverPlan};
+        let s = state(&[("rig-a", 1, 1), ("rig-b", 1, 0), ("rig-c", 2, 2)]);
+        let mut plan = PartPlan {
+            validator: true,
+            solvers: ["rig-a", "rig-b", "rig-c", "rig-d"].iter().map(|r| SolverPlan::held(r)).collect(),
+        };
+        one_run_per_round(&mut plan, &s, 1);
+        assert!(plan.validator, "the validator's recheck has its own rule");
+        assert_eq!(plan.solvers.iter().map(|p| p.rig.as_str()).collect::<Vec<_>>(), ["rig-b", "rig-d"]);
+        let mut open = PartPlan { validator: false, solvers: vec![SolverPlan::held("rig-a")] };
+        one_run_per_round(&mut open, &s, 0);
+        assert_eq!(open.solvers.len(), 1, "a part with no rejection is not held");
+        assert!(ran_in_round(&s.rigs["rig-a"], 1) && !ran_in_round(&s.rigs["rig-b"], 1) && !ran_in_round(&RunState::default(), 1));
+        assert!(!ran_in_round(&s.rigs["rig-a"], 0));
     }
 
     #[test]

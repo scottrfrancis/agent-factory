@@ -598,6 +598,29 @@ pub fn plan_failure_under(state: &mut PartState, alone: bool, quorum: &Quorum) -
     FailureStep::Stuck(stuck_body(state, quorum))
 }
 
+/// Decides the next step on a part held in feedback `round` (B-66) where no answer went to the
+/// gate, as [`plan_failure_with`] does on a part with no rejection, under the rule that a line
+/// runs at most once in a round, its own failing cases included. So nothing reruns here: a line
+/// that has run in the round waits for the next one. A part where two lines agree inside
+/// `bounds`, or where a line can still run in the round, waits. Once every line has run in the
+/// round, or can run no more, with no two agreeing inside the bounds, the part is commented
+/// stuck once.
+pub fn plan_failure_held(state: &mut PartState, bounds: &Bounds, round: u32) -> FailureStep {
+    if state.stuck || state.rigs.values().all(|s| s.runs == 0) {
+        return FailureStep::Idle;
+    }
+    if consensus(state).iter().any(|(answer, _)| bounds.check(answer).is_ok()) {
+        return FailureStep::Idle;
+    }
+    let can_run = |s: &RunState| s.runs < MAX_RUNS && !s.budget_out && !s.dropout && !crate::hold::ran_in_round(s, round);
+    if state.rigs.values().any(can_run) {
+        return FailureStep::Idle;
+    }
+    state.stuck = true;
+    let why = format!("every line has run in feedback round {round} and no two agree on an answer inside the bounds");
+    FailureStep::Stuck(stuck_body_because(state, &why, &Quorum::AnyTwo))
+}
+
 /// Whether a line's answer passed the suite alone on a part where it does not
 /// go to the gate on its own (B-59): a live, backfill or dry-run part. The
 /// line has nothing to fix, so it never reruns, and it counts as out of runs.
@@ -668,6 +691,12 @@ fn stuck_body(state: &PartState, quorum: &Quorum) -> String {
             "the suite holds none of the puzzle's examples and no two lines on different models agree on an answer"
         }
     };
+    stuck_body_because(state, why, quorum)
+}
+
+/// The stuck comment saying `why`, with every rig's last answer and failing cases, and under
+/// [`Quorum::TwoModels`] each set of lines that agreed on one model, with that model (B-70).
+fn stuck_body_because(state: &PartState, why: &str, quorum: &Quorum) -> String {
     let mut body = format!("{STUCK_HEADLINE} {why}, so the controller starts nothing more on it.\n");
     if let Quorum::TwoModels(models) = quorum {
         for (answer, rigs) in consensus(state).iter().filter(|(_, rigs)| !quorum.met(rigs)) {
@@ -1486,6 +1515,55 @@ mod vote_tests {
         assert_eq!(PartState::from_json(&s.to_json()), s);
     }
 
+    /// Lines that each ran in feedback round `round`, with their answers and failed cases.
+    fn held(seats: &[(&str, Option<&str>, Vec<FailedCase>)], round: u32) -> PartState {
+        let mut s = answered(seats);
+        for seat in s.rigs.values_mut() {
+            seat.round = round;
+        }
+        s
+    }
+
+    #[test]
+    fn on_a_held_part_a_line_that_ran_in_the_round_never_reruns_on_its_failing_cases() {
+        let seats = [("rig-a", Some("30"), vec![example("01")]), ("rig-b", Some("31"), vec![example("01")])];
+        let mut s = held(&seats, 1);
+        let FailureStep::Stuck(body) = plan_failure_held(&mut s, &Bounds::default(), 1) else { panic!("expected Stuck") };
+        assert!(body.starts_with(STUCK_HEADLINE) && body.contains("feedback round 1"), "{body}");
+        assert!(body.contains("rig-a: last answer `30`"), "{body}");
+        assert!(s.stuck);
+        assert_eq!(s.rigs["rig-a"].runs, 1, "no rerun was counted");
+        assert_eq!(plan_failure_held(&mut s, &Bounds::default(), 1), FailureStep::Idle, "said once");
+    }
+
+    #[test]
+    fn on_a_held_part_a_line_still_to_run_in_the_round_keeps_the_part_from_stuck() {
+        let seats = [("rig-a", Some("30"), vec![example("01")]), ("rig-b", Some("31"), vec![])];
+        let mut s = held(&seats, 1);
+        s.rigs.get_mut("rig-b").unwrap().round = 0;
+        assert_eq!(plan_failure_held(&mut s, &Bounds::default(), 1), FailureStep::Idle);
+        assert!(!s.stuck);
+        // Out of runs, budget-out or dropped out, it can never run in the round.
+        let spends: [fn(&mut RunState); 3] = [|r| r.runs = MAX_RUNS, |r| r.budget_out = true, |r| r.dropout = true];
+        for spent in spends {
+            let mut t = s.clone();
+            spent(t.rigs.get_mut("rig-b").unwrap());
+            assert!(matches!(plan_failure_held(&mut t, &Bounds::default(), 1), FailureStep::Stuck(_)));
+        }
+    }
+
+    #[test]
+    fn on_a_held_part_two_lines_agreeing_inside_the_bounds_are_not_stuck_and_outside_them_are() {
+        let seats = [("rig-a", Some("30"), vec![]), ("rig-b", Some("30"), vec![])];
+        let mut inside = held(&seats, 1);
+        assert_eq!(plan_failure_held(&mut inside, &Bounds::default(), 1), FailureStep::Idle);
+        assert!(!inside.stuck);
+        let mut outside = held(&seats, 1);
+        let bounds = Bounds::parse("too_high = [\"30\"]\n").unwrap();
+        assert!(matches!(plan_failure_held(&mut outside, &bounds, 1), FailureStep::Stuck(_)));
+        let mut none = PartState::default();
+        assert_eq!(plan_failure_held(&mut none, &Bounds::default(), 1), FailureStep::Idle, "no line has run");
+    }
 }
 
 #[cfg(test)]

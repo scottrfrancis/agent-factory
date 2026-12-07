@@ -692,6 +692,8 @@ impl Part<'_> {
 
         let mut state = PartState::from_json(&fs::read_to_string(self.state_path()).unwrap_or_default());
         let mut plan = self.plan(&thread, &state);
+        // On a held part a line runs at most once in a round, a rerun on a verdict included.
+        controller::hold::one_run_per_round(&mut plan, &state, round);
         if round > 0 && !thread.accepted() {
             // The hold's rework: the recheck and every line not started in this round (B-66).
             plan.validator |= self.named.is_none() && controller::hold::validator_rechecks(&state, round, false);
@@ -1783,11 +1785,18 @@ impl Part<'_> {
 
     /// No answer is at the gate and every seat has finished: rerun the rigs
     /// with failing cases with their own, or say once that the part is stuck
-    /// ([`plan_failure_under`]).
+    /// ([`plan_failure_under`], or [`controller::plan_failure_held`] on a held part).
     fn nothing_passed(&self, gh: &GhCli, thread: &PartThread, state: PartState) -> Result<bool, String> {
         let mut next = state;
         next.empty_suite = !suite_has_cases(&self.suite_dir());
-        match plan_failure_under(&mut next, alone_to_the_gate(self.mode), &self.quorum()) {
+        // On a held part a line that ran in the round waits for the next one (B-66).
+        let round = self.round_of(thread);
+        let step = if round > 0 {
+            controller::plan_failure_held(&mut next, &thread.bounds(), round)
+        } else {
+            plan_failure_under(&mut next, alone_to_the_gate(self.mode), &self.quorum())
+        };
+        match step {
             FailureStep::Idle => Ok(false),
             FailureStep::Stuck(body) => self.stuck(gh, &next, &body).map(|()| false),
             FailureStep::Rerun(mut reruns) => {
