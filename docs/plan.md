@@ -244,6 +244,7 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-63 | A G seat whose rig never ran is the dropout `rig not started`, and `collect` of a missing container fails, so neither is counted as a build failure | [Line G on BladeRunner14](#line-g-on-bladerunner14) | B-55 | |
 | B-64 | A day's publish PR closed without merging no longer counts as `already-exists`, so the day can be published again | [Publish](#publish) | B-62 | |
 | B-66 | A rejection holds the part, writes a feedback entry on the traveler and restarts every idle line with it | [Controller](#controller) | B-59 | |
+| B-67 | Publishing every line's code, its design files and the day's run records without answers, with the design files redacted and a leaking line withheld | [Publish](#publish) | B-64 | |
 
 B-10 is configuration, so its tests are smoke checks on hasami.
 
@@ -496,6 +497,28 @@ Tests for B-62 cover a source with a `#[cfg(test)]` module holding an example co
 B-64 lets a day be published again when its earlier PR was closed without merging (2026-12-06). Day 1's first publish, public PR #190, was closed unmerged for the leak B-62 fixes, and `aoc-publish backfill 1` then answered `already-exists`, because the check counted a PR in any state. The check asks `gh pr list --repo scottrfrancis/agent-factory --state all --head publish/day-DD --json state --jq '.[].state'` and reads one state per line: a PR that is `OPEN` or `MERGED` makes the day `already-exists`, and a `CLOSED` one does not count. Any other output fails the run. A closed PR's branch is deleted by hand before the day is published again. B-60's, B-61's and B-62's tests fix the old call and their fake `gh` answers it with a count, so B-64's PR changes the call and the fakes' answers by hand.
 
 Tests for B-64 cover a day whose only PR is closed, published as `opened` with the PR created; a day with an open PR and a day with a merged PR, each `already-exists` with no PR created; a closed PR beside a merged one, `already-exists`; an unexpected state word, failing with nothing published; and the new `pr list` call, argument for argument.
+
+B-67 publishes every line's code, its design files and the day's run records ([ADR-0016](decisions/ADR-0016-publish-every-line-and-its-design.md), Scott, 2026-12-07). The comparison Scott wants to share sets each line's design and output against its time and cost, so the public PR for a day carries, under `2026/day-DD/`:
+
+- for each line that `config/publish.toml` names and that has a crate on the data repo's `main`, passing or not: every `src/` as B-60 and B-62 copy it, and the crate's `PLAN.md`, `DECISION.md` and `README.md`, redacted, at `<rig>/`;
+- the explainer's chapter `2026/book/day-DD.md`, redacted, as `book.md`;
+- `records.jsonl`: every row of the day's run records on `main`, `2026/records/day-DD-*.jsonl` in file-name order, for every line and role, with the `answer` field removed;
+- the scoreboard, as before, with a section naming each withheld line and why, and the count of each kind of redaction.
+
+`TRANSCRIPT.md`, `Cargo.toml`, `Cargo.lock`, the run directories and their streams stay private. Every line in `config/publish.toml` is published, `rig-a` to `rig-g`.
+
+Redaction applies to each markdown file and replaces, line by line:
+
+- an answer, as a whole word, with `[answer]`: each accepted answer in hasami's ledger for the day and each answer in the day's records, when it is three characters or longer;
+- a line inside a run of two or more consecutive lines, trimmed, that also appear consecutively in one of the day's example blocks (B-62's `<pre><code>` blocks) and together hold at least eight characters, with `[puzzle example removed]`, once per run;
+- a line holding any 24 characters of an input line, or inside a run of three consecutive input lines, with `[input removed]`;
+- a line holding twelve consecutive words of the puzzle's prose, the text of the cached pages' `<article>` elements outside `<pre>`, compared in lower case on letters, digits and apostrophes, with `[puzzle text removed]`.
+
+The redacted text is then checked again by the same rules and by B-62's checks, and anything still found fails the publication with `leak`, nothing published. An accepted answer shorter than three characters cannot be told from other text, so on that day the markdown is withheld and the scoreboard says so. Code is not redacted: a line whose `src/` would fail B-62's checks or holds an accepted answer is withheld, its design files with it, and named on the scoreboard with the check it failed; the other lines publish. A row of `records.jsonl` that holds an accepted answer in any field fails the publication.
+
+The publication's branch is `publish/day-DD-full`, and `already-exists` reads B-64's state check on that branch, so days 1 to 7, whose `publish/day-DD` PRs merged under B-60, publish again with `aoc-publish backfill DD`, and the nightly run publishes the wider set from day 8.
+
+Tests for B-67 cover a line wrong on part 2 with its `src/` and design files published; line G published when named; an accepted answer in a `PLAN.md` replaced by `[answer]`, an answer inside a longer number left, and a wrong answer from the records replaced; a two-character accepted answer withholding the day's markdown; an example block of five lines in a `PLAN.md` replaced by one marker, two consecutive example lines replaced, and one example line kept; 24 characters of an input line replaced, three consecutive short input lines replaced, and two kept; twelve consecutive words of puzzle prose replaced and eleven kept; the book chapter published as `book.md`, redacted; `records.jsonl` with every row in file-name order and no `answer` field, and a row whose `verdict` holds the accepted answer failing as `leak`; a line whose `src/` holds an example block withheld with its design files and named on the scoreboard, while the other lines publish; `TRANSCRIPT.md`, `Cargo.toml` and anything under `tests/`, `vendor/` or `target/` never published; and the branch `publish/day-DD-full`, with a day whose `publish/day-DD` PR merged publishing as `opened`.
 
 ### Dry run
 
