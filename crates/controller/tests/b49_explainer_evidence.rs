@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use factory_core::{PuzzleIssue, ResultComment, RigConfig, SCOTT_ACCOUNT, Verdict};
+use factory_core::{AgreedResult, PuzzleIssue, ResultComment, RigConfig, SCOTT_ACCOUNT, Verdict};
 
 const HASAMI: &str = "hasami-scootersoft";
 const DATA: &str = "agent-factory-data";
@@ -539,6 +539,16 @@ impl World {
             .collect()
     }
 
+    /// Like `new_results`, with each comment's `rigs:` (B-66: an agreed answer is one comment).
+    fn new_agreed(&self) -> Vec<AgreedResult> {
+        let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
+        self.comments()
+            .into_iter()
+            .skip(seeded)
+            .filter_map(|(a, b)| AgreedResult::parse(&a, &b).ok())
+            .collect()
+    }
+
     fn posted_by_program(&self) -> usize {
         let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
         self.comments().len() - seeded
@@ -868,8 +878,14 @@ fn reject(w: &mut World, r: &ResultComment, word: &str) {
     w.add_comment(DATA, 12, HASAMI, &v.render());
 }
 
+/// The result comment that names `rig` among its lines. B-66: an agreed answer is one comment,
+/// whose `rig:` is whichever line printed first, so a test finds it by any line it names.
 fn result_of(w: &World, rig: &str) -> ResultComment {
-    w.new_results().into_iter().find(|r| r.rig == rig).unwrap_or_else(|| panic!("no result comment of {rig}"))
+    w.new_agreed()
+        .into_iter()
+        .find(|a| a.lines().iter().any(|l| l == rig))
+        .map(|a| a.result)
+        .unwrap_or_else(|| panic!("no result comment names {rig}"))
 }
 
 fn close_issue(w: &World, n: u64) {
@@ -988,12 +1004,13 @@ fn solved_world(name: &str) -> World {
     w
 }
 
-fn accept_all(w: &mut World) {
+/// Accepts the one result comment (B-66: an agreed answer is one comment) and returns the rig it
+/// names in `rig:`, the submitted one. Which line printed first varies from run to run.
+fn accept_all(w: &mut World) -> String {
     let results = w.new_results();
-    assert_eq!(results.len(), 3, "every rig was commented: {results:?}");
-    for r in &results {
-        accept(w, r);
-    }
+    assert_eq!(results.len(), 1, "the agreed answer is one comment: {results:?}");
+    accept(w, &results[0]);
+    results[0].rig.clone()
 }
 
 fn p1_branch(w: &World, rig: &str) -> String {
@@ -1069,16 +1086,17 @@ fn run_explainer(w: &World) {
 #[test]
 fn the_explainer_takes_the_submitted_rigs_crate_run_directory_and_record_from_main_and_explains_it_with_the_others() {
     let mut w = solved_world("submitted-gone");
-    accept_all(&mut w);
+    let sub = accept_all(&mut w);
     w.run_ok(&[]);
-    // The gate merged rig-a's branch into main and deleted it.
-    assert!(main_tree(&w).contains(&format!("{}/day05/src/main.rs", crate_path("2026", "rig-a"))), "rig-a's crate reached main");
-    the_branch_is_gone(&w, "rig-a");
+    // The gate merged the submitted rig's branch into main and deleted it. Which rig that is
+    // depends on which line printed the answer first.
+    assert!(main_tree(&w).contains(&format!("{}/day05/src/main.rs", crate_path("2026", &sub))), "the submitted rig's crate reached main");
+    the_branch_is_gone(&w, &sub);
     run_explainer(&w);
 
     assert_eq!(explainer_starts(&w), 1, "{:?}", explainer_log(&w));
     let list = evidence(&w);
-    for rig in ["rig-b", "rig-c", "rig-a"] {
+    for rig in RIGS {
         let c = crate_path("2026", rig);
         assert!(list.contains(&format!("{c}/day05/src/main.rs")), "the evidence lacks {rig}'s code:\n{list:?}");
         assert!(list.contains(&format!("{c}/PLAN.md")), "the evidence lacks {rig}'s plan");
@@ -1094,19 +1112,20 @@ fn the_explainer_takes_the_submitted_rigs_crate_run_directory_and_record_from_ma
             assert!(tree.contains(&p), "main lacks {p}");
         }
     }
-    assert!(main_file(&w, &format!("{}/DECISION.md", crate_path("2026", "rig-a"))).contains("principle: shift rig-a"));
-    assert!(main_file(&w, "2026/book/day-05.md").contains("rig-a"), "the chapter names the submitted rig");
+    assert!(main_file(&w, &format!("{}/DECISION.md", crate_path("2026", &sub))).contains(&format!("principle: shift {sub}")));
+    assert!(main_file(&w, "2026/book/day-05.md").contains(sub.as_str()), "the chapter names the submitted rig");
 }
 
 #[test]
 fn the_submitted_rigs_row_and_the_chapters_plan_check_table_hold_its_plan_check_counts() {
     let mut w = solved_world("submitted-row");
-    accept_all(&mut w);
+    let sub = accept_all(&mut w);
     w.run_ok(&[]);
-    the_branch_is_gone(&w, "rig-a");
+    the_branch_is_gone(&w, &sub);
     run_explainer(&w);
 
-    for rig in ["rig-b", "rig-a"] {
+    let other = RIGS.iter().find(|r| **r != sub).unwrap();
+    for rig in [*other, sub.as_str()] {
         let row = row_of(&w, rig);
         assert_eq!(row["decision_principle"], format!("shift {rig}"), "{rig}: {row}");
         assert_eq!(row["plan_sections_followed"], 2, "{rig}: {row}");

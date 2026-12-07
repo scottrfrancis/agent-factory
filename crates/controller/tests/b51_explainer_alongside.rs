@@ -38,7 +38,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use factory_core::{PuzzleIssue, ResultComment, RigConfig, SCOTT_ACCOUNT, Verdict};
+use factory_core::{AgreedResult, PuzzleIssue, ResultComment, RigConfig, SCOTT_ACCOUNT, Verdict};
 
 const HASAMI: &str = "hasami-scootersoft";
 const DATA: &str = "agent-factory-data";
@@ -574,6 +574,16 @@ impl World {
             .collect()
     }
 
+    /// Like `new_results`, with each comment's `rigs:` (B-66: an agreed answer is one comment).
+    fn new_agreed(&self) -> Vec<AgreedResult> {
+        let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
+        self.comments()
+            .into_iter()
+            .skip(seeded)
+            .filter_map(|(a, b)| AgreedResult::parse(&a, &b).ok())
+            .collect()
+    }
+
     fn posted_by_program(&self) -> usize {
         let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
         self.comments().len() - seeded
@@ -903,8 +913,14 @@ fn reject(w: &mut World, r: &ResultComment, word: &str) {
     w.add_comment(DATA, 12, HASAMI, &v.render());
 }
 
+/// The result comment that names `rig` among its lines. B-66: an agreed answer is one comment,
+/// whose `rig:` is whichever line printed first, so a test finds it by any line it names.
 fn result_of(w: &World, rig: &str) -> ResultComment {
-    w.new_results().into_iter().find(|r| r.rig == rig).unwrap_or_else(|| panic!("no result comment of {rig}"))
+    w.new_agreed()
+        .into_iter()
+        .find(|a| a.lines().iter().any(|l| l == rig))
+        .map(|a| a.result)
+        .unwrap_or_else(|| panic!("no result comment names {rig}"))
 }
 
 fn close_issue(w: &World, n: u64) {

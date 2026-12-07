@@ -43,7 +43,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use b55_common::*;
-use factory_core::{PuzzleIssue, ResultComment};
+use factory_core::{AgreedResult, PuzzleIssue, ResultComment};
 use serde_json::{Value, json};
 
 const HASAMI: &str = "hasami-scootersoft";
@@ -216,6 +216,20 @@ impl World {
                 let author = fs::read_to_string(d.join(format!("author.{i}"))).ok()?;
                 let body = fs::read_to_string(d.join(format!("raw.{i}"))).ok()?;
                 ResultComment::parse(author.trim(), &body).ok()
+            })
+            .collect()
+    }
+
+    /// The result comments of issue `n` with their `rigs:` (B-66: an agreed answer is one comment,
+    /// whose `rig:` is whichever line printed first).
+    fn agreed(&self, n: u64) -> Vec<AgreedResult> {
+        let d = self.issue_dir(n);
+        let count = fs::read_to_string(d.join("flat")).unwrap_or_default().lines().count();
+        (1..=count)
+            .filter_map(|i| {
+                let author = fs::read_to_string(d.join(format!("author.{i}"))).ok()?;
+                let body = fs::read_to_string(d.join(format!("raw.{i}"))).ok()?;
+                AgreedResult::parse(author.trim(), &body).ok()
             })
             .collect()
     }
@@ -440,11 +454,16 @@ fn the_workspace_is_collected_so_the_rigs_crate_is_pushed_and_its_answer_comment
     w.puzzle_issue(5, 12);
     w.run_ok(&[]);
 
-    let results = w.results(12);
-    let g = results.iter().find(|r| r.rig == "rig-g").unwrap_or_else(|| panic!("rig-g commented: {results:?}"));
-    assert_eq!(g.answer.as_deref(), Some("42"));
-    assert!(results.iter().any(|r| r.rig == "rig-a" && r.answer.as_deref() == Some("42")), "the other line carries on");
-    let tree = git(&w.data_bare(), &["ls-tree", "-r", "--name-only", &g.commit]);
+    // B-66: the agreed answer is one comment, and rig G's line may or may not be named in it,
+    // so rig G's answer is read from its row and its crate from the branch it pushed.
+    let agreed = w.agreed(12);
+    assert_eq!(agreed.len(), 1, "the agreed answer is one comment: {agreed:?}");
+    assert_eq!(agreed[0].result.answer.as_deref(), Some("42"));
+    assert_eq!(w.row("rig-g", 12)["answer"], "42", "rig G's answer is its own");
+    let branches =
+        git(&w.data_bare(), &["for-each-ref", "--format=%(refname:short)", "refs/heads/solve/day-05-part-1-rig-g-i12-*"]);
+    assert_eq!(branches.lines().count(), 1, "rig G's crate is pushed: {branches:?}");
+    let tree = git(&w.data_bare(), &["ls-tree", "-r", "--name-only", branches.lines().next().unwrap()]);
     assert!(
         tree.lines().any(|p| p.starts_with("2026/rigs/rig-g/day-05/") && p.ends_with("src/main.rs")),
         "the crate the rig left on the laptop is pushed:\n{tree}"
@@ -496,7 +515,8 @@ fn the_model_container_starts_once_for_two_parts_and_is_stopped_after_the_last_s
     let stops: Vec<String> = w.lap.file("laptop-stop.log").lines().filter(|l| l.contains("af-llama")).map(String::from).collect();
     assert_eq!(stops.len(), 1, "and stops once: {stops:?}");
     for n in [12, 13] {
-        assert!(w.results(n).iter().any(|r| r.rig == "rig-g" && r.answer.as_deref() == Some("42")), "rig-g on #{n}");
+        assert!(w.agreed(n).iter().any(|a| a.result.answer.as_deref() == Some("42")), "the answer is commented on #{n}");
+        assert_eq!(w.row("rig-g", n)["answer"], "42", "rig-g on #{n}");
     }
 }
 
@@ -523,7 +543,10 @@ fn at_the_wall_limit_the_ssh_session_ends_and_the_rigs_container_is_killed() {
     assert!(row["verdict"].as_str().unwrap().contains("WallClock"), "stopped at the wall limit: {row}");
     assert!(row.get("dropout").is_none_or(Value::is_null), "reaching the wall limit is a run, not a dropout: {row}");
     assert!(!w.af.join("STOP").exists());
-    assert!(w.results(12).iter().any(|r| r.rig == "rig-a" && r.answer.as_deref() == Some("42")), "rig-a is not held up");
+    assert!(
+        w.agreed(12).iter().any(|a| a.result.answer.as_deref() == Some("42") && !a.lines().contains(&"rig-g".to_string())),
+        "the other lines are not held up"
+    );
 }
 
 fn super_wait(secs: u64, f: impl Fn() -> bool) -> bool {
@@ -562,10 +585,14 @@ fn dropout(name: &str, reason: &str, setup: impl Fn(&World)) {
     assert!(row["model_seconds"].is_null(), "{row}");
 
     assert!(!w.af.join("STOP").exists(), "a dropout never writes STOP");
-    let results = w.results(12);
-    // B-59: rig-d prints rig-a's answer (the fake docker makes only rig-b wrong), so the two are commented while G is out.
-    assert!(results.iter().all(|r| r.rig != "rig-g"), "G sent no result: {results:?}");
-    assert!(results.iter().any(|r| r.rig == "rig-a" && r.answer.as_deref() == Some("42")), "the other line finishes: {results:?}");
+    let results = w.agreed(12);
+    // B-59: rig-d prints rig-a's answer (the fake docker makes only rig-b wrong), so the two agree
+    // and are commented while G is out. B-66: that is one comment, and either line may be its `rig:`.
+    assert!(results.iter().all(|a| !a.lines().contains(&"rig-g".to_string())), "G sent no result: {results:?}");
+    assert!(
+        results.iter().any(|a| a.result.answer.as_deref() == Some("42") && a.lines().len() >= 2),
+        "the other lines finish: {results:?}"
+    );
     let a = w.row("rig-a", 12);
     assert!(a.get("dropout").is_none_or(Value::is_null), "{a}");
     assert!(w.rows().iter().any(|r| r["role"] == "validator"), "the validator's row is written");

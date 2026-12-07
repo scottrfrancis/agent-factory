@@ -47,7 +47,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use factory_core::{PuzzleIssue, ResultComment, RigConfig, SCOTT_ACCOUNT, Verdict};
+use factory_core::{AgreedResult, PuzzleIssue, ResultComment, RigConfig, SCOTT_ACCOUNT, Verdict};
 
 const HASAMI: &str = "hasami-scootersoft";
 const DATA: &str = "agent-factory-data";
@@ -404,6 +404,16 @@ impl World {
             .collect()
     }
 
+    /// Like `new_results`, with each comment's `rigs:` (B-66: an agreed answer is one comment).
+    fn new_agreed(&self) -> Vec<AgreedResult> {
+        let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
+        self.comments()
+            .into_iter()
+            .skip(seeded)
+            .filter_map(|(a, b)| AgreedResult::parse(&a, &b).ok())
+            .collect()
+    }
+
     fn posted_by_program(&self) -> usize {
         let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
         self.comments().len() - seeded
@@ -555,12 +565,19 @@ fn only_a_suite_passing_answer_is_commented_in_the_exact_format_and_its_branch_i
     w.puzzle_issue();
     w.run_ok(&[]);
 
+    // B-66: the answer all four correct rigs print is one comment naming the lines that agreed
+    // when it was written (which line printed first, and how many agreed by then, vary with load).
+    let agreed = w.new_agreed();
+    assert_eq!(agreed.len(), 1, "one comment for the agreed answer: {agreed:?}");
     let results = w.new_results();
-    let mut rigs: Vec<&str> = results.iter().map(|r| r.rig.as_str()).collect();
-    rigs.sort();
-    let mut want: Vec<String> = rig_names().into_iter().filter(|n| is_correct_rig(n)).collect();
-    want.sort();
-    assert_eq!(rigs, want, "rig-b fails the examples and rig-c fails on the real input: neither is commented");
+    let correct: Vec<String> = rig_names().into_iter().filter(|n| is_correct_rig(n)).collect();
+    let lines = agreed[0].lines();
+    assert!(lines.len() >= 2, "at least two lines agree: {lines:?}");
+    assert!(
+        lines.iter().all(|l| correct.contains(l)),
+        "rig-b fails the examples and rig-c fails on the real input: neither is named: {lines:?}"
+    );
+    assert!(lines.contains(&results[0].rig), "rig: is among the rigs: {lines:?}");
     assert_eq!(w.posted_by_program(), results.len(), "every comment the program posted is a result comment");
 
     let base = git(&w.data_bare(), &["rev-parse", "main"]);
@@ -572,7 +589,7 @@ fn only_a_suite_passing_answer_is_commented_in_the_exact_format_and_its_branch_i
         assert!(r.branch.starts_with("solve/"), "{}", r.branch);
         assert!(r.tests.is_none());
         // The exact text, from Scott's account.
-        let body = w.comments().into_iter().find(|(_, b)| b.trim_end() == r.render()).expect("rendered exactly");
+        let body = w.comments().into_iter().find(|(_, b)| b.trim_end() == agreed[0].render()).expect("rendered exactly");
         assert_eq!(body.0, SCOTT_ACCOUNT);
         // The branch is pushed and holds the named commit, with the rig's crate.
         let tip = git(&w.data_bare(), &["rev-parse", &format!("refs/heads/{}", r.branch)]);
@@ -580,6 +597,11 @@ fn only_a_suite_passing_answer_is_commented_in_the_exact_format_and_its_branch_i
         let tree = git(&w.data_bare(), &["ls-tree", "-r", "--name-only", &r.commit]);
         assert!(tree.lines().any(|p| p.ends_with("src/main.rs")), "the crate is pushed:\n{tree}");
         assert!(tree.lines().any(|p| p.ends_with("2026/day-05/input.txt")), "built on the committed input:\n{tree}");
+    }
+    // Every agreeing line still has its crate pushed, commented or not.
+    let branches = git(&w.data_bare(), &["for-each-ref", "--format=%(refname:short)", "refs/heads/solve/"]);
+    for rig in &correct {
+        assert!(branches.lines().any(|b| b.contains(rig.as_str())), "{rig}'s crate is pushed:\n{branches}");
     }
 }
 
@@ -650,7 +672,10 @@ fn a_rejection_becomes_bounds_that_stop_the_same_answer_being_commented() {
             w.new_results().iter().all(|r| r.answer.as_deref() != Some("42")),
             "42 was called {result} and passes no suite now"
         );
-        assert_eq!(w.posted_by_program(), 0, "{result}: nothing is commented");
+        // B-66: the rejection holds the part, and the only comment the program writes is the
+        // feedback; the other lines print 42 too, and it is outside the bounds.
+        assert_eq!(w.posted_by_program(), 1, "{result}: the feedback is the one comment");
+        assert!(w.comments().last().unwrap().1.starts_with("factory-feedback v1"), "{result}: it is the feedback");
     }
 }
 
@@ -661,8 +686,12 @@ fn a_rejection_that_does_not_rule_out_the_answer_leaves_it_commentable() {
     w.puzzle_issue();
     seed_rejection(&mut w, "rig-b", "41", "too-low");
     w.run_ok(&[]);
-    let results = w.new_results();
-    assert!(results.iter().any(|r| r.rig == "rig-a" && r.answer.as_deref() == Some("42")), "{results:?}");
+    // B-66: the hold starts every line again, and two lines agreeing on 42 inside the bounds are
+    // commented once, naming the lines that printed it.
+    let agreed = w.new_agreed();
+    assert_eq!(agreed.len(), 1, "{agreed:?}");
+    assert_eq!(agreed[0].result.answer.as_deref(), Some("42"));
+    assert!(agreed[0].lines().len() >= 2 && agreed[0].lines().iter().all(|l| is_correct_rig(l)), "{agreed:?}");
 }
 
 #[test]
@@ -680,9 +709,10 @@ fn a_run_over_its_token_budget_is_stopped_and_the_others_carry_on() {
         .and_then(|l| l.split_whitespace().skip_while(|t| *t != "--name").nth(1).map(String::from))
         .expect("rig-b's container has a name");
     assert!(w.log("docker-stop.log").contains(&name), "the whole container {name} is stopped");
+    // B-66: the lines that finish agree on 42 and are commented once, whichever printed first.
     assert!(
-        w.new_results().iter().any(|r| r.rig == "rig-a" && r.answer.as_deref() == Some("42")),
-        "rig-a still comments"
+        w.new_agreed().iter().any(|a| a.result.answer.as_deref() == Some("42") && !a.lines().contains(&"rig-b".to_string())),
+        "the others still comment"
     );
 }
 
@@ -734,8 +764,5 @@ fn a_comment_from_another_account_is_not_a_verdict() {
     let v = Verdict { commit: H40B.into(), answer: Some("42".into()), result: "too-high".into(), wait_seconds: None };
     w.add_comment(DATA, 12, "mallory", &v.render());
     w.run_ok(&[]);
-    assert!(
-        w.new_results().iter().any(|r| r.rig == "rig-a" && r.answer.as_deref() == Some("42")),
-        "42 is still commented"
-    );
+    assert!(w.new_results().iter().any(|r| r.answer.as_deref() == Some("42")), "42 is still commented");
 }

@@ -1,7 +1,7 @@
 //! Acceptance tests for B-59, controller side (docs/plan.md#controller): every shipped answer is
 //! a vote of two lines, and the vote is taken as each seat ends. On a live or backfill part a
-//! single line that passes the suite is not commented; an answer is commented, for each of the
-//! lines that printed it, when two different lines print it on the real input inside the bounds,
+//! single line that passes the suite is not commented; an answer is commented, once and naming
+//! the lines that printed it (B-66), when two different lines print it on the real input inside the bounds,
 //! as soon as the second seat ends and while other seats still run, with `gate_path` `consensus`.
 //! The other line's answer may come from an earlier round, and a seat that ends after the
 //! agreement adds no second comment for any line. A rerun comments each line's answer that
@@ -26,7 +26,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use factory_core::{PuzzleIssue, ResultComment, RigConfig, SCOTT_ACCOUNT, Verdict};
+use factory_core::{AgreedResult, PuzzleIssue, ResultComment, RigConfig, SCOTT_ACCOUNT, Verdict};
 
 const HASAMI: &str = "hasami-scootersoft";
 const DATA: &str = "agent-factory-data";
@@ -572,6 +572,10 @@ impl World {
         self.new_results_on(12)
     }
 
+    fn new_agreed(&self) -> Vec<AgreedResult> {
+        self.new_agreed_on(12)
+    }
+
     /// Result comments the program posted on one data issue (not the seeded ones).
     fn new_results_on(&self, issue: u64) -> Vec<ResultComment> {
         let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == issue).map_or(0, |s| s.2);
@@ -579,6 +583,16 @@ impl World {
             .into_iter()
             .skip(seeded)
             .filter_map(|(a, b)| ResultComment::parse(&a, &b).ok())
+            .collect()
+    }
+
+    /// Like `new_results_on`, with each comment's `rigs:` (B-66: an agreed answer is one comment).
+    fn new_agreed_on(&self, issue: u64) -> Vec<AgreedResult> {
+        let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == issue).map_or(0, |s| s.2);
+        self.comments_on(issue)
+            .into_iter()
+            .skip(seeded)
+            .filter_map(|(a, b)| AgreedResult::parse(&a, &b).ok())
             .collect()
     }
 
@@ -738,7 +752,9 @@ fn commented_rigs(w: &World) -> Vec<String> {
 }
 
 fn commented_rigs_on(w: &World, issue: u64) -> Vec<String> {
-    let mut v: Vec<String> = w.new_results_on(issue).iter().map(|r| r.rig.clone()).collect();
+    // The lines each comment names, `rigs:` or `rig:`. B-66: an agreed answer is one comment, and
+    // its `rig:` is whichever line printed first.
+    let mut v: Vec<String> = w.new_agreed_on(issue).iter().flat_map(|a| a.lines()).collect();
     v.sort();
     v
 }
@@ -917,8 +933,13 @@ fn reject(w: &mut World, r: &ResultComment, word: &str) {
     w.add_comment(DATA, 12, HASAMI, &v.render());
 }
 
+/// The result comment that names `rig` among its lines (B-66).
 fn result_of(w: &World, rig: &str) -> ResultComment {
-    w.new_results().into_iter().find(|r| r.rig == rig).unwrap_or_else(|| panic!("no result comment of {rig}"))
+    w.new_agreed()
+        .into_iter()
+        .find(|a| a.lines().iter().any(|l| l == rig))
+        .map(|a| a.result)
+        .unwrap_or_else(|| panic!("no result comment names {rig}"))
 }
 
 fn close_issue(w: &World, n: u64) {
@@ -1042,6 +1063,12 @@ fn nth(ev: &[String], line: &str, n: usize) -> usize {
     *positions(ev, line).get(n).unwrap_or_else(|| panic!("no event {line:?} number {n} in {ev:?}"))
 }
 
+/// The positions of the `COMMENT <rig>` events: one for each result comment, whichever line is
+/// its `rig:`.
+fn comment_events(ev: &[String]) -> Vec<usize> {
+    ev.iter().enumerate().filter(|(_, e)| e.starts_with("COMMENT rig-")).map(|(i, _)| i).collect()
+}
+
 fn answers(w: &World) -> Vec<(String, Option<String>)> {
     w.new_results().into_iter().map(|r| (r.rig, r.answer)).collect()
 }
@@ -1080,7 +1107,7 @@ fn a_lone_line_that_passes_the_suite_is_not_commented_on_a_backfill_part() {
 }
 
 #[test]
-fn two_lines_on_one_model_that_agree_are_commented_for_each_by_consensus() {
+fn two_lines_on_one_model_that_agree_are_commented_once_naming_each_by_consensus() {
     // rig-a and rig-b both run claude-opus-5-5, and still count as two lines.
     let mut w = World::new("same-model-pair");
     live_issue(&mut w);
@@ -1089,6 +1116,7 @@ fn two_lines_on_one_model_that_agree_are_commented_for_each_by_consensus() {
     behave(&w, "rig-c", WRONG);
     w.run_ok(&[]);
     assert_eq!(commented_rigs(&w), ["rig-a", "rig-b"], "{}", w.log("controller.log"));
+    assert_eq!(w.new_results().len(), 1, "one comment for the agreed answer");
     for r in w.new_results() {
         assert_eq!(r.answer.as_deref(), Some("42"));
     }
@@ -1108,9 +1136,9 @@ fn two_lines_agreeing_while_failing_an_example_are_commented_before_a_slow_third
 
     let ev = events(&w);
     let slow_ends = first(&ev, "END key-rig-c");
-    for rig in ["rig-a", "rig-b"] {
-        assert!(first(&ev, &format!("COMMENT {rig}")) < slow_ends, "{rig} is commented once two lines agree, not when rig-c ends: {ev:?}");
-    }
+    let comments = comment_events(&ev);
+    assert_eq!(comments.len(), 1, "one comment for the agreed answer: {ev:?}");
+    assert!(comments[0] < slow_ends, "the answer is commented once two lines agree, not when rig-c ends: {ev:?}");
     assert_eq!(commented_rigs(&w), ["rig-a", "rig-b"]);
     for rig in ["rig-a", "rig-b"] {
         assert_consensus_row(&w, rig);
@@ -1142,9 +1170,9 @@ fn a_pair_outside_the_bounds_is_left_and_a_later_pair_inside_them_is_commented_w
     assert_eq!(commented_rigs(&w), ["rig-a", "rig-b"], "{}", w.log("controller.log"));
     let ev = events(&w);
     let slow_ends = nth(&ev, "END key-rig-c", 1);
-    for rig in ["rig-a", "rig-b"] {
-        assert!(first(&ev, &format!("COMMENT {rig}")) < slow_ends, "{rig} is commented before rig-c's second run ends: {ev:?}");
-    }
+    let comments = comment_events(&ev);
+    assert_eq!(comments.len(), 1, "one comment for the agreed answer: {ev:?}");
+    assert!(comments[0] < slow_ends, "the pair is commented before rig-c's second run ends: {ev:?}");
 }
 
 #[test]
@@ -1166,15 +1194,18 @@ fn an_answer_that_agrees_with_an_earlier_round_is_commented_when_its_seat_ends_a
 
     let ev = events(&w);
     let a_second = nth(&ev, "END key-rig-a", 1);
-    assert!(first(&ev, "COMMENT rig-b") < a_second, "rig-b is commented as its seat ends: {ev:?}");
-    assert!(first(&ev, "COMMENT rig-a") < nth(&ev, "END key-rig-c", 1), "rig-a is commented with it: {ev:?}");
-    assert_eq!(commented_rigs(&w), ["rig-a", "rig-b"], "each line once: {:?}\n{}", answers(&w), w.log("controller.log"));
-    assert_eq!(w.posted_by_program(), 2);
+    let comments = comment_events(&ev);
+    assert_eq!(comments.len(), 1, "one comment for the agreed answer: {ev:?}");
+    assert!(comments[0] < a_second, "the answer is commented as rig-b's seat ends: {ev:?}");
+    assert!(comments[0] < nth(&ev, "END key-rig-c", 1), "and before rig-c's second run ends: {ev:?}");
+    assert_eq!(commented_rigs(&w), ["rig-a", "rig-b"], "it names both lines: {:?}\n{}", answers(&w), w.log("controller.log"));
+    assert_eq!(w.posted_by_program(), 1, "and is posted once");
+    assert_consensus_row(&w, "rig-a");
     assert_consensus_row(&w, "rig-b");
 }
 
 #[test]
-fn a_seat_that_ends_after_the_agreement_is_commented_for_its_own_line_with_its_crate_pushed_and_row_written() {
+fn a_seat_that_ends_after_the_agreement_adds_no_comment_but_has_its_crate_pushed_and_row_written() {
     let mut w = World::new("late-seat");
     live_issue(&mut w);
     for rig in RIGS {
@@ -1185,10 +1216,11 @@ fn a_seat_that_ends_after_the_agreement_is_commented_for_its_own_line_with_its_c
 
     let ev = events(&w);
     let slow_ends = first(&ev, "END key-rig-c");
-    assert!(first(&ev, "COMMENT rig-a") < slow_ends && first(&ev, "COMMENT rig-b") < slow_ends, "{ev:?}");
-    assert!(first(&ev, "COMMENT rig-c") > slow_ends, "rig-c is commented when its seat ends: {ev:?}");
-    assert_eq!(commented_rigs(&w), ["rig-a", "rig-b", "rig-c"]);
-    assert_eq!(w.posted_by_program(), 3, "no line is commented twice");
+    let comments = comment_events(&ev);
+    assert_eq!(comments.len(), 1, "one comment for the agreed answer: {ev:?}");
+    assert!(comments[0] < slow_ends, "it is written when the pair agrees: {ev:?}");
+    assert_eq!(commented_rigs(&w), ["rig-a", "rig-b"], "rig-c printed it after the comment and is not named");
+    assert_eq!(w.posted_by_program(), 1, "rig-c's seat ending adds no comment");
     assert!(
         !branches_holding(&w, &crate_path("2026", "rig-c")).is_empty(),
         "rig-c's crate is on its branch: {}",
@@ -1251,13 +1283,15 @@ fn a_lone_round_1_passer_is_commented_with_a_consensus_row_when_another_line_pri
     w.run_ok(&[]);
 
     assert_eq!(commented_rigs(&w), ["rig-a", "rig-b"], "{}", w.log("controller.log"));
-    assert_eq!(w.posted_by_program(), 2);
+    assert_eq!(w.posted_by_program(), 1, "one comment names both lines");
     let a = result_of(&w, "rig-a");
-    let b = result_of(&w, "rig-b");
     assert_eq!(a.answer.as_deref(), Some("42"));
-    assert_eq!(b.answer.as_deref(), Some("42"));
-    assert!(a.branch.ends_with("-r1"), "rig-a is commented from its round-1 branch: {}", a.branch);
-    assert!(b.branch.ends_with("-r2"), "rig-b is commented from its round-2 seat: {}", b.branch);
+    assert_eq!(w.new_results().len(), 1);
+    for (rig, run) in [("rig-a", "r1"), ("rig-b", "r2")] {
+        let pattern = format!("refs/heads/solve/day-05-part-1-{rig}-i12-{run}");
+        let found = git(&w.data_bare(), &["for-each-ref", "--format=%(refname:short)", &pattern]);
+        assert_eq!(found.lines().count(), 1, "{rig}'s {run} branch is pushed: {found:?}");
+    }
     assert_consensus_row(&w, "rig-a");
     assert_consensus_row(&w, "rig-b");
     // The pass that joins rig-a also writes rig-a's row for the consensus in the factory's own
