@@ -1,6 +1,6 @@
 # ADR-0015: Line G uses dev-ai's workhorse through a relay on BladeRunner14
 
-- **Status:** Accepted
+- **Status:** Superseded by ADR-0017 (line G) and ADR-0018 (line C)
 - **Date:** 2026-12-06
 - **Deciders:** Scott
 - **Related ADRs:** ADR-0014 (amends)
