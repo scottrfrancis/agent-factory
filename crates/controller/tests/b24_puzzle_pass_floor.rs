@@ -260,6 +260,8 @@ impl World {
         // The two repositories GitHub would hold.
         let rigs_toml = local_rigs(&fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rigs.toml")).unwrap());
         fs::write(af.join("config/rigs.toml"), &rigs_toml).unwrap();
+        fs::create_dir_all(home.join("config")).unwrap();
+        fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rigs.toml"), home.join("config/rigs.toml")).unwrap();
         for (name, file, text) in [
             (DATA, "2026/day-05/input.txt", "21\n"),
             (FACTORY, "config/rigs.toml", rigs_toml.as_str()),
@@ -393,7 +395,9 @@ impl World {
         let out = self.root.join("controller.out");
         let err = self.root.join("controller.err");
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_controller"));
-        cmd.current_dir(repo_root())
+        // From the world's home, whose config/rigs.toml is the whole fixture, line G included, as the
+        // repo root's live file was before B-65 (hand edit for B-65).
+        cmd.current_dir(&self.home)
             .env_clear()
             .env("PATH", format!("{}:{orig}", self.fake.join("bin").display()))
             .env("HOME", &self.home)

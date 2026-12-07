@@ -96,8 +96,11 @@ fn every_server_table_in_the_live_model_files_is_valid_and_the_line_g_models_hol
         check_tables(m, &t);
     }
     let mut must: BTreeSet<String> = cfg.rigs.iter().filter(|r| cfg.hosts.contains_key(&r.name)).map(|r| r.model.clone()).collect();
+    // Line G's two models: the laptop's own, which rig G names (ADR-0017), and the workhorse relay
+    // (ADR-0015), kept for evals that step up (hand edit: rig G left workhorse in d9e5124).
     must.insert("qwen3.6-35b-a3b-mtp".to_string());
-    assert!(must.contains("workhorse"), "line G's model is workhorse today: {must:?}");
+    must.insert("workhorse".to_string());
+    assert!(must.contains("qwen3.6-35b-a3b-mtp"), "line G's model is the laptop's: {must:?}");
     for m in &must {
         let path = root().join("prompts/model").join(format!("{m}.toml"));
         let t: toml::Table = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())).parse().unwrap();
