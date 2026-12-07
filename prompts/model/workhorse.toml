@@ -3,3 +3,8 @@
 [pi]
 [codex]
 [omp]
+
+# On the laptop, af-llama relays to dev-ai's vLLM with the laptop's key (B-65, ADR-0015).
+[server]
+kind = "relay"
+upstream = "http://192.168.7.235:8000"

@@ -7,7 +7,7 @@ use std::path::Path;
 use factory_core::RigConfig;
 
 fn rigs_text() -> String {
-    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/rigs.toml")).expect("config/rigs.toml")
+    fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rigs.toml")).expect("config/rigs.toml")
 }
 
 #[test]

@@ -82,6 +82,10 @@ pub struct Layers {
     pub model_adapter: String,
     /// The model's settings for this harness, as (key, TOML value).
     pub settings: Vec<(String, toml::Value)>,
+    /// The model's `[server]` table, for a seat on BladeRunner14 ([`server_table`]).
+    pub server: Option<serde_json::Value>,
+    /// The model's `[omp]` keys for a seat on BladeRunner14 ([`omp_table`]).
+    pub omp: Option<serde_json::Value>,
     pub user_template: String,
     pub hashes: Hashes,
 }
@@ -118,6 +122,41 @@ pub fn settings_of(toml_text: &str, harness: &str) -> Vec<(String, toml::Value)>
         .iter()
         .filter_map(|k| t.get(*k).map(|v| (k.to_string(), v.clone())))
         .collect()
+}
+
+/// The keys of a model's `[omp]` table that `af-remote` reads on BladeRunner14 (B-65). `thinking`
+/// is not among them: it travels as `seat.json`'s own field.
+pub const OMP_REMOTE_KEYS: [&str; 4] = ["context_window", "max_tokens", "tools", "overlay"];
+
+/// A TOML value as JSON: a datetime as its text, a float that JSON cannot hold as null.
+pub fn toml_to_json(v: &toml::Value) -> serde_json::Value {
+    use serde_json::Value as J;
+    match v {
+        toml::Value::String(s) => J::String(s.clone()),
+        toml::Value::Integer(n) => J::from(*n),
+        toml::Value::Float(f) => serde_json::Number::from_f64(*f).map_or(J::Null, J::Number),
+        toml::Value::Boolean(b) => J::Bool(*b),
+        toml::Value::Datetime(d) => J::String(d.to_string()),
+        toml::Value::Array(a) => J::Array(a.iter().map(toml_to_json).collect()),
+        toml::Value::Table(t) => J::Object(t.iter().map(|(k, v)| (k.clone(), toml_to_json(v))).collect()),
+    }
+}
+
+/// A model's `[server]` table as JSON, as it stands: the settings of the model server on
+/// BladeRunner14 (B-65), which `af-remote` checks. `None` without one.
+pub fn server_table(toml_text: &str) -> Option<serde_json::Value> {
+    let table = toml_text.parse::<toml::Table>().ok()?;
+    table.get("server").map(toml_to_json)
+}
+
+/// The [`OMP_REMOTE_KEYS`] a model's `[omp]` table sets, as a JSON object; `None` when it sets
+/// none of them.
+pub fn omp_table(toml_text: &str) -> Option<serde_json::Value> {
+    let table = toml_text.parse::<toml::Table>().ok()?;
+    let omp = table.get("omp")?.as_table()?;
+    let keys: serde_json::Map<String, serde_json::Value> =
+        omp.iter().filter(|(k, _)| OMP_REMOTE_KEYS.contains(&k.as_str())).map(|(k, v)| (k.clone(), toml_to_json(v))).collect();
+    (!keys.is_empty()).then_some(serde_json::Value::Object(keys))
 }
 
 impl Layers {
@@ -157,6 +196,8 @@ impl Layers {
             harness_adapter: text(&harness_adapter),
             model_adapter: text(&model_md),
             settings: settings_of(&text(&model_toml), harness),
+            server: server_table(&text(&model_toml)),
+            omp: omp_table(&text(&model_toml)),
             user_template: text(&user_template),
             hashes,
         }
@@ -475,6 +516,47 @@ mod tests {
             assert!(harness_flags(&layers(h, "", "", "[claude-code]\n[pi]\n[codex]\n"), "x").is_empty(), "{h}");
             assert!(harness_flags(&layers(h, "", "", ""), "x").is_empty(), "{h}");
         }
+    }
+
+    #[test]
+    fn the_server_table_goes_to_the_laptop_as_json_unchanged() {
+        let t = "[omp]\nthinking = \"high\"\n[server]\nkind = \"llama\"\nargs = [\"--ctx-size\", \"65536\"]\nflag = true\nn = 3\nf = 0.5\n[server.env]\nLLAMA_ARG_X = \"on\"\n";
+        assert_eq!(
+            server_table(t),
+            Some(serde_json::json!({ "kind": "llama", "args": ["--ctx-size", "65536"], "flag": true, "n": 3, "f": 0.5, "env": { "LLAMA_ARG_X": "on" } }))
+        );
+        assert_eq!(server_table("[server]\nkind = \"relay\"\nupstream = \"http://h:8000\"\n"), Some(serde_json::json!({ "kind": "relay", "upstream": "http://h:8000" })));
+        assert_eq!(server_table("[omp]\nthinking = \"high\"\n"), None);
+        assert_eq!(server_table("not toml ["), None);
+        assert_eq!(server_table("server = \"llama\"\n"), Some(serde_json::json!("llama")), "af-remote refuses what is not a table");
+        assert_eq!(server_table("[server]\nat = 2026-12-07T09:00:00Z\n"), Some(serde_json::json!({ "at": "2026-12-07T09:00:00Z" })));
+    }
+
+    #[test]
+    fn the_omp_table_sends_only_the_laptops_keys_and_never_thinking() {
+        let t = "[omp]\nthinking = \"high\"\ncontext_window = 65536\nmax_tokens = 8192\ntools = [\"read\", \"bash\"]\nother = 1\n[omp.overlay.compaction]\nthreshold = 0.5\n";
+        assert_eq!(
+            omp_table(t),
+            Some(serde_json::json!({ "context_window": 65536, "max_tokens": 8192, "tools": ["read", "bash"], "overlay": { "compaction": { "threshold": 0.5 } } }))
+        );
+        assert_eq!(omp_table("[omp]\nmax_tokens = 1\n"), Some(serde_json::json!({ "max_tokens": 1 })));
+        for none in ["[omp]\nthinking = \"high\"\n", "[omp]\n", "", "[pi]\ntools = [\"read\"]\n", "omp = 1\n"] {
+            assert_eq!(omp_table(none), None, "{none:?}");
+        }
+    }
+
+    #[test]
+    fn the_layers_hold_the_models_server_and_omp_tables() {
+        let d = std::env::temp_dir().join(format!("prompts-tables-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("model")).unwrap();
+        fs::write(d.join("model/m.toml"), "[omp]\nthinking = \"high\"\ntools = [\"read\"]\n[server]\nkind = \"llama\"\n").unwrap();
+        let l = Layers::load(&[d.clone()], Role::Solver, "omp", "m", Fallbacks::default());
+        assert_eq!(l.server, Some(serde_json::json!({ "kind": "llama" })));
+        assert_eq!(l.omp, Some(serde_json::json!({ "tools": ["read"] })));
+        assert_eq!(l.settings.len(), 1, "thinking is still the harness's flag: {:?}", l.settings);
+        let none = Layers::load(&[d], Role::Solver, "omp", "absent", Fallbacks::default());
+        assert_eq!((none.server, none.omp), (None, None));
     }
 
     #[test]

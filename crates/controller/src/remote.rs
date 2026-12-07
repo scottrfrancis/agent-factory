@@ -10,7 +10,10 @@
 //! path is a [`Dropout`] with its reason, which ends G's seat and nothing else.
 //!
 //! The bundle and `seat.json` are checked the same way on both sides: the controller renders
-//! only a [`SeatFile`] that passes its patterns, and `af-remote` refuses any other.
+//! only a [`SeatFile`] whose four fields pass their patterns, and `af-remote` refuses any other.
+//! The model's `[server]` table and its `[omp]` settings for the laptop (B-65) travel in
+//! `seat.json` as the controller read them from `prompts/model/<model>.toml`; `af-remote` alone
+//! checks them, so a bad table ends G's seat as the dropout `remote refused`.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -119,30 +122,49 @@ impl Request {
 }
 
 /// `seat.json`: the run's name, the model, the thinking setting and the wall limit in seconds,
-/// and nothing else.
+/// and, when the model sets them, its server's settings and its settings for omp on the laptop
+/// (B-65), and nothing else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeatFile {
     pub run: String,
     pub model: String,
     pub thinking: String,
     pub wall_seconds: u64,
+    /// The model's `[server]` table, as JSON.
+    pub server: Option<Value>,
+    /// The model's `[omp]` keys for the laptop (`context_window`, `max_tokens`, `tools`,
+    /// `overlay`), as JSON.
+    pub omp: Option<Value>,
 }
 
+/// The fields every `seat.json` holds.
+const SEAT_KEYS: [&str; 4] = ["run", "model", "thinking", "wall_seconds"];
+/// The fields a `seat.json` may hold besides, each an object.
+const SEAT_TABLES: [&str; 2] = ["server", "omp"];
+
 impl SeatFile {
-    /// Reads `seat.json`, refusing a missing or extra field and a value that fails its pattern.
+    /// Reads `seat.json`, refusing a missing or extra field, a value that fails its pattern and
+    /// a table that is not an object. What a table holds is `af-remote`'s to check.
     pub fn parse(text: &str) -> Result<SeatFile, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("seat.json is not JSON: {e}"))?;
         let m = v.as_object().ok_or("seat.json is not an object")?;
-        let keys = ["run", "model", "thinking", "wall_seconds"];
-        if m.len() != keys.len() || !keys.iter().all(|k| m.contains_key(*k)) {
-            return Err(format!("seat.json must hold exactly {keys:?}"));
+        let known = |k: &String| SEAT_KEYS.contains(&k.as_str()) || SEAT_TABLES.contains(&k.as_str());
+        if !SEAT_KEYS.iter().all(|k| m.contains_key(*k)) || !m.keys().all(known) {
+            return Err(format!("seat.json must hold exactly {SEAT_KEYS:?}, and may hold {SEAT_TABLES:?}"));
         }
         let text = |k: &str| m[k].as_str().ok_or_else(|| format!("seat.json: {k} is not a string"));
+        let table = |k: &str| match m.get(k) {
+            None => Ok(None),
+            Some(t @ Value::Object(_)) => Ok(Some(t.clone())),
+            Some(_) => Err(format!("seat.json: {k} is not an object")),
+        };
         let seat = SeatFile {
             run: text("run")?.to_string(),
             model: text("model")?.to_string(),
             thinking: text("thinking")?.to_string(),
             wall_seconds: m["wall_seconds"].as_u64().ok_or("seat.json: wall_seconds is not a whole number")?,
+            server: table("server")?,
+            omp: table("omp")?,
         };
         seat.check()?;
         Ok(seat)
@@ -165,20 +187,34 @@ impl SeatFile {
         Ok(())
     }
 
-    /// The JSON text, once every field has passed its pattern.
+    /// The JSON text, once the four fields have passed their patterns, with the tables as they
+    /// are.
     pub fn render(&self) -> Result<String, String> {
         self.check()?;
-        Ok(json!({ "run": self.run, "model": self.model, "thinking": self.thinking, "wall_seconds": self.wall_seconds })
-            .to_string())
+        let mut v = json!({ "run": self.run, "model": self.model, "thinking": self.thinking, "wall_seconds": self.wall_seconds });
+        for (k, t) in [("server", &self.server), ("omp", &self.omp)] {
+            if let Some(t) = t {
+                v[k] = t.clone();
+            }
+        }
+        Ok(v.to_string())
     }
 }
 
-/// What `versions` reports: omp's version, the llama.cpp image and the model file's SHA-256.
+/// What `versions` reports: omp's version, the llama.cpp image and the model file's SHA-256, and
+/// while a model container runs, its kind (B-65).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Versions {
     pub omp: String,
     pub llama_image: String,
     pub model_sha256: String,
+    /// The running model container's kind, `llama` or `relay`.
+    pub server: Option<String>,
+}
+
+/// A server kind's word: lowercase letters, at most 32.
+fn is_kind_word(s: &str) -> bool {
+    (1..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase())
 }
 
 /// A version word: printable ASCII without spaces, at most 200 characters.
@@ -191,20 +227,31 @@ fn is_sha256(s: &str) -> bool {
 }
 
 impl Versions {
-    /// Reads the three lines `versions` prints, in order; anything else is `None`.
+    /// Reads the three lines `versions` prints, in order, and the fourth, `server=<kind>`, when
+    /// there is one; anything else is `None`.
     pub fn parse(text: &str) -> Option<Versions> {
         let lines: Vec<&str> = text.lines().collect();
-        let [omp, llama, sha] = lines.as_slice() else { return None };
+        let (omp, llama, sha, server) = match lines.as_slice() {
+            [omp, llama, sha] => (omp, llama, sha, None),
+            [omp, llama, sha, server] => (omp, llama, sha, Some(server.strip_prefix("server=")?.to_string())),
+            _ => return None,
+        };
         let v = Versions {
             omp: omp.strip_prefix("omp=")?.to_string(),
             llama_image: llama.strip_prefix("llama.cpp=")?.to_string(),
             model_sha256: sha.strip_prefix("model_sha256=")?.to_string(),
+            server,
         };
-        (is_version_word(&v.omp) && is_version_word(&v.llama_image) && is_sha256(&v.model_sha256)).then_some(v)
+        let server_ok = v.server.as_deref().is_none_or(is_kind_word);
+        (is_version_word(&v.omp) && is_version_word(&v.llama_image) && is_sha256(&v.model_sha256) && server_ok).then_some(v)
     }
 
     pub fn render(&self) -> String {
-        format!("omp={}\nllama.cpp={}\nmodel_sha256={}\n", self.omp, self.llama_image, self.model_sha256)
+        let mut text = format!("omp={}\nllama.cpp={}\nmodel_sha256={}\n", self.omp, self.llama_image, self.model_sha256);
+        if let Some(kind) = &self.server {
+            text.push_str(&format!("server={kind}\n"));
+        }
+        text
     }
 }
 
@@ -416,6 +463,7 @@ impl RemoteFacts {
             "harness_version": v.map(|v| v.omp.clone()),
             "llama_image": v.map(|v| v.llama_image.clone()),
             "model_sha256": v.map(|v| v.model_sha256.clone()),
+            "server": v.and_then(|v| v.server.clone()),
             "container_wall_seconds": self.container_wall_seconds,
             "dropout": self.dropout.map(Dropout::reason),
         })
@@ -426,7 +474,7 @@ impl RemoteFacts {
         let v: Value = serde_json::from_str(&fs::read_to_string(run_dir.join(REMOTE_FILE)).ok()?).ok()?;
         let s = |k: &str| v[k].as_str().map(str::to_string);
         let versions = match (s("harness_version"), s("llama_image"), s("model_sha256")) {
-            (Some(omp), Some(llama_image), Some(model_sha256)) => Some(Versions { omp, llama_image, model_sha256 }),
+            (Some(omp), Some(llama_image), Some(model_sha256)) => Some(Versions { omp, llama_image, model_sha256, server: s("server") }),
             _ => None,
         };
         let dropout = s("dropout").and_then(|r| Dropout::from_reason(&r));
@@ -458,17 +506,27 @@ pub struct RemoteRunner {
     appended: Option<String>,
     /// The model's `thinking` setting for omp, or [`THINKING_DEFAULT`].
     thinking: String,
+    /// The model's `[server]` table and its `[omp]` keys for the laptop, sent in `seat.json`.
+    server: Option<Value>,
+    omp: Option<Value>,
 }
 
 impl RemoteRunner {
     pub fn for_run(run_dir: impl Into<PathBuf>, target: RemoteTarget) -> Self {
-        RemoteRunner { run_dir: run_dir.into(), target, appended: None, thinking: THINKING_DEFAULT.into() }
+        RemoteRunner { run_dir: run_dir.into(), target, appended: None, thinking: THINKING_DEFAULT.into(), server: None, omp: None }
     }
 
     /// The same runner with the seat's adapters and thinking setting.
     pub fn with_layers(mut self, appended: Option<String>, thinking: Option<String>) -> Self {
         self.appended = appended;
         self.thinking = thinking.unwrap_or_else(|| THINKING_DEFAULT.into());
+        self
+    }
+
+    /// The same runner with the model's server table and omp settings, as JSON (B-65).
+    pub fn with_settings(mut self, server: Option<Value>, omp: Option<Value>) -> Self {
+        self.server = server;
+        self.omp = omp;
         self
     }
 
@@ -480,6 +538,8 @@ impl RemoteRunner {
             model: spec.rig.model.clone(),
             thinking: self.thinking.clone(),
             wall_seconds: limits.wall.as_secs().max(1),
+            server: self.server.clone(),
+            omp: self.omp.clone(),
         };
         let seat = seat.render().map_err(Error::Executor)?;
         let prompt_path = self.run_dir.join(PROMPT_FILE);
@@ -713,9 +773,34 @@ mod tests {
         }
     }
 
+    fn seat_file() -> SeatFile {
+        SeatFile { run: "seat-1".into(), model: MODEL_ALIAS.into(), thinking: "high".into(), wall_seconds: 600, server: None, omp: None }
+    }
+
+    #[test]
+    fn a_seat_file_carries_the_server_and_omp_tables_unchanged_and_nothing_else() {
+        let server = json!({ "kind": "llama", "args": ["--jinja"], "env": { "LLAMA_ARG_X": "1" } });
+        let omp = json!({ "tools": ["read"], "overlay": { "compaction": { "threshold": 0.5 } } });
+        let s = SeatFile { server: Some(server.clone()), omp: Some(omp.clone()), ..seat_file() };
+        let text = s.render().unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!((&v["server"], &v["omp"]), (&server, &omp), "{text}");
+        assert_eq!(SeatFile::parse(&text), Ok(s));
+        // Without the tables, seat.json holds the four fields alone.
+        let plain: Value = serde_json::from_str(&seat_file().render().unwrap()).unwrap();
+        assert_eq!(plain.as_object().unwrap().len(), 4, "{plain}");
+        // The controller renders a table it has not checked: af-remote checks it.
+        let odd = SeatFile { server: Some(json!({ "kind": "vllm" })), ..seat_file() };
+        assert!(odd.render().is_ok());
+        // Any other field is refused, and so is a table that is not an object.
+        assert!(SeatFile::parse(&text.replacen('{', r#"{"cmd":"id","#, 1)).is_err());
+        assert!(SeatFile::parse(&seat_file().render().unwrap().replacen('{', r#"{"server":"llama","#, 1)).is_err());
+        assert!(SeatFile::parse(&seat_file().render().unwrap().replacen('{', r#"{"omp":[],"#, 1)).is_err());
+    }
+
     #[test]
     fn a_seat_file_round_trips_and_checks_each_field() {
-        let s = SeatFile { run: "seat-1".into(), model: MODEL_ALIAS.into(), thinking: "high".into(), wall_seconds: 600 };
+        let s = seat_file();
         assert_eq!(SeatFile::parse(&s.render().unwrap()), Ok(s.clone()));
         let with = |f: &dyn Fn(&mut SeatFile)| {
             let mut t = s.clone();
@@ -734,8 +819,22 @@ mod tests {
     }
 
     #[test]
+    fn versions_may_end_with_the_servers_kind() {
+        let v = Versions { omp: "omp/19.1.1".into(), llama_image: LLAMA_IMAGE.into(), model_sha256: "a".repeat(64), server: None };
+        for kind in ["llama", "relay"] {
+            let with = Versions { server: Some(kind.into()), ..v.clone() };
+            assert!(with.render().ends_with(&format!("\nserver={kind}\n")), "{}", with.render());
+            assert_eq!(Versions::parse(&with.render()), Some(with));
+        }
+        for bad in ["server=", "server=Relay", "server=a b", "server=x;id", "kind=llama"] {
+            assert_eq!(Versions::parse(&format!("{}{bad}\n", v.render())), None, "{bad}");
+        }
+        assert_eq!(Versions::parse(&format!("{}server=llama\nserver=llama\n", v.render())), None, "five lines");
+    }
+
+    #[test]
     fn versions_are_three_checked_lines() {
-        let v = Versions { omp: "omp/19.1.1".into(), llama_image: LLAMA_IMAGE.into(), model_sha256: "a".repeat(64) };
+        let v = Versions { omp: "omp/19.1.1".into(), llama_image: LLAMA_IMAGE.into(), model_sha256: "a".repeat(64), server: None };
         assert_eq!(Versions::parse(&v.render()), Some(v.clone()));
         assert_eq!(Versions::parse(&v.render().replace("omp=", "pmo=")), None);
         assert_eq!(Versions::parse(&format!("{}extra\n", v.render())), None);
@@ -906,7 +1005,7 @@ mod tests {
         fs::create_dir_all(&d).unwrap();
         assert_eq!(RemoteFacts::read(&d), None);
         let f = RemoteFacts {
-            versions: Some(Versions { omp: "omp/1".into(), llama_image: "i".into(), model_sha256: "a".repeat(64) }),
+            versions: Some(Versions { omp: "omp/1".into(), llama_image: "i".into(), model_sha256: "a".repeat(64), server: Some("relay".into()) }),
             container_wall_seconds: Some(42.5),
             dropout: Some(Dropout::GpuBusy),
         };

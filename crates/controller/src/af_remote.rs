@@ -15,13 +15,22 @@
 //!   deletes the run's directory and container. Without a container NAME it fails and keeps
 //!   the run's directory.
 //! - `stop` stops the model container. `versions` prints omp's version, the llama.cpp image and
-//!   the model file's SHA-256.
+//!   the model file's SHA-256, and while a model container runs, its kind.
+//!
+//! A seat's `seat.json` may carry the model server's settings and omp's (B-65), which the helper
+//! checks with the rest before it starts anything ([`Seat`]). A `llama` server is llama.cpp with
+//! the seat's `args` after the helper's own flags and its `env` as `-e`; a `relay` server is the
+//! relay script built into the helper ([`RELAY_JS`]) on the rig's image, which adds the laptop's
+//! vLLM key to each request to its `upstream`. A seat without `server` gets the runbook's
+//! settings. The model container carries the hash of its settings as a label, and a running one
+//! whose settings differ from the seat's is removed and started again with the seat's.
 //!
 //! Each run and the model's life are wrapped in `systemd-inhibit`, so the laptop stays awake.
 //! Exit status: [`DONE`], [`FAILED`], [`REFUSED`], [`MODEL_FAILED`], [`GPU_BUSY`] or
 //! [`NOT_STARTED`]; a refusal or a failure prints nothing on standard output, and every note
 //! goes to standard error.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -34,7 +43,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::prompts::{APPEND_FILE, Sha256};
+use crate::prompts::{APPEND_FILE, OMP_REMOTE_KEYS, Sha256};
 use crate::remote::{
     LLAMA_IMAGE, MODEL_ALIAS, MODEL_CONTAINER, MODEL_PORT, NETWORK, PROVIDER, RIG_IMAGE, RIG_OMP_HOME, Request, SeatFile,
     THINKING_DEFAULT, Versions,
@@ -67,6 +76,32 @@ const DEFAULT_MODEL_WAIT: u64 = 600;
 const WALL_GRACE: Duration = Duration::from_secs(60);
 /// The bundle's top-level members.
 const MEMBERS: [&str; 5] = ["seat.json", "prompt.md", "work", "puzzle", "layers"];
+/// The runbook's llama.cpp settings with one slot, which a seat without `server` gets.
+const FIXED_ARGS: [&str; 15] = [
+    "--n-cpu-moe", "41", "--flash-attn", "on", "--spec-type", "draft-mtp", "--spec-draft-n-max", "3", "--ctx-size", "131072",
+    "--parallel", "1", "--jinja", "--alias", MODEL_ALIAS,
+];
+/// The llama-server flags the helper owns, which a seat's `args` may not name, alone or as
+/// `--flag=value`.
+pub const OWNED_FLAGS: [&str; 5] = ["--model", "-m", "--host", "--port", "--api-key"];
+/// What every `env` name of a llama seat starts with.
+pub const ENV_PREFIX: &str = "LLAMA_ARG_";
+/// The tools a seat may give omp: the default list and `eval`, whose browser has no route out of
+/// `af-g`.
+pub const OMP_TOOL_CHOICES: [&str; 8] = ["read", "edit", "write", "bash", "grep", "glob", "todo", "eval"];
+/// The sections of omp's overlay a seat may set.
+pub const OVERLAY_SECTIONS: [&str; 2] = ["edit", "compaction"];
+/// The model container's labels: the hash of its settings, and its kind.
+pub const SETTINGS_LABEL: &str = "af.settings";
+pub const KIND_LABEL: &str = "af.kind";
+/// The relay, built in: it forwards each request to `UPSTREAM` with `VLLM_API_KEY` as a bearer
+/// token, listening on [`MODEL_PORT`].
+pub const RELAY_JS: &str = include_str!("relay.js");
+/// Where the relay script is written, under the helper's home, and mounted in its container.
+const RELAY_FILE: &str = "relay.js";
+const RELAY_IN_CONTAINER: &str = "/relay/relay.js";
+/// The laptop's vLLM key file, under its user's home: the relay's `--env-file`.
+const RELAY_KEY: &str = ".config/llm/vllm.env";
 
 /// What the helper reads from its environment, and nothing else.
 #[derive(Debug, Clone, Default)]
@@ -79,6 +114,8 @@ pub struct Env {
     pub model_file: Option<PathBuf>,
     /// `AF_REMOTE_MODEL_WAIT_SECONDS`.
     pub model_wait: Duration,
+    /// The relay's key file, `$HOME/.config/llm/vllm.env`.
+    pub relay_key: Option<PathBuf>,
 }
 
 impl Env {
@@ -91,6 +128,7 @@ impl Env {
             model_wait: Duration::from_secs(
                 std::env::var("AF_REMOTE_MODEL_WAIT_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_MODEL_WAIT),
             ),
+            relay_key: path("HOME").map(|h| h.join(RELAY_KEY)),
         }
     }
 }
@@ -210,20 +248,103 @@ fn model_running() -> Option<bool> {
     }
 }
 
-/// The model container's argv after `docker`: detached, on the internal network alone, with
-/// the GPU and the model file read-only, serving the runbook's settings with one slot.
-pub fn model_argv(model_file: &Path) -> Vec<String> {
+/// What `docker container inspect` says of the model container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelState {
+    pub running: bool,
+    /// Its labels, or `None` when the inspect does not show its config.
+    pub labels: Option<BTreeMap<String, String>>,
+}
+
+/// The model container's state from `docker container inspect`'s JSON; `None` when it holds no
+/// container.
+pub fn model_state(inspect: &str) -> Option<ModelState> {
+    let v: Value = serde_json::from_str(inspect).ok()?;
+    let c = v.get(0)?;
+    let labels = c.get("Config").map(|config| {
+        config["Labels"]
+            .as_object()
+            .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
+            .unwrap_or_default()
+    });
+    Some(ModelState { running: c["State"]["Running"].as_bool() == Some(true), labels })
+}
+
+/// Whether a seat whose settings hash is `settings` keeps the model container as it is: it runs
+/// and carries that hash. An inspect that does not show the container's config says nothing of
+/// its settings, and a running container is kept, as before B-65.
+pub fn keeps(state: &ModelState, settings: &str) -> bool {
+    state.running && state.labels.as_ref().is_none_or(|l| l.get(SETTINGS_LABEL).is_some_and(|h| h == settings))
+}
+
+/// The kind `versions` reports for a model container: its kind label while it runs, `llama`
+/// when it has none.
+pub fn server_kind(state: &ModelState) -> Option<String> {
+    state.running.then(|| state.labels.as_ref().and_then(|l| l.get(KIND_LABEL).cloned()).unwrap_or_else(|| "llama".into()))
+}
+
+/// The model container as `docker container inspect` shows it, `None` when there is none. A
+/// container whose inspect cannot be read is one that does not run, with unknown labels.
+fn model_inspect() -> Option<ModelState> {
+    match docker(&["container", "inspect", MODEL_CONTAINER]) {
+        Some((true, out)) => Some(model_state(&out).unwrap_or(ModelState { running: false, labels: None })),
+        _ => None,
+    }
+}
+
+/// The llama.cpp container's argv after `docker`, without its labels: detached, on the internal
+/// network alone, with the GPU and the model file read-only, and each of the seat's `env`
+/// entries as `-e`. The image's own flags come first, then the seat's `args`, or the runbook's
+/// settings with one slot for a seat without `server`.
+pub fn llama_argv(model_file: &Path, settings: Option<(&[String], &[(String, String)])>) -> Vec<String> {
     let mount = format!("type=bind,src={},dst={MODEL_IN_CONTAINER},readonly", model_file.display());
     let port = MODEL_PORT.to_string();
+    let mut argv: Vec<String> =
+        ["run", "-d", "--name", MODEL_CONTAINER, "--network", NETWORK, "--gpus", "all", "--mount", &mount].iter().map(|s| s.to_string()).collect();
+    for (k, v) in settings.map_or(&[][..], |(_, env)| env) {
+        argv.push("-e".into());
+        argv.push(format!("{k}={v}"));
+    }
+    argv.extend([LLAMA_IMAGE, "--model", MODEL_IN_CONTAINER, "--host", "0.0.0.0", "--port", &port].iter().map(|s| s.to_string()));
+    match settings {
+        Some((args, _)) => argv.extend(args.iter().cloned()),
+        None => argv.extend(FIXED_ARGS.iter().map(|s| s.to_string())),
+    }
+    argv
+}
+
+/// The relay container's argv after `docker`, without its labels: named and listening as the
+/// llama.cpp container is, on the internal network, the rig's image running the built-in relay
+/// with the key from `key_file` and the upstream in `UPSTREAM`. No GPU and no capability; the key
+/// is never in the argv.
+pub fn relay_argv(upstream: &str, key_file: &Path, script: &Path) -> Vec<String> {
+    let mount = format!("type=bind,src={},dst={RELAY_IN_CONTAINER},readonly", script.display());
+    let key = key_file.display().to_string();
+    let up = format!("UPSTREAM={upstream}");
     [
-        "run", "-d", "--name", MODEL_CONTAINER, "--network", NETWORK, "--gpus", "all", "--mount", &mount, LLAMA_IMAGE,
-        "--model", MODEL_IN_CONTAINER, "--host", "0.0.0.0", "--port", &port, "--n-cpu-moe", "41", "--flash-attn", "on",
-        "--spec-type", "draft-mtp", "--spec-draft-n-max", "3", "--ctx-size", "131072", "--parallel", "1", "--jinja",
-        "--alias", MODEL_ALIAS,
+        "run", "-d", "--name", MODEL_CONTAINER, "--network", NETWORK, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--env-file", &key, "-e", &up, "--mount", &mount, RIG_IMAGE, "node", RELAY_IN_CONTAINER,
     ]
     .iter()
     .map(|s| s.to_string())
     .collect()
+}
+
+/// `argv` with the model container's labels after `run -d`: the SHA-256 of the rest of the argv,
+/// its settings, and `kind`.
+pub fn labelled(argv: Vec<String>, kind: &str) -> Vec<String> {
+    let hash = crate::prompts::sha256_hex(argv.join("\0").as_bytes());
+    let labels = ["--label".to_string(), format!("{SETTINGS_LABEL}={hash}"), "--label".to_string(), format!("{KIND_LABEL}={kind}")];
+    let mut out = argv;
+    let at = out.len().min(2);
+    out.splice(at..at, labels);
+    out
+}
+
+/// The settings hash an argv of [`labelled`] carries.
+pub fn settings_label(argv: &[String]) -> Option<&str> {
+    let prefix = format!("{SETTINGS_LABEL}=");
+    argv.windows(2).find_map(|w| if w[0] == "--label" { w[1].strip_prefix(&prefix) } else { None })
 }
 
 /// The model's health check after `docker`: `curl` from the model's own image, since the rig's
@@ -239,10 +360,10 @@ pub fn health_argv() -> Vec<String> {
 /// The rig container's argv after `docker`: on the internal network alone, with no key, no GPU
 /// and no capability, the workspace and `.omp` writable and the puzzle and the layers read-only,
 /// running omp headless with the prompt on standard input.
-pub fn rig_argv(dir: &Path, seat: &SeatFile, appended: bool) -> Vec<String> {
-    let d = dir.display();
+pub fn rig_argv(dir: &Path, seat: &Seat, appended: bool) -> Vec<String> {
+    let (file, d) = (&seat.file, dir.display());
     let mut argv: Vec<String> = [
-        "run", "-i", "--name", &seat.run, "--network", NETWORK, "--memory", "8g", "--cpus", "4", "--cap-drop", "ALL",
+        "run", "-i", "--name", &file.run, "--network", NETWORK, "--memory", "8g", "--cpus", "4", "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--workdir", RIG_WORKSPACE,
     ]
     .iter()
@@ -257,12 +378,13 @@ pub fn rig_argv(dir: &Path, seat: &SeatFile, appended: bool) -> Vec<String> {
         argv.push("--mount".into());
         argv.push(m);
     }
-    let model = format!("{PROVIDER}/{}", seat.model);
+    let model = format!("{PROVIDER}/{}", file.model);
     let config = format!("{RIG_OMP_HOME}/{OMP_OVERLAY}");
+    let tools = seat.omp.tools.as_ref().map_or_else(|| OMP_TOOLS.to_string(), |t| t.join(","));
     argv.extend(
         [
             RIG_IMAGE, "omp", "-p", "--mode", "json", "--no-session", "--no-title", "--no-lsp", "--offline",
-            "--no-extensions", "--no-skills", "--no-rules", "--tools", OMP_TOOLS, "--model", &model, "--config", &config,
+            "--no-extensions", "--no-skills", "--no-rules", "--tools", &tools, "--model", &model, "--config", &config,
         ]
         .iter()
         .map(|s| s.to_string()),
@@ -271,37 +393,276 @@ pub fn rig_argv(dir: &Path, seat: &SeatFile, appended: bool) -> Vec<String> {
         argv.push("--append-system-prompt".into());
         argv.push(format!("{}/{APPEND_FILE}", crate::prompts::RIG_LAYERS));
     }
-    if seat.thinking != THINKING_DEFAULT {
+    if file.thinking != THINKING_DEFAULT {
         argv.push("--thinking".into());
-        argv.push(seat.thinking.clone());
+        argv.push(file.thinking.clone());
     }
     argv.push("--max-time".into());
-    argv.push(seat.wall_seconds.to_string());
+    argv.push(file.wall_seconds.to_string());
     argv
 }
 
 /// omp's `agent/models.yml`: the provider at the model server's address on `af-g`, serving the
-/// seat's model. The local server takes no key, so the key is a placeholder.
-pub fn models_yml(model: &str) -> String {
+/// seat's model, with the seat's `contextWindow` and `maxTokens` when it sets them. The model
+/// server holds no key the rig needs, so the key is a placeholder.
+pub fn models_yml(model: &str, omp: &OmpSettings) -> String {
     let q = |s: &str| Value::String(s.to_string()).to_string();
-    format!(
+    let mut text = format!(
         "providers:\n  {}:\n    baseUrl: {}\n    api: openai-completions\n    apiKey: {}\n    models:\n      - id: {}\n",
         q(PROVIDER),
         q(&format!("http://{MODEL_CONTAINER}:{MODEL_PORT}/v1")),
         q("none"),
         q(model),
-    )
+    );
+    for (key, n) in [("contextWindow", omp.context_window), ("maxTokens", omp.max_tokens)] {
+        if let Some(n) = n {
+            text.push_str(&format!("        {key}: {n}\n"));
+        }
+    }
+    text
 }
 
 /// The overlay omp reads with `--config`: edits replace text, since Qwen models fail omp's
 /// hashline edits, and tool calls need no approval, since the container is the sandbox.
 pub const OVERLAY: &str = "edit:\n  mode: replace\ntools:\n  approvalMode: yolo\n";
 
+/// The overlay with a seat's `overlay` merged in, section by section, the seat's keys winning
+/// inside each; `tools.approvalMode` stays `yolo`. Without one it is [`OVERLAY`].
+pub fn overlay_yml(overlay: &serde_json::Map<String, Value>) -> String {
+    let mut doc = json!({ "edit": { "mode": "replace" }, "tools": { "approvalMode": "yolo" } });
+    for (section, keys) in overlay {
+        let into = doc.as_object_mut().expect("an object").entry(section.clone()).or_insert_with(|| json!({}));
+        if let (Some(into), Some(keys)) = (into.as_object_mut(), keys.as_object()) {
+            into.extend(keys.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+    }
+    doc["tools"]["approvalMode"] = json!("yolo");
+    let mut text = String::new();
+    yaml_block(doc.as_object().expect("an object"), 0, &mut text);
+    text
+}
+
+/// Block-style YAML of `map` at `indent`, its keys plain: [`OmpSettings::parse`] lets through
+/// only plain keys.
+fn yaml_block(map: &serde_json::Map<String, Value>, indent: usize, out: &mut String) {
+    let pad = " ".repeat(indent);
+    for (k, v) in map {
+        match v.as_object() {
+            Some(inner) if !inner.is_empty() => {
+                out.push_str(&format!("{pad}{k}:\n"));
+                yaml_block(inner, indent + 2, out);
+            }
+            _ => out.push_str(&format!("{pad}{k}: {}\n", yaml_scalar(v))),
+        }
+    }
+}
+
+/// A value on one line of YAML: a word YAML reads as that string bare, any other string quoted,
+/// and everything else as its JSON, which YAML reads the same.
+fn yaml_scalar(v: &Value) -> String {
+    match v {
+        Value::String(s) if is_plain_word(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// A string YAML reads as itself unquoted: a letter or `_`, then letters, digits, `_`, `-` and
+/// `.`, and not a word YAML reads as a boolean or null.
+fn is_plain_word(s: &str) -> bool {
+    const SPECIAL: [&str; 9] = ["true", "false", "yes", "no", "on", "off", "y", "n", "null"];
+    let mut b = s.bytes();
+    b.next().is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+        && b.all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+        && !SPECIAL.contains(&s.to_ascii_lowercase().as_str())
+}
+
+// ---- a seat's settings ---------------------------------------------------------------------------
+
+/// The model server a seat asks for (B-65).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Server {
+    /// llama.cpp with these arguments after the helper's own, and these `LLAMA_ARG_` variables.
+    Llama { args: Vec<String>, env: Vec<(String, String)> },
+    /// The relay to an `http` upstream.
+    Relay { upstream: String },
+}
+
+impl Server {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Server::Llama { .. } => "llama",
+            Server::Relay { .. } => "relay",
+        }
+    }
+
+    /// Checks `seat.json`'s `server`: a `kind` of `llama` or `relay`, and only that kind's keys,
+    /// each checked. The error names what failed.
+    pub fn parse(v: &Value) -> Result<Server, String> {
+        let m = v.as_object().ok_or("seat.json: server is not an object")?;
+        let kind = m.get("kind").and_then(Value::as_str).ok_or("seat.json: server has no kind")?;
+        let keys: &[&str] = match kind {
+            "llama" => &["kind", "args", "env"],
+            "relay" => &["kind", "upstream"],
+            _ => return Err(format!("seat.json: server kind {kind:?} is neither llama nor relay")),
+        };
+        if let Some(k) = m.keys().find(|k| !keys.contains(&k.as_str())) {
+            return Err(format!("seat.json: server {k:?} is not a setting of a {kind} server"));
+        }
+        if kind == "relay" {
+            let upstream = m.get("upstream").and_then(Value::as_str).ok_or("seat.json: a relay server needs an upstream")?;
+            if !is_http_url(upstream) {
+                return Err(format!("seat.json: server upstream {upstream:?} is not an http URL"));
+            }
+            return Ok(Server::Relay { upstream: upstream.to_string() });
+        }
+        let args = match m.get("args") {
+            None => Vec::new(),
+            Some(Value::Array(a)) => a
+                .iter()
+                .map(|x| x.as_str().filter(|s| !s.contains('\0')).map(str::to_string))
+                .collect::<Option<Vec<String>>>()
+                .ok_or("seat.json: server args are not all strings")?,
+            Some(_) => return Err("seat.json: server args is not a list".into()),
+        };
+        if let Some(flag) = args.iter().find_map(|a| owned_flag(a)) {
+            return Err(format!("seat.json: server args name {flag}, which af-remote owns"));
+        }
+        let env = match m.get("env") {
+            None => Vec::new(),
+            Some(Value::Object(e)) => e.iter().map(|(k, v)| env_entry(k, v)).collect::<Result<Vec<_>, String>>()?,
+            Some(_) => return Err("seat.json: server env is not a table".into()),
+        };
+        Ok(Server::Llama { args, env })
+    }
+}
+
+/// The flag of [`OWNED_FLAGS`] that `arg` is, alone or with `=value`.
+fn owned_flag(arg: &str) -> Option<&'static str> {
+    OWNED_FLAGS.into_iter().find(|f| arg.strip_prefix(f).is_some_and(|rest| rest.is_empty() || rest.starts_with('=')))
+}
+
+/// One `env` entry as `-e` takes it: a name of [`ENV_PREFIX`] and capitals, digits and `_`, and
+/// a string, number or boolean.
+fn env_entry(name: &str, v: &Value) -> Result<(String, String), String> {
+    let rest = name.strip_prefix(ENV_PREFIX).unwrap_or_default();
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') {
+        return Err(format!("seat.json: server env {name:?} is not {ENV_PREFIX} and a name"));
+    }
+    let value = match v {
+        Value::String(s) if !s.contains('\0') => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => return Err(format!("seat.json: server env {name:?} is not a string, number or boolean")),
+    };
+    Ok((name.to_string(), value))
+}
+
+/// An `http://` URL with a host, in printable ASCII.
+fn is_http_url(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("http://") else { return false };
+    let host = rest.split('/').next().unwrap_or_default();
+    !host.is_empty()
+        && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+        && rest.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// omp's settings for a seat (B-65): the model's context window and reply cap for `models.yml`,
+/// the tools in place of the default, and the overlay's `edit` and `compaction` keys.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OmpSettings {
+    pub context_window: Option<u64>,
+    pub max_tokens: Option<u64>,
+    pub tools: Option<Vec<String>>,
+    pub overlay: serde_json::Map<String, Value>,
+}
+
+impl OmpSettings {
+    /// Checks `seat.json`'s `omp`: only [`OMP_REMOTE_KEYS`], the window and the cap whole numbers
+    /// above 0, the tools a non-empty list of [`OMP_TOOL_CHOICES`], and the overlay tables of
+    /// [`OVERLAY_SECTIONS`] with plain keys. The error names what failed.
+    pub fn parse(v: &Value) -> Result<OmpSettings, String> {
+        let m = v.as_object().ok_or("seat.json: omp is not an object")?;
+        if let Some(k) = m.keys().find(|k| !OMP_REMOTE_KEYS.contains(&k.as_str())) {
+            return Err(format!("seat.json: omp {k:?} is not one of {OMP_REMOTE_KEYS:?}"));
+        }
+        let whole = |k: &str| match m.get(k) {
+            None => Ok(None),
+            Some(v) => v.as_u64().filter(|n| *n > 0).map(Some).ok_or(format!("seat.json: omp {k} is not a whole number above 0")),
+        };
+        let tools = match m.get("tools") {
+            None => None,
+            Some(Value::Array(a)) if !a.is_empty() => {
+                let mut tools = Vec::new();
+                for t in a {
+                    let t = t.as_str().ok_or("seat.json: omp tools are not all strings")?;
+                    if !OMP_TOOL_CHOICES.contains(&t) {
+                        return Err(format!("seat.json: omp tools name {t:?}, which is not one of {OMP_TOOL_CHOICES:?}"));
+                    }
+                    tools.push(t.to_string());
+                }
+                Some(tools)
+            }
+            Some(_) => return Err("seat.json: omp tools is not a list of tools".into()),
+        };
+        let overlay = match m.get("overlay") {
+            None => serde_json::Map::new(),
+            Some(Value::Object(o)) => {
+                for (section, keys) in o {
+                    if !OVERLAY_SECTIONS.contains(&section.as_str()) {
+                        return Err(format!("seat.json: omp overlay section {section:?} is not one of {OVERLAY_SECTIONS:?}"));
+                    }
+                    let keys = keys.as_object().ok_or_else(|| format!("seat.json: omp overlay {section} is not a table"))?;
+                    plain_keys(keys)?;
+                }
+                o.clone()
+            }
+            Some(_) => return Err("seat.json: omp overlay is not a table".into()),
+        };
+        Ok(OmpSettings { context_window: whole("context_window")?, max_tokens: whole("max_tokens")?, tools, overlay })
+    }
+}
+
+/// Checks that every key of `map`, and of each table in it, is plain: a letter, then letters,
+/// digits, `_` and `-`.
+fn plain_keys(map: &serde_json::Map<String, Value>) -> Result<(), String> {
+    for (k, v) in map {
+        let mut b = k.bytes();
+        let plain = b.next().is_some_and(|c| c.is_ascii_alphabetic()) && b.all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
+        if !plain {
+            return Err(format!("seat.json: omp overlay key {k:?} is not a plain key"));
+        }
+        if let Some(inner) = v.as_object() {
+            plain_keys(inner)?;
+        }
+    }
+    Ok(())
+}
+
+/// A seat as the helper runs it: its `seat.json`, and the server's and omp's settings checked
+/// from it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seat {
+    pub file: SeatFile,
+    pub server: Option<Server>,
+    pub omp: OmpSettings,
+}
+
+impl Seat {
+    /// Checks the seat's `server` and `omp`; absent, the seat gets the fixed settings and omp's
+    /// defaults.
+    pub fn from_file(file: SeatFile) -> Result<Seat, String> {
+        let server = file.server.as_ref().map(Server::parse).transpose()?;
+        let omp = file.omp.as_ref().map(OmpSettings::parse).transpose()?.unwrap_or_default();
+        Ok(Seat { file, server, omp })
+    }
+}
+
 // ---- run -----------------------------------------------------------------------------------------
 
 /// Checks a bundle's members and reads its `seat.json`: only the five members at the top, with
-/// `seat.json` and `prompt.md` as files and the other three as directories.
-pub fn check_bundle(entries: &[tar::Entry]) -> Result<SeatFile, String> {
+/// `seat.json` and `prompt.md` as files and the other three as directories, and the seat's
+/// settings ([`Seat::from_file`]).
+pub fn check_bundle(entries: &[tar::Entry]) -> Result<Seat, String> {
     let mut seat = None;
     let mut seen = [false; 5];
     for e in entries {
@@ -321,19 +682,19 @@ pub fn check_bundle(entries: &[tar::Entry]) -> Result<SeatFile, String> {
     if let Some(i) = seen.iter().position(|s| !s) {
         return Err(format!("the bundle has no {}", MEMBERS[i]));
     }
-    SeatFile::parse(&seat.unwrap_or_default())
+    SeatFile::parse(&seat.unwrap_or_default()).and_then(Seat::from_file)
 }
 
 /// Writes the run's directory from the bundle: the members, and `omp/` holding
 /// `agent/models.yml` and the overlay.
-fn lay_out(dir: &Path, entries: &[tar::Entry], seat: &SeatFile) -> Result<(), String> {
+fn lay_out(dir: &Path, entries: &[tar::Entry], seat: &Seat) -> Result<(), String> {
     fs::create_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     tar::extract(entries, dir)?;
     for d in ["work", "puzzle", "layers", "omp/agent"] {
         fs::create_dir_all(dir.join(d)).map_err(|e| format!("{d}: {e}"))?;
     }
-    fs::write(dir.join("omp/agent/models.yml"), models_yml(&seat.model)).map_err(|e| e.to_string())?;
-    fs::write(dir.join("omp").join(OMP_OVERLAY), OVERLAY).map_err(|e| e.to_string())
+    fs::write(dir.join("omp/agent/models.yml"), models_yml(&seat.file.model, &seat.omp)).map_err(|e| e.to_string())?;
+    fs::write(dir.join("omp").join(OMP_OVERLAY), overlay_yml(&seat.omp.overlay)).map_err(|e| e.to_string())
 }
 
 /// Reads all of `r` up to `cap` bytes: `None` when it holds more.
@@ -363,9 +724,9 @@ fn run(env: &Env, home: &Path) -> u8 {
             return REFUSED;
         }
     };
-    let dir = home.join("runs").join(&seat.run);
+    let dir = home.join("runs").join(&seat.file.run);
     if fs::symlink_metadata(&dir).is_ok() {
-        note(&format!("refused: run {} exists already", seat.run));
+        note(&format!("refused: run {} exists already", seat.file.run));
         return REFUSED;
     }
     match gpu_busy() {
@@ -384,7 +745,7 @@ fn run(env: &Env, home: &Path) -> u8 {
         note(&format!("the network {NETWORK} could not be created"));
         return FAILED;
     }
-    if let Err(code) = model_up(env) {
+    if let Err(code) = model_up(env, home, seat.server.as_ref()) {
         return code;
     }
     rig(&dir, &seat, has_adapters(&entries))
@@ -395,26 +756,39 @@ pub fn has_adapters(entries: &[tar::Entry]) -> bool {
     entries.iter().any(|e| e.path == format!("layers/{APPEND_FILE}"))
 }
 
-/// Starts the model container unless it is running, held awake for its life, and waits for its
-/// health. A model that does not start, stops, or never answers in time is [`MODEL_FAILED`],
-/// and a sick one is stopped.
-fn model_up(env: &Env) -> Result<(), u8> {
-    match model_running() {
-        Some(true) => {}
+/// The model container's labelled argv for a seat's server: the relay, or llama.cpp with the
+/// seat's settings or the fixed ones.
+fn model_container_argv(env: &Env, home: &Path, server: Option<&Server>) -> Vec<String> {
+    match server {
+        Some(Server::Relay { upstream }) => {
+            let key = env.relay_key.clone().unwrap_or_default();
+            labelled(relay_argv(upstream, &key, &home.join(RELAY_FILE)), "relay")
+        }
+        llama => {
+            let model = env.model_file.clone().unwrap_or_default();
+            let settings = match llama {
+                Some(Server::Llama { args, env: vars }) => Some((args.as_slice(), vars.as_slice())),
+                _ => None,
+            };
+            labelled(llama_argv(&model, settings), "llama")
+        }
+    }
+}
+
+/// Starts the model container for the seat's server unless one with the same settings is
+/// running, held awake for its life, and waits for its health. A container with other
+/// settings, or one that does not run, is removed first. A model that does not start, stops,
+/// or never answers in time is [`MODEL_FAILED`], and a sick one is stopped.
+fn model_up(env: &Env, home: &Path, server: Option<&Server>) -> Result<(), u8> {
+    let argv = model_container_argv(env, home, server);
+    let settings = settings_label(&argv).unwrap_or_default().to_string();
+    match model_inspect() {
+        Some(state) if keeps(&state, &settings) => {}
         state => {
             if state.is_some() {
                 let _ = docker(&["rm", "-f", MODEL_CONTAINER]);
             }
-            let Some(model) = env.model_file.as_deref().filter(|m| m.is_file()) else {
-                note("AF_REMOTE_MODEL_FILE is not a file");
-                return Err(MODEL_FAILED);
-            };
-            let argv = model_argv(model);
-            let args: Vec<&str> = argv.iter().map(String::as_str).collect();
-            if !docker_ok(&args) {
-                note("the model container did not start");
-                return Err(MODEL_FAILED);
-            }
+            start_model(env, home, server, &argv)?;
             // The model's life: `docker wait` returns when the container stops.
             let mut hold = inhibit("line G's model is up");
             hold.extend(["docker".to_string(), "wait".to_string(), MODEL_CONTAINER.to_string()]);
@@ -454,6 +828,44 @@ fn model_up(env: &Env) -> Result<(), u8> {
             Err(MODEL_FAILED)
         }
     }
+}
+
+/// Starts the model container from `argv`: the relay with its script written to the helper's
+/// home and joined to the `bridge` network to reach its upstream, or llama.cpp on the model file.
+fn start_model(env: &Env, home: &Path, server: Option<&Server>, argv: &[String]) -> Result<(), u8> {
+    let relay = matches!(server, Some(Server::Relay { .. }));
+    if relay {
+        if !env.relay_key.as_deref().is_some_and(Path::is_file) {
+            note(&format!("the relay's key file $HOME/{RELAY_KEY} is not a file"));
+            return Err(MODEL_FAILED);
+        }
+        if let Err(e) = fs::write(home.join(RELAY_FILE), RELAY_JS) {
+            note(&format!("the relay script could not be written: {e}"));
+            return Err(MODEL_FAILED);
+        }
+    } else if !env.model_file.as_deref().is_some_and(Path::is_file) {
+        note("AF_REMOTE_MODEL_FILE is not a file");
+        return Err(MODEL_FAILED);
+    }
+    for cmd in start_commands(argv, relay) {
+        let args: Vec<&str> = cmd.iter().map(String::as_str).collect();
+        if !docker_ok(&args) {
+            note(&format!("the model container did not start: docker {} failed", args.iter().take(2).copied().collect::<Vec<_>>().join(" ")));
+            let _ = docker(&["rm", "-f", MODEL_CONTAINER]);
+            return Err(MODEL_FAILED);
+        }
+    }
+    Ok(())
+}
+
+/// The `docker` commands that start the model container from its labelled `argv`: the run, and
+/// for the relay, joining the `bridge` network, by which it reaches its upstream.
+pub fn start_commands(argv: &[String], relay: bool) -> Vec<Vec<String>> {
+    let mut cmds = vec![argv.to_vec()];
+    if relay {
+        cmds.push(["network", "connect", "bridge", MODEL_CONTAINER].map(String::from).to_vec());
+    }
+    cmds
 }
 
 /// What one look at the model finds.
@@ -521,7 +933,7 @@ pub fn rig_deadline(start: Instant, wall_seconds: u64) -> Instant {
 }
 
 /// Runs the rig's container, held awake, copying its events to standard output as they come.
-fn rig(dir: &Path, seat: &SeatFile, appended: bool) -> u8 {
+fn rig(dir: &Path, seat: &Seat, appended: bool) -> u8 {
     let prompt = match fs::read(dir.join("prompt.md")) {
         Ok(p) => p,
         Err(e) => {
@@ -533,6 +945,7 @@ fn rig(dir: &Path, seat: &SeatFile, appended: bool) -> u8 {
     argv.push("docker".into());
     argv.extend(rig_argv(dir, seat, appended));
     let parent = std::os::unix::process::parent_id();
+    let seat = &seat.file;
     let deadline = rig_deadline(Instant::now(), seat.wall_seconds);
     let mut child: Child =
         match Command::new(&argv[0]).args(&argv[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn() {
@@ -766,7 +1179,8 @@ fn versions(env: &Env, home: &Path) -> u8 {
             return FAILED;
         }
     };
-    let v = Versions { omp, llama_image: LLAMA_IMAGE.to_string(), model_sha256: sha };
+    let server = model_inspect().as_ref().and_then(server_kind);
+    let v = Versions { omp, llama_image: LLAMA_IMAGE.to_string(), model_sha256: sha, server };
     let text = v.render();
     if Versions::parse(&text).is_none() {
         note("a version fails its pattern");
@@ -790,8 +1204,251 @@ mod tests {
         d
     }
 
-    fn seat(thinking: &str) -> SeatFile {
-        SeatFile { run: "seat-1".into(), model: MODEL_ALIAS.into(), thinking: thinking.into(), wall_seconds: 600 }
+    fn seat_file(thinking: &str) -> SeatFile {
+        SeatFile { run: "seat-1".into(), model: MODEL_ALIAS.into(), thinking: thinking.into(), wall_seconds: 600, server: None, omp: None }
+    }
+
+    fn seat(thinking: &str) -> Seat {
+        Seat::from_file(seat_file(thinking)).unwrap()
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn llama(args: &[&str], env: &[(&str, &str)]) -> Value {
+        let env: serde_json::Map<String, Value> = env.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+        json!({ "kind": "llama", "args": args, "env": env })
+    }
+
+    /// The refusal of `server`, which names `offender`.
+    fn server_refused(server: Value, offender: &str) {
+        let e = Server::parse(&server).expect_err(&format!("refused: {server}"));
+        assert!(e.contains(offender), "{e:?} names {offender:?}");
+    }
+
+    fn omp_refused(omp: Value, offender: &str) {
+        let e = OmpSettings::parse(&omp).expect_err(&format!("refused: {omp}"));
+        assert!(e.contains(offender), "{e:?} names {offender:?}");
+    }
+
+    #[test]
+    fn a_llama_server_takes_args_and_llama_arg_env_and_neither_is_needed() {
+        assert_eq!(Server::parse(&json!({ "kind": "llama" })), Ok(Server::Llama { args: vec![], env: vec![] }));
+        let s = Server::parse(&llama(&["--ctx-size", "32768"], &[("LLAMA_ARG_FLASH_ATTN", "on"), ("LLAMA_ARG_N_PARALLEL", "2")])).unwrap();
+        assert_eq!(
+            s,
+            Server::Llama {
+                args: strings(&["--ctx-size", "32768"]),
+                env: vec![("LLAMA_ARG_FLASH_ATTN".into(), "on".into()), ("LLAMA_ARG_N_PARALLEL".into(), "2".into())]
+            }
+        );
+        assert_eq!(s.kind(), "llama");
+        // TOML numbers and booleans are the variable's text.
+        let s = Server::parse(&json!({ "kind": "llama", "env": { "LLAMA_ARG_A": 2, "LLAMA_ARG_B": true, "LLAMA_ARG_C": 0.5 } })).unwrap();
+        assert_eq!(s, Server::Llama { args: vec![], env: vec![("LLAMA_ARG_A".into(), "2".into()), ("LLAMA_ARG_B".into(), "true".into()), ("LLAMA_ARG_C".into(), "0.5".into())] });
+    }
+
+    #[test]
+    fn a_llama_server_naming_a_flag_af_remote_owns_or_another_variable_is_refused() {
+        for flag in ["--model", "-m", "--host", "--port", "--api-key"] {
+            server_refused(llama(&["--jinja", flag, "x"], &[]), flag);
+            server_refused(llama(&[&format!("{flag}=x")], &[]), flag);
+        }
+        assert!(Server::parse(&llama(&["--models-dir", "--hostname", "--portal", "-mx", "--api-keys"], &[])).is_ok(), "only those flags");
+        for name in ["PATH", "CUDA_VISIBLE_DEVICES", "LLAMA_ARGS", "llama_arg_x", "LLAMA_ARG_", "LLAMA_ARG_a", "LLAMA_ARG_X Y"] {
+            server_refused(llama(&[], &[("LLAMA_ARG_OK", "1"), (name, "x")]), name);
+        }
+        server_refused(json!({ "kind": "llama", "args": ["--jinja", 5] }), "args");
+        server_refused(json!({ "kind": "llama", "args": "--jinja" }), "args");
+        server_refused(json!({ "kind": "llama", "args": ["a\u{0}b"] }), "args");
+        server_refused(json!({ "kind": "llama", "env": ["LLAMA_ARG_X"] }), "env");
+        server_refused(json!({ "kind": "llama", "env": { "LLAMA_ARG_X": ["a"] } }), "LLAMA_ARG_X");
+        server_refused(json!({ "kind": "llama", "env": { "LLAMA_ARG_X": "a\u{0}" } }), "LLAMA_ARG_X");
+        server_refused(json!({ "kind": "llama", "upstream": "http://h" }), "upstream");
+    }
+
+    #[test]
+    fn a_server_kind_is_llama_or_relay_and_a_relays_upstream_is_an_http_url() {
+        for kind in ["vllm", "Llama", "", "relay llama"] {
+            server_refused(json!({ "kind": kind, "upstream": "http://h:8000" }), "kind");
+        }
+        server_refused(json!({ "upstream": "http://h:8000" }), "kind");
+        server_refused(json!({ "kind": 1 }), "kind");
+        server_refused(json!("llama"), "server");
+        let r = Server::parse(&json!({ "kind": "relay", "upstream": "http://192.168.7.235:8000" })).unwrap();
+        assert_eq!((r.kind(), r), ("relay", Server::Relay { upstream: "http://192.168.7.235:8000".into() }));
+        for ok in ["http://upstream.test:8000/v1", "http://h", "http://[::1]:8000/"] {
+            assert!(Server::parse(&json!({ "kind": "relay", "upstream": ok })).is_ok(), "{ok}");
+        }
+        for url in ["ftp://upstream.test/v1", "upstream.test:8000", "file:///etc/passwd", "", "javascript:alert(1)", "http://", "http:///x", "http://h x", "https://h", "http://h/\n"] {
+            server_refused(json!({ "kind": "relay", "upstream": url }), "upstream");
+        }
+        server_refused(json!({ "kind": "relay" }), "upstream");
+        server_refused(json!({ "kind": "relay", "upstream": 8000 }), "upstream");
+        server_refused(json!({ "kind": "relay", "upstream": "http://h", "args": [] }), "args");
+    }
+
+    #[test]
+    fn omps_settings_are_a_window_a_cap_a_tool_list_and_an_overlay() {
+        let o = OmpSettings::parse(&json!({ "context_window": 65536, "max_tokens": 8192, "tools": ["read", "eval"], "overlay": { "edit": { "mode": "apply_patch" } } })).unwrap();
+        assert_eq!((o.context_window, o.max_tokens), (Some(65536), Some(8192)));
+        assert_eq!(o.tools, Some(strings(&["read", "eval"])));
+        assert_eq!(Value::Object(o.overlay), json!({ "edit": { "mode": "apply_patch" } }));
+        assert_eq!(OmpSettings::parse(&json!({})), Ok(OmpSettings::default()));
+        for tool in ["read", "edit", "write", "bash", "grep", "glob", "todo", "eval"] {
+            assert!(OmpSettings::parse(&json!({ "tools": [tool] })).is_ok(), "{tool}");
+        }
+        for tool in ["web_search", "task", "bogus", "fetch", "READ", ""] {
+            omp_refused(json!({ "tools": ["read", tool] }), &format!("{tool:?}"));
+        }
+        omp_refused(json!({ "tools": [] }), "tools");
+        omp_refused(json!({ "tools": "read" }), "tools");
+        omp_refused(json!({ "tools": [1] }), "tools");
+        for k in ["context_window", "max_tokens"] {
+            for bad in [json!(0), json!(-1), json!(1.5), json!("1")] {
+                omp_refused(json!({ k: bad }), k);
+            }
+        }
+        omp_refused(json!({ "thinking": "high" }), "thinking");
+        omp_refused(json!([]), "omp");
+    }
+
+    #[test]
+    fn an_overlay_sets_only_edit_and_compaction_with_plain_keys() {
+        assert!(OmpSettings::parse(&json!({ "overlay": { "edit": { "mode": "replace" }, "compaction": { "threshold": 0.5, "x": { "y_z-1": [1] } } } })).is_ok());
+        for section in ["tools", "model", "web"] {
+            omp_refused(json!({ "overlay": { "edit": { "mode": "replace" }, section: {} } }), section);
+        }
+        omp_refused(json!({ "overlay": { "edit": "replace" } }), "edit");
+        omp_refused(json!({ "overlay": "x" }), "overlay");
+        for key in ["a b", "a:b", "", "-a", "1a", "a\nb"] {
+            omp_refused(json!({ "overlay": { "compaction": { "nested": { key: 1 } } } }), &format!("{key:?}"));
+        }
+    }
+
+    #[test]
+    fn a_seat_is_checked_whole_from_its_seat_json() {
+        let file = SeatFile { server: Some(json!({ "kind": "relay", "upstream": "http://h" })), omp: Some(json!({ "max_tokens": 5 })), ..seat_file("high") };
+        let s = Seat::from_file(file.clone()).unwrap();
+        assert_eq!(s.server, Some(Server::Relay { upstream: "http://h".into() }));
+        assert_eq!(s.omp.max_tokens, Some(5));
+        assert_eq!(s.file, file);
+        assert!(Seat::from_file(SeatFile { server: Some(json!({ "kind": "x" })), ..seat_file("high") }).is_err());
+        assert!(Seat::from_file(SeatFile { omp: Some(json!({ "tools": ["task"] })), ..seat_file("high") }).is_err());
+        assert_eq!(seat("high").server, None);
+    }
+
+    #[test]
+    fn the_llama_container_has_its_own_flags_then_the_seats_args_or_the_fixed_settings() {
+        let m = Path::new("/m.gguf");
+        let fixed = llama_argv(m, None);
+        let image = fixed.iter().position(|a| a == LLAMA_IMAGE).unwrap();
+        assert_eq!(fixed[..image], strings(&["run", "-d", "--name", "af-llama", "--network", "af-g", "--gpus", "all", "--mount", "type=bind,src=/m.gguf,dst=/models/model.gguf,readonly"]));
+        assert_eq!(fixed[image + 1..image + 7], strings(&["--model", "/models/model.gguf", "--host", "0.0.0.0", "--port", "8080"]));
+        assert_eq!(fixed[image + 7..], FIXED_ARGS.map(String::from), "a seat without server: the runbook's settings");
+        let args = strings(&["--ctx-size", "32768", "--jinja"]);
+        let env = vec![("LLAMA_ARG_A".to_string(), "on".to_string()), ("LLAMA_ARG_B".to_string(), "2".to_string())];
+        let tuned = llama_argv(m, Some((&args, &env)));
+        let at = tuned.iter().position(|a| a == LLAMA_IMAGE).unwrap();
+        assert_eq!(tuned[..at].join(" "), format!("{} -e LLAMA_ARG_A=on -e LLAMA_ARG_B=2", fixed[..image].join(" ")));
+        assert_eq!(tuned[at + 1..at + 7], fixed[image + 1..image + 7], "the helper's own flags first");
+        assert_eq!(tuned[at + 7..], args, "then the seat's, in place of the fixed ones");
+        let bare = llama_argv(m, Some((&[], &[])));
+        assert!(bare.ends_with(&strings(&["--port", "8080"])), "{bare:?}");
+    }
+
+    #[test]
+    fn the_relay_runs_node_on_the_rig_image_with_the_key_file_and_the_upstream_and_no_gpu() {
+        let argv = relay_argv("http://h:8000", Path::new("/home/u/.config/llm/vllm.env"), Path::new("/af/relay.js"));
+        assert_eq!(
+            argv,
+            strings(&[
+                "run", "-d", "--name", "af-llama", "--network", "af-g", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--env-file", "/home/u/.config/llm/vllm.env", "-e", "UPSTREAM=http://h:8000",
+                "--mount", "type=bind,src=/af/relay.js,dst=/relay/relay.js,readonly", "af-puzzle:omp", "node", "/relay/relay.js",
+            ])
+        );
+        assert!(RELAY_JS.contains("process.env.UPSTREAM") && RELAY_JS.contains("process.env.VLLM_API_KEY"));
+        assert!(RELAY_JS.contains("Bearer ${key}") && RELAY_JS.contains(".listen(8080, \"0.0.0.0\")"));
+    }
+
+    #[test]
+    fn the_model_container_is_labelled_with_its_settings_hash_and_kind() {
+        let m = Path::new("/m.gguf");
+        let a = labelled(llama_argv(m, None), "llama");
+        assert_eq!(a[..2], strings(&["run", "-d"]));
+        assert_eq!(a[2..6], strings(&["--label", &format!("af.settings={}", settings_label(&a).unwrap()), "--label", "af.kind=llama"]));
+        assert_eq!(settings_label(&a).map(str::len), Some(64));
+        let unlabelled: Vec<String> = a[..2].iter().chain(&a[6..]).cloned().collect();
+        assert_eq!(unlabelled, llama_argv(m, None), "the labels are all that is added");
+        assert_eq!(settings_label(&a), settings_label(&labelled(llama_argv(m, None), "llama")), "the same settings, the same hash");
+        let args = strings(&["--jinja"]);
+        let other = labelled(llama_argv(m, Some((&args, &[]))), "llama");
+        assert_ne!(settings_label(&a), settings_label(&other));
+        let relay = labelled(relay_argv("http://h", Path::new("/k"), Path::new("/r")), "relay");
+        assert!(has_label(&relay, "af.kind=relay"), "{relay:?}");
+        assert_ne!(settings_label(&relay), settings_label(&labelled(relay_argv("http://g", Path::new("/k"), Path::new("/r")), "relay")));
+        assert_eq!(settings_label(&strings(&["run", "--label", "x=1"])), None);
+    }
+
+    #[test]
+    fn only_the_relay_joins_the_bridge_network_once_it_runs() {
+        let argv = strings(&["run", "-d", "--name", "af-llama"]);
+        assert_eq!(start_commands(&argv, false), vec![argv.clone()]);
+        assert_eq!(start_commands(&argv, true), vec![argv.clone(), strings(&["network", "connect", "bridge", "af-llama"])]);
+    }
+
+    fn has_label(argv: &[String], label: &str) -> bool {
+        argv.windows(2).any(|w| w[0] == "--label" && w[1] == label)
+    }
+
+    #[test]
+    fn the_model_containers_state_and_labels_come_from_docker_inspect() {
+        let state = model_state(r#"[{"State":{"Running":true},"Config":{"Labels":{"af.settings":"h1","af.kind":"relay","n":1}}}]"#).unwrap();
+        assert!(state.running);
+        assert_eq!(state.labels.as_ref().map(|l| l.len()), Some(2), "string labels only");
+        assert!(keeps(&state, "h1") && !keeps(&state, "h2"));
+        assert_eq!(server_kind(&state).as_deref(), Some("relay"));
+        // Docker gives null labels for a container started without any: other settings.
+        let none = model_state(r#"[{"State":{"Running":true},"Config":{"Labels":null}}]"#).unwrap();
+        assert_eq!(none.labels, Some(BTreeMap::new()));
+        assert!(!keeps(&none, "h1"));
+        assert_eq!(server_kind(&none).as_deref(), Some("llama"), "llama when it has no kind");
+        // An inspect without the container's config says nothing of its settings.
+        let unknown = model_state(r#"[{"State":{"Running":true}}]"#).unwrap();
+        assert_eq!(unknown.labels, None);
+        assert!(keeps(&unknown, "h1"));
+        let stopped = model_state(r#"[{"State":{"Running":false},"Config":{"Labels":{"af.settings":"h1"}}}]"#).unwrap();
+        assert!(!keeps(&stopped, "h1"));
+        assert_eq!(server_kind(&stopped), None, "no kind while it does not run");
+        assert_eq!(model_state("not json"), None);
+        assert_eq!(model_state("[]"), None);
+    }
+
+    #[test]
+    fn models_yml_holds_the_window_and_the_cap_only_when_the_seat_sets_them() {
+        let plain = models_yml(MODEL_ALIAS, &OmpSettings::default());
+        assert!(!plain.contains("contextWindow") && !plain.contains("maxTokens"), "{plain}");
+        let both = OmpSettings { context_window: Some(65536), max_tokens: Some(8192), ..OmpSettings::default() };
+        assert_eq!(models_yml(MODEL_ALIAS, &both), format!("{plain}        contextWindow: 65536\n        maxTokens: 8192\n"));
+        let one = OmpSettings { max_tokens: Some(4096), ..OmpSettings::default() };
+        assert_eq!(models_yml(MODEL_ALIAS, &one), format!("{plain}        maxTokens: 4096\n"));
+        let one = OmpSettings { context_window: Some(4096), ..OmpSettings::default() };
+        assert_eq!(models_yml(MODEL_ALIAS, &one), format!("{plain}        contextWindow: 4096\n"));
+    }
+
+    #[test]
+    fn an_overlay_merges_into_the_default_with_approval_mode_kept() {
+        assert_eq!(overlay_yml(&serde_json::Map::new()), OVERLAY, "no overlay: today's file");
+        let o = |v: Value| v.as_object().unwrap().clone();
+        let merged = overlay_yml(&o(json!({ "edit": { "mode": "apply_patch", "fuzz": 2 }, "compaction": { "enabled": true, "threshold": 0.5 } })));
+        assert_eq!(merged, "compaction:\n  enabled: true\n  threshold: 0.5\nedit:\n  fuzz: 2\n  mode: apply_patch\ntools:\n  approvalMode: yolo\n");
+        let kept = overlay_yml(&o(json!({ "compaction": { "threshold": 0.7 } })));
+        assert_eq!(kept, "compaction:\n  threshold: 0.7\nedit:\n  mode: replace\ntools:\n  approvalMode: yolo\n");
+        // A value YAML would read as something else is quoted, and nesting is kept.
+        let quoted = overlay_yml(&o(json!({ "compaction": { "a": "yes", "b": "1", "c": "two words", "d": [1, "x"], "e": { "f": null }, "g": {}, "h": "Off", "i": "" } })));
+        assert!(quoted.starts_with("compaction:\n  a: \"yes\"\n  b: \"1\"\n  c: \"two words\"\n  d: [1,\"x\"]\n  e:\n    f: null\n  g: {}\n  h: \"Off\"\n  i: \"\"\n"), "{quoted}");
     }
 
     fn entry(path: &str, file: Option<&str>) -> tar::Entry {
@@ -802,7 +1459,7 @@ mod tests {
     }
 
     fn good() -> Vec<tar::Entry> {
-        let s = seat("high").render().unwrap();
+        let s = seat("high").file.render().unwrap();
         vec![
             entry("seat.json", Some(&s)),
             entry("prompt.md", Some("p")),
@@ -836,6 +1493,21 @@ mod tests {
     }
 
     #[test]
+    fn a_seats_tool_list_replaces_the_default() {
+        let d = Path::new("/r");
+        assert!(has_pair(&rig_argv(d, &seat("high"), false), "--tools", OMP_TOOLS));
+        let mut s = seat("high");
+        s.omp.tools = Some(strings(&["read", "edit", "bash"]));
+        let argv = rig_argv(d, &s, false);
+        assert!(has_pair(&argv, "--tools", "read,edit,bash"), "{argv:?}");
+        assert_eq!(argv.iter().filter(|a| *a == "--tools").count(), 1);
+    }
+
+    fn has_pair(argv: &[String], flag: &str, value: &str) -> bool {
+        argv.windows(2).any(|w| w[0] == flag && w[1] == value)
+    }
+
+    #[test]
     fn the_rig_passes_the_adapters_and_thinking_only_when_there_are_any() {
         let d = Path::new("/r");
         let with = rig_argv(d, &seat("high"), true);
@@ -850,7 +1522,7 @@ mod tests {
 
     #[test]
     fn models_yml_declares_the_provider_on_the_internal_network() {
-        let y = models_yml(MODEL_ALIAS);
+        let y = models_yml(MODEL_ALIAS, &OmpSettings::default());
         assert!(y.contains("  \"llama\":\n    baseUrl: \"http://af-llama:8080/v1\"\n"), "{y}");
         assert!(y.contains("      - id: \"qwen3.6-35b-a3b-mtp\"\n"), "{y}");
         assert!(OVERLAY.contains("mode: replace") && OVERLAY.contains("approvalMode: yolo"));

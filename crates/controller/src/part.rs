@@ -629,6 +629,23 @@ pub fn part1_base(branches: &[&str], records: &[&str], day: u8, rigs: &[&str], r
     last_branch(branches, day, 1, rig, Some(newest))
 }
 
+/// The hold file under `$AF_HOME` (`~/af/HOLD` on dev): the lines to keep out of the run (B-65).
+pub const HOLD_FILE: &str = "HOLD";
+
+/// What a hold file's text names among `rigs`: the lines held, in the file's order and each
+/// once, and the names `rigs` does not hold. One rig name per line, trimmed; a blank line and a
+/// line starting with `#` name nothing.
+pub fn held_lines(text: &str, rigs: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut held, mut unknown) = (Vec::new(), Vec::new());
+    for name in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let list = if rigs.iter().any(|r| r == name) { &mut held } else { &mut unknown };
+        if !list.iter().any(|n: &String| n == name) {
+            list.push(name.to_string());
+        }
+    }
+    (held, unknown)
+}
+
 #[cfg(test)]
 mod plan_tests {
     use super::*;
@@ -1260,5 +1277,33 @@ mod vote_tests {
         assert!(live.stuck);
         let mut rerun = spent(answered(&seats));
         assert_eq!(plan_failure_with(&mut rerun, true), FailureStep::Idle);
+    }
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+
+    fn rigs() -> Vec<String> {
+        ["rig-a", "rig-b", "rig-c"].iter().map(|r| r.to_string()).collect()
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_hold_file_names_one_line_per_line_and_skips_comments_and_blanks() {
+        assert_eq!(held_lines("rig-b\n", &rigs()), (strings(&["rig-b"]), vec![]));
+        let text = "# rig-a would be held if comments counted\n\n  # rig-c\n  rig-c  \nrig-b\n\n\t\nrig-c\n# end";
+        assert_eq!(held_lines(text, &rigs()), (strings(&["rig-c", "rig-b"]), vec![]), "trimmed, in order, each once");
+        assert_eq!(held_lines("", &rigs()), (vec![], vec![]));
+        assert_eq!(held_lines("rig-a\r\nrig-b", &rigs()), (strings(&["rig-a", "rig-b"]), vec![]), "CRLF and no final newline");
+    }
+
+    #[test]
+    fn a_name_the_rig_config_does_not_hold_is_unknown() {
+        assert_eq!(held_lines("rig-z\nrig-b\nrig-z\nRIG-A\n", &rigs()), (strings(&["rig-b"]), strings(&["rig-z", "RIG-A"])));
+        assert_eq!(held_lines("rig-b # why\n", &rigs()), (vec![], strings(&["rig-b # why"])), "a comment is a line of its own");
     }
 }

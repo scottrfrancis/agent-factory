@@ -1,0 +1,11 @@
+{
+  rigs = {
+    rig-a = { harness = "claude-code", model = "claude-opus-5-5", provider = "anthropic" },
+    rig-b = { harness = "pi", model = "claude-opus-5-5", provider = "anthropic" },
+    rig-c = { harness = "pi", model = "coder", provider = "litellm" },
+    rig-d = { harness = "claude-code", model = "coder", provider = "litellm" },
+    rig-e = { harness = "pi", model = "kimi-k3", provider = "litellm" },
+    rig-f = { harness = "codex", model = "glm-5.4", provider = "litellm" },
+    rig-g = { harness = "omp", model = "workhorse", provider = "llama", host = "bladerunner" },
+  },
+}

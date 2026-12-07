@@ -34,6 +34,11 @@
 //! A rerun whose issue carries `rig:<name>` labels (B-56) seats only the rigs
 //! they name, takes the part's suite from its newest earlier run in place of
 //! the validator's, and starts no explainer.
+//!
+//! The hold file `$AF_HOME/HOLD` (B-65) names lines to keep out of the run. It
+//! is read each time a part's seats are planned, so a line it names gets no
+//! seat on a part that starts while it does, and `<rig> held` is logged for the
+//! part. A rerun limited to named lines seats them even when held.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -485,6 +490,9 @@ struct Seat {
     appended: Option<String>,
     /// The model's `thinking` setting for the harness, which the remote runner sends in `seat.json`.
     thinking: Option<String>,
+    /// The model's `[server]` table and `[omp]` keys, which the remote runner sends in `seat.json`.
+    server: Option<Value>,
+    omp: Option<Value>,
 }
 
 /// One round's directories, the data repo cloned at main with its base
@@ -623,6 +631,7 @@ impl Part<'_> {
 
         let mut state = PartState::from_json(&fs::read_to_string(self.state_path()).unwrap_or_default());
         let mut plan = self.plan(&thread, &state);
+        self.skip_held(&mut plan);
         if self.skip_budget_out(&mut plan, &mut state) {
             self.save(&state)?;
         }
@@ -688,6 +697,30 @@ impl Part<'_> {
             plan.validator = false;
         }
         plan
+    }
+
+    /// Takes out of `plan` each line the hold file names (B-65), logging
+    /// `<rig> held` for each, and logs and ignores a name the rig config does
+    /// not hold. Nothing is recorded, so the line is seated again on a part
+    /// planned once its name is gone. A rerun limited to named lines holds
+    /// nothing: naming them is the choice to run them.
+    fn skip_held(&self, plan: &mut PartPlan) {
+        if self.named.is_some() {
+            return;
+        }
+        let Ok(text) = fs::read_to_string(self.cfg.home.join(controller::HOLD_FILE)) else { return };
+        let rigs: Vec<String> = self.rigs.rigs.iter().map(|r| r.name.clone()).collect();
+        let (held, unknown) = controller::held_lines(&text, &rigs);
+        for name in &unknown {
+            log(self.cfg, &format!("{}: the hold file names {name:?}, which config/rigs.toml does not hold: ignored", self.item()));
+        }
+        plan.solvers.retain(|s| {
+            let keep = !held.contains(&s.rig);
+            if !keep {
+                log(self.cfg, &format!("{}: {} held", self.item(), s.rig));
+            }
+            keep
+        });
     }
 
     /// Takes out of `plan` each seat whose proxy key has less than $0.50
@@ -954,6 +987,7 @@ impl Part<'_> {
                             let mut first = true;
                             let r = RemoteRunner::for_run(&seat.run_dir, target.clone())
                                 .with_layers(seat.appended.clone(), seat.thinking.clone())
+                                .with_settings(seat.server.clone(), seat.omp.clone())
                                 .run_observed(&spec, &limits, &mut |line| {
                                     let mut t = lock();
                                     if std::mem::take(&mut first) {
@@ -1236,6 +1270,8 @@ impl Part<'_> {
                 remote: None,
                 appended: None,
                 thinking: None,
+                server: None,
+                omp: None,
             };
             let failed = examples_failed(&state.rigs.get(&name).map(|s| s.failed.clone()).unwrap_or_default());
             let verdict = match self.comment_consensus(&seat, None, ctx, gh, &answer, &failed) {
@@ -1611,6 +1647,8 @@ impl Part<'_> {
                 .find(|(k, _)| k == "thinking")
                 .and_then(|(_, v)| v.as_str())
                 .map(str::to_string),
+            server: layers.server.clone(),
+            omp: layers.omp.clone(),
         })
     }
 
@@ -2526,7 +2564,7 @@ mod tests {
 
     #[test]
     fn a_dropout_row_says_why_and_holds_no_measures() {
-        let versions = remote::Versions { omp: "omp/19.1.1".into(), llama_image: remote::LLAMA_IMAGE.into(), model_sha256: "a".repeat(64) };
+        let versions = remote::Versions { omp: "omp/19.1.1".into(), llama_image: remote::LLAMA_IMAGE.into(), model_sha256: "a".repeat(64), server: None };
         let mut row = json!({ "tokens_input": 9, "tool_calls": 2, "model_seconds": 1.5, "answer": "42", "wall_seconds": 3.0 });
         let ran = RemoteFacts { versions: Some(versions.clone()), container_wall_seconds: Some(42.5), dropout: None };
         remote_fields(&mut row, &ran);
