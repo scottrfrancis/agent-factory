@@ -696,17 +696,33 @@ fn a_lone_answer_that_fails_an_example_is_not_commented() {
 }
 
 #[test]
-fn a_suite_passing_answer_is_recorded_as_the_suite_with_no_failed_example() {
+fn a_suite_passing_answer_two_lines_print_is_recorded_as_consensus_with_no_failed_example() {
     let mut w = World::new("suite-path");
+    puzzle_issue_open(&mut w);
+    behave(&w, "rig-a", DOUBLE);
+    behave(&w, "rig-b", DOUBLE);
+    behave(&w, "rig-c", CRASH_ON_REAL);
+    w.run_ok(&[]);
+    assert_eq!(commented_rigs(&w), ["rig-a", "rig-b"]);
+    for rig in ["rig-a", "rig-b"] {
+        let row = committed_row_of(&w, rig);
+        assert_eq!(row["gate_path"], "consensus", "{row}");
+        assert_eq!(row["failed_examples"].as_array().map(Vec::len), Some(0), "{row}");
+    }
+}
+
+#[test]
+fn a_lone_suite_passing_answer_is_not_commented_and_its_row_says_it_waits_for_a_second_line() {
+    let mut w = World::new("suite-alone");
     puzzle_issue_open(&mut w);
     behave(&w, "rig-a", DOUBLE);
     constant(&w, "rig-b", "7");
     behave(&w, "rig-c", CRASH_ON_REAL);
     w.run_ok(&[]);
-    assert_eq!(commented_rigs(&w), ["rig-a"]);
+    assert!(commented_rigs(&w).is_empty(), "{:?}", w.new_results());
     let row = committed_row_of(&w, "rig-a");
-    assert_eq!(row["gate_path"], "suite", "{row}");
     assert_eq!(row["failed_examples"].as_array().map(Vec::len), Some(0), "{row}");
+    assert!(row["verdict"].as_str().unwrap_or("").contains("passed the suite; waits for a second line"), "{row}");
 }
 
 #[test]

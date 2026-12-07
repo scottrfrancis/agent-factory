@@ -55,6 +55,7 @@ const WALL: u64 = 900;
 const RIGS_TOML: &str = r#"{
   rigs = {
     rig-a = { harness = "claude-code", model = "claude-opus-5-5", provider = "anthropic" },
+    rig-d = { harness = "pi", model = "claude-opus-5-5", provider = "anthropic" },
     rig-g = { harness = "omp", model = "qwen3.6-35b-a3b-mtp", provider = "llama", host = "bladerunner" },
   },
 }"#;
@@ -171,7 +172,7 @@ impl World {
         fs::write(
             home.join(".config/agent-factory/env"),
             format!(
-                "LITELLM_KEY_VALIDATOR=key-validator\nLITELLM_KEY_RIG_A=key-rig-a\nAF_REMOTE_KEY={}\nAF_REMOTE_HOST={HOST}\n",
+                "LITELLM_KEY_VALIDATOR=key-validator\nLITELLM_KEY_RIG_A=key-rig-a\nLITELLM_KEY_RIG_D=key-rig-d\nAF_REMOTE_KEY={}\nAF_REMOTE_HOST={HOST}\n",
                 key.display()
             ),
         )
@@ -562,6 +563,7 @@ fn dropout(name: &str, reason: &str, setup: impl Fn(&World)) {
 
     assert!(!w.af.join("STOP").exists(), "a dropout never writes STOP");
     let results = w.results(12);
+    // B-59: rig-d prints rig-a's answer (the fake docker makes only rig-b wrong), so the two are commented while G is out.
     assert!(results.iter().all(|r| r.rig != "rig-g"), "G sent no result: {results:?}");
     assert!(results.iter().any(|r| r.rig == "rig-a" && r.answer.as_deref() == Some("42")), "the other line finishes: {results:?}");
     let a = w.row("rig-a", 12);

@@ -832,7 +832,8 @@ fn the_puzzles_own_fields_stay_beside_the_records() {
     let w = world();
     for r in [first_row(w, "rig-a"), committed_row(w, "rig-a")] {
         assert_eq!(r["kind"], "puzzle");
-        assert_eq!(r["gate_path"], "suite");
+        // B-59: rig-a, rig-b, rig-c and rig-d print the same answer, so every line goes by consensus.
+        assert_eq!(r["gate_path"], "consensus");
         assert_eq!(r["failed_examples"], json!([]));
         assert!(r["red_first"].is_boolean() && r["plan_first"].is_boolean(), "{r}");
         assert_eq!(r["principle"], "doubling");
@@ -845,7 +846,8 @@ fn the_puzzles_own_fields_stay_beside_the_records() {
 fn a_rig_that_failed_the_examples_keeps_them_beside_a_full_record() {
     let r = first_row(world(), "rig-d");
     assert_full_record(&r);
-    assert!(r["gate_path"].is_null(), "{r}");
+    // B-59: rig-d's answer agrees with rig-a's, so it goes by consensus though it fails the examples.
+    assert_eq!(r["gate_path"], "consensus", "{r}");
     assert!(r["failed_examples"].as_array().is_some_and(|a| !a.is_empty()), "{r}");
     assert_eq!(r["red_first"], json!(false));
 }
