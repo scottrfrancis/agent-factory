@@ -375,7 +375,7 @@ impl World {
 
     /// The files the PR branch adds to the public `main`, sorted.
     fn pr_files(&self, day: u8) -> Vec<String> {
-        let branch = format!("publish/day-{day:02}");
+        let branch = format!("publish/day-{day:02}-full");
         let mut v: Vec<String> =
             git(&self.public_bare, &["diff", "--name-only", "main", &branch])
                 .lines()
@@ -386,7 +386,7 @@ impl World {
     }
 
     fn pr_file(&self, day: u8, path: &str) -> String {
-        git(&self.public_bare, &["show", &format!("publish/day-{day:02}:{path}")])
+        git(&self.public_bare, &["show", &format!("publish/day-{day:02}-full:{path}")])
     }
 
     fn seed_data(&self, path: &str, text: &str, msg: &str) {
@@ -404,7 +404,7 @@ fn pr_list(day: u8) -> Vec<String> {
         "--state",
         "all",
         "--head",
-        &format!("publish/day-{day:02}"),
+        &format!("publish/day-{day:02}-full"),
         "--json",
         "state",
         "--jq",
@@ -424,7 +424,7 @@ fn pr_create(day: u8) -> Vec<String> {
         "--base",
         "main",
         "--head",
-        &format!("publish/day-{day:02}"),
+        &format!("publish/day-{day:02}-full"),
         "--title",
         &format!("publish: day {day} solutions and scoreboard"),
         "--body-file",

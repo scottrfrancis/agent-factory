@@ -25,14 +25,14 @@
 //!   is older than issue 11, run 9 older than run 10). A record with a null answer is not
 //!   right. A rerun's record counts like a live run's. Other ledger lines (`done D P step`,
 //!   build lines) are ignored. A line passes the day when it is right on both parts.
-//! * The public PR: branch `publish/day-DD`, one commit on the public `main`, adding exactly
+//! * The public PR: branch `publish/day-DD-full`, one commit on the public `main`, adding exactly
 //!   `2026/day-DD/scoreboard.md` and, for each passing named line, every `src/` directory
 //!   under `2026/rigs/<rig>/day-DD/` on the data repo's `main`, file for file, at
 //!   `2026/day-DD/<rig>/<path below the crate>`. Nothing under `vendor/` or `target/`, no
 //!   `tests/`, `Cargo.toml`, `Cargo.lock`, `PLAN.md`, `TRANSCRIPT.md` or input. `gh` is called
 //!   exactly twice: `pr list --repo scottrfrancis/agent-factory --state all --head
-//!   publish/day-DD --json state --jq '.[].state'`, then `pr create --repo
-//!   scottrfrancis/agent-factory --base main --head publish/day-DD --title "publish: day D
+//!   publish/day-DD-full --json state --jq '.[].state'`, then `pr create --repo
+//!   scottrfrancis/agent-factory --base main --head publish/day-DD-full --title "publish: day D
 //!   solutions and scoreboard" --body-file -` with the body on standard input.
 //! * The public scoreboard lists, for every rig with records that day (named or not), its
 //!   newest run on each part: one line holding the rig, the run's wall seconds, tokens
@@ -450,7 +450,7 @@ impl World {
 
     /// The files the PR branch adds to the public `main`, sorted.
     fn pr_files(&self, day: u8) -> Vec<String> {
-        let branch = format!("publish/day-{day:02}");
+        let branch = format!("publish/day-{day:02}-full");
         let mut v: Vec<String> =
             git(&self.public_bare, &["diff", "--name-only", "main", &branch])
                 .lines()
@@ -461,7 +461,7 @@ impl World {
     }
 
     fn pr_file(&self, day: u8, path: &str) -> String {
-        git(&self.public_bare, &["show", &format!("publish/day-{day:02}:{path}")])
+        git(&self.public_bare, &["show", &format!("publish/day-{day:02}-full:{path}")])
     }
 
     fn seed_data(&self, path: &str, text: &str, msg: &str) {
@@ -479,7 +479,7 @@ fn pr_list(day: u8) -> Vec<String> {
         "--state",
         "all",
         "--head",
-        &format!("publish/day-{day:02}"),
+        &format!("publish/day-{day:02}-full"),
         "--json",
         "state",
         "--jq",
@@ -499,7 +499,7 @@ fn pr_create(day: u8) -> Vec<String> {
         "--base",
         "main",
         "--head",
-        &format!("publish/day-{day:02}"),
+        &format!("publish/day-{day:02}-full"),
         "--title",
         &format!("publish: day {day} solutions and scoreboard"),
         "--body-file",
@@ -603,7 +603,7 @@ fn a_workspace_crate_has_every_src_copied_at_its_path_and_nothing_else() {
     assert_eq!(w.pr_file(5, "2026/day-05/rig-b/solve/src/bin/extra.rs"), "fn main() {}");
     // One commit on the public main, and the public main itself is untouched.
     assert_eq!(w.public_main(), before);
-    assert_eq!(git(&w.public_bare, &["rev-list", "--count", "main..publish/day-05"]), "1");
+    assert_eq!(git(&w.public_bare, &["rev-list", "--count", "main..publish/day-05-full"]), "1");
 }
 
 #[test]
@@ -725,7 +725,7 @@ fn the_nightly_run_publishes_only_the_day_just_ended() {
     // Day 4 is over and unpublished too (and has passing lines). The nightly run leaves it.
     let o = w.run(&[], nightly_day5());
     assert_opened(&w, &o, 5);
-    assert_eq!(w.public_branches(), vec!["main".to_string(), "publish/day-05".to_string()]);
+    assert_eq!(w.public_branches(), vec!["main".to_string(), "publish/day-05-full".to_string()]);
 }
 
 #[test]
@@ -745,7 +745,7 @@ fn the_nightly_run_before_the_first_day_is_over_says_day_not_over() {
 #[test]
 fn the_nightly_run_answers_already_exists_when_the_days_pr_exists() {
     let w = World::new("nightly-exists");
-    w.set_existing("publish/day-05");
+    w.set_existing("publish/day-05-full");
     let before = w.public_main();
     let o = w.run(&[], nightly_day5());
     assert_eq!(o.stdout, "already-exists\n", "stderr: {}", o.stderr);
@@ -768,7 +768,7 @@ fn backfill_publishes_a_past_day_that_is_over() {
     let o = w.run(&["backfill", "04"], late);
     assert_opened(&w, &o, 4);
     assert_eq!(w.pr_files(4), src_files(4, &["rig-a", "rig-b"]));
-    assert_eq!(w.public_branches(), vec!["main".to_string(), "publish/day-04".to_string()]);
+    assert_eq!(w.public_branches(), vec!["main".to_string(), "publish/day-04-full".to_string()]);
     let board = w.pr_file(4, "2026/day-04/scoreboard.md");
     assert!(board.contains("3101") && board.contains("3202"), "{board}");
     for a in [D4P1, D4P2] {
@@ -785,12 +785,12 @@ fn backfill_takes_the_day_with_or_without_a_leading_zero() {
     assert_opened(&w, &o, 5);
     assert_eq!(w.pr_files(5), src_files(5, &["rig-a", "rig-b"]));
     // The same day in the other form finds its PR (the fake gh knows the branch).
-    w.set_existing("publish/day-05");
+    w.set_existing("publish/day-05-full");
     let o2 = w.run(&["backfill", "05"], late);
     assert_eq!(o2.stdout, "already-exists\n", "stderr: {}", o2.stderr);
     let o3 = w.run(&["backfill", "4"], late);
     assert_eq!(o3.stdout, "opened\n", "stderr: {}", o3.stderr);
-    assert!(w.public_branches().contains(&"publish/day-04".to_string()));
+    assert!(w.public_branches().contains(&"publish/day-04-full".to_string()));
 }
 
 #[test]
@@ -848,7 +848,7 @@ fn backfill_takes_only_a_day_from_1_to_25_and_anything_else_is_usage() {
 #[test]
 fn backfill_answers_already_exists_for_a_day_whose_pr_exists() {
     let w = World::new("backfill-exists");
-    w.set_existing("publish/day-04");
+    w.set_existing("publish/day-04-full");
     let before = w.public_main();
     let o = w.run(&["backfill", "04"], dec(28, 12, 0));
     assert_eq!(o.stdout, "already-exists\n", "stderr: {}", o.stderr);

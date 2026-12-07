@@ -2,14 +2,14 @@
 //! again (docs/plan.md#publish). Every page, input line and source below is made up. The
 //! harness is that of `b62_no_examples.rs`, copied here, with a fake `gh` that answers
 //! `pr list` from a per-test file, `states` in the fake's call directory: each line is
-//! `HEAD STATE` (for example `publish/day-05 CLOSED`), and the fake prints the second field of
+//! `HEAD STATE` (for example `publish/day-05-full CLOSED`), and the fake prints the second field of
 //! every line whose first field is the `--head` argument asked for, one per line. No line, or
 //! no file, prints nothing.
 //!
 //! Interfaces these tests fix:
 //!
 //! * The existence check runs `gh pr list --repo scottrfrancis/agent-factory --state all
-//!   --head publish/day-DD --json state --jq .[].state`, argument for argument (`.[].state` is
+//!   --head publish/day-DD-full --json state --jq .[].state`, argument for argument (`.[].state` is
 //!   one argument).
 //! * Its output is one state per line. Blank output means no PR. A line that reads `OPEN` or
 //!   `MERGED` makes the day `already-exists` (exit 0, no `pr create`). A day whose lines all
@@ -349,7 +349,7 @@ impl World {
 
     /// The files the PR branch adds to the public `main`, sorted.
     fn pr_files(&self, day: u8) -> Vec<String> {
-        let branch = format!("publish/day-{day:02}");
+        let branch = format!("publish/day-{day:02}-full");
         let mut v: Vec<String> = git(&self.public_bare, &["diff", "--name-only", "main", &branch])
             .lines()
             .map(String::from)
@@ -363,7 +363,7 @@ impl World {
         let out = Command::new("git")
             .arg("-C")
             .arg(&self.public_bare)
-            .args(["show", &format!("publish/day-{day:02}:{path}")])
+            .args(["show", &format!("publish/day-{day:02}-full:{path}")])
             .output()
             .expect("git starts");
         assert!(out.status.success(), "no {path} in the PR: {}", String::from_utf8_lossy(&out.stderr));
@@ -385,7 +385,7 @@ fn pr_list(day: u8) -> Vec<String> {
         "--state",
         "all",
         "--head",
-        &format!("publish/day-{day:02}"),
+        &format!("publish/day-{day:02}-full"),
         "--json",
         "state",
         "--jq",
@@ -405,7 +405,7 @@ fn pr_create(day: u8) -> Vec<String> {
         "--base",
         "main",
         "--head",
-        &format!("publish/day-{day:02}"),
+        &format!("publish/day-{day:02}-full"),
         "--title",
         &format!("publish: day {day} solutions and scoreboard"),
         "--body-file",
@@ -502,56 +502,56 @@ fn the_pr_list_call_is_pinned_argument_for_argument() {
 
 #[test]
 fn a_day_whose_only_pr_is_closed_is_published_as_opened() {
-    let (w, o, _, _) = run_with("closed-only", &["publish/day-05 CLOSED"]);
+    let (w, o, _, _) = run_with("closed-only", &["publish/day-05-full CLOSED"]);
     assert_opened(&w, &o, 5);
     assert_eq!(w.pr_files(5), src_files(5, &["rig-a", "rig-b"]));
 }
 
 #[test]
 fn several_closed_prs_are_published_as_opened() {
-    let (w, o, _, _) = run_with("closed-twice", &["publish/day-05 CLOSED", "publish/day-05 CLOSED"]);
+    let (w, o, _, _) = run_with("closed-twice", &["publish/day-05-full CLOSED", "publish/day-05-full CLOSED"]);
     assert_opened(&w, &o, 5);
 }
 
 #[test]
 fn a_day_with_no_pr_is_published_as_opened() {
-    let (w, o, _, _) = run_with("none", &["publish/day-04 OPEN", "publish/day-06 MERGED"]);
+    let (w, o, _, _) = run_with("none", &["publish/day-04-full OPEN", "publish/day-06-full MERGED"]);
     assert_opened(&w, &o, 5);
 }
 
 #[test]
 fn a_day_with_an_open_pr_is_already_exists() {
-    let (w, o, public_before, _) = run_with("open", &["publish/day-05 OPEN"]);
+    let (w, o, public_before, _) = run_with("open", &["publish/day-05-full OPEN"]);
     assert_already_exists(&w, &o, &public_before);
 }
 
 #[test]
 fn a_day_with_a_merged_pr_is_already_exists() {
-    let (w, o, public_before, _) = run_with("merged", &["publish/day-05 MERGED"]);
+    let (w, o, public_before, _) = run_with("merged", &["publish/day-05-full MERGED"]);
     assert_already_exists(&w, &o, &public_before);
 }
 
 #[test]
 fn a_closed_pr_beside_a_merged_one_is_already_exists_in_either_order() {
     let (w, o, public_before, _) =
-        run_with("closed-merged", &["publish/day-05 CLOSED", "publish/day-05 MERGED"]);
+        run_with("closed-merged", &["publish/day-05-full CLOSED", "publish/day-05-full MERGED"]);
     assert_already_exists(&w, &o, &public_before);
     let (w, o, public_before, _) =
-        run_with("merged-closed", &["publish/day-05 MERGED", "publish/day-05 CLOSED"]);
+        run_with("merged-closed", &["publish/day-05-full MERGED", "publish/day-05-full CLOSED"]);
     assert_already_exists(&w, &o, &public_before);
 }
 
 #[test]
 fn a_closed_pr_beside_an_open_one_is_already_exists() {
     let (w, o, public_before, _) =
-        run_with("closed-open", &["publish/day-05 CLOSED", "publish/day-05 OPEN"]);
+        run_with("closed-open", &["publish/day-05-full CLOSED", "publish/day-05-full OPEN"]);
     assert_already_exists(&w, &o, &public_before);
 }
 
 #[test]
 fn an_unexpected_state_word_fails_with_nothing_published() {
     for (i, word) in ["DRAFT", "garbage"].iter().enumerate() {
-        let line = format!("publish/day-05 {word}");
+        let line = format!("publish/day-05-full {word}");
         let (w, o, public_before, data_before) = run_with(&format!("odd-{i}"), &[&line]);
         assert_unexpected_fails(&w, &o, &public_before, &data_before);
     }
@@ -560,20 +560,20 @@ fn an_unexpected_state_word_fails_with_nothing_published() {
 #[test]
 fn an_unexpected_word_beside_a_closed_pr_fails_and_beside_an_open_one_still_fails() {
     let (w, o, public_before, data_before) =
-        run_with("closed-odd", &["publish/day-05 CLOSED", "publish/day-05 DRAFT"]);
+        run_with("closed-odd", &["publish/day-05-full CLOSED", "publish/day-05-full DRAFT"]);
     assert_unexpected_fails(&w, &o, &public_before, &data_before);
     let (w, o, public_before, data_before) =
-        run_with("open-odd", &["publish/day-05 OPEN", "publish/day-05 garbage"]);
+        run_with("open-odd", &["publish/day-05-full OPEN", "publish/day-05-full garbage"]);
     assert_unexpected_fails(&w, &o, &public_before, &data_before);
 }
 
 #[test]
 fn a_closed_day_published_again_then_reads_as_already_exists_once_open() {
-    let (w, o, _, _) = run_with("again", &["publish/day-05 CLOSED"]);
+    let (w, o, _, _) = run_with("again", &["publish/day-05-full CLOSED"]);
     assert_opened(&w, &o, 5);
     // The closed PR's branch is deleted by hand before a day is published again, so the
     // second run, with the new PR open beside the closed one, only reports.
-    w.states(&["publish/day-05 CLOSED", "publish/day-05 OPEN"]);
+    w.states(&["publish/day-05-full CLOSED", "publish/day-05-full OPEN"]);
     let o = w.run(&["backfill", "5"], after_day5());
     assert_eq!(o.stdout, "already-exists\n", "stderr: {}", o.stderr);
     assert_eq!(o.code, 0);
