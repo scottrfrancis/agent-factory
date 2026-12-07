@@ -1260,6 +1260,17 @@ fn a_lone_round_1_passer_is_commented_with_a_consensus_row_when_another_line_pri
     assert!(b.branch.ends_with("-r2"), "rig-b is commented from its round-2 seat: {}", b.branch);
     assert_consensus_row(&w, "rig-a");
     assert_consensus_row(&w, "rig-b");
+    // The pass that joins rig-a also writes rig-a's row for the consensus in the factory's own
+    // records, from its round-1 run (hand edit, B-59 mutation report).
+    let joined: Vec<_> = puzzle_rows(&w)
+        .into_iter()
+        .filter(|r| r["rig"] == "rig-a" && r["role"] == "solver" && r["gate_path"] == "consensus")
+        .collect();
+    assert_eq!(joined.len(), 1, "one consensus row for rig-a: {joined:?}");
+    let r = &joined[0];
+    assert_eq!(r["answer"], "42", "{r}");
+    assert_eq!(r["failed_examples"], serde_json::json!([]), "{r}");
+    assert!(r["verdict"].as_str().unwrap_or("").starts_with("consensus on 42"), "{r}");
 }
 
 #[test]
