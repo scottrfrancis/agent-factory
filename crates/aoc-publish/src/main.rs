@@ -26,8 +26,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aoc_publish::{
-    Blacklist, Config, DayRuns, Error, Outcome, PUBLIC_REPO, PublicRepo, Request, Solution, parse_lines, run_with,
-    screen, write_board,
+    Blacklist, Config, DayRuns, Error, Outcome, PUBLIC_REPO, PublicRepo, Request, Solution, branch_name, parse_lines,
+    pr_open_or_merged, run_with, screen, write_board,
 };
 
 fn main() -> ExitCode {
@@ -102,6 +102,9 @@ fn publish(request: Request) -> Result<Outcome, Error> {
         .collect();
     let board = runs.render(false);
     screen(day, &solutions, &board, &black)?;
+    // The day's PR state is read before either repo is written, so a state
+    // the check does not know fails the run with nothing pushed.
+    let checked = Checked { repo: &public, exists: public.pr_exists(&branch_name(day))? };
 
     // The private side: the scoreboard with answers.
     write_board(&data.checkout, day, &runs.render(true))?;
@@ -114,7 +117,25 @@ fn publish(request: Request) -> Result<Outcome, Error> {
     }
 
     // The public side, through the filter.
-    run_with(&public, &config, now, day, &solutions, &board, &black)
+    run_with(&checked, &config, now, day, &solutions, &board, &black)
+}
+
+/// The public repo with its PR check already answered, a Proxy over [`Git`]:
+/// [`publish`] reads the day's PR state before it writes anything, and
+/// [`run_with`] gets that answer without asking `gh` a second time.
+struct Checked<'a> {
+    repo: &'a Git,
+    exists: bool,
+}
+
+impl PublicRepo for Checked<'_> {
+    fn pr_exists(&self, _branch: &str) -> Result<bool, Error> {
+        Ok(self.exists)
+    }
+
+    fn open_pr(&self, branch: &str, title: &str, body: &str, staged: &Path) -> Result<(), Error> {
+        self.repo.open_pr(branch, title, body, staged)
+    }
 }
 
 /// `AF_NOW` when set, else the system clock, in unix seconds.
@@ -206,17 +227,14 @@ fn copy_tree(from: &Path, to: &Path, rel: &str, copied: &mut Vec<String>) -> Res
 
 impl PublicRepo for Git {
     fn pr_exists(&self, branch: &str) -> Result<bool, Error> {
-        let count = gh(
+        let states = gh(
             &[
                 "pr", "list", "--repo", PUBLIC_REPO, "--state", "all", "--head", branch, "--json",
-                "number", "--jq", "length",
+                "state", "--jq", ".[].state",
             ],
             None,
         )?;
-        count
-            .parse::<u32>()
-            .map(|n| n > 0)
-            .map_err(|_| Error::Repo("gh pr list gave no count".to_string()))
+        pr_open_or_merged(&states)
     }
 
     fn open_pr(&self, branch: &str, title: &str, body: &str, staged: &Path) -> Result<(), Error> {
