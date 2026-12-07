@@ -223,9 +223,26 @@ pub enum Dropout {
     GpuBusy,
     /// The workspace could not be collected.
     CollectFailed,
+    /// The rig never ran: `af-remote run` found no container once the command wrapping the rig
+    /// had ended, or Docker refused to start it.
+    RigNotStarted,
 }
 
+/// `af-remote run`'s status for a rig that never started.
+const NOT_STARTED_EXIT: i32 = crate::af_remote::NOT_STARTED as i32;
+
 impl Dropout {
+    /// Every dropout, for reading one back from its reason.
+    pub const ALL: [Dropout; 7] = [
+        Dropout::HostUnavailable,
+        Dropout::SessionLost,
+        Dropout::RemoteRefused,
+        Dropout::ModelFailed,
+        Dropout::GpuBusy,
+        Dropout::CollectFailed,
+        Dropout::RigNotStarted,
+    ];
+
     pub fn reason(self) -> &'static str {
         match self {
             Dropout::HostUnavailable => "host unavailable",
@@ -234,6 +251,21 @@ impl Dropout {
             Dropout::ModelFailed => "model failed",
             Dropout::GpuBusy => "gpu busy",
             Dropout::CollectFailed => "collect failed",
+            Dropout::RigNotStarted => "rig not started",
+        }
+    }
+
+    /// The dropout whose [`Dropout::reason`] is `reason`.
+    pub fn from_reason(reason: &str) -> Option<Dropout> {
+        Dropout::ALL.into_iter().find(|d| d.reason() == reason)
+    }
+
+    /// The dropout `run`'s exit means: [`Dropout::RigNotStarted`] for `af-remote`'s
+    /// `NOT_STARTED`, else what [`Dropout::of_exit`] says of any request.
+    pub fn of_run(code: Option<i32>, had_output: bool) -> Option<Dropout> {
+        match code {
+            Some(NOT_STARTED_EXIT) => Some(Dropout::RigNotStarted),
+            _ => Dropout::of_exit(code, had_output),
         }
     }
 
@@ -397,15 +429,7 @@ impl RemoteFacts {
             (Some(omp), Some(llama_image), Some(model_sha256)) => Some(Versions { omp, llama_image, model_sha256 }),
             _ => None,
         };
-        let all = [
-            Dropout::HostUnavailable,
-            Dropout::SessionLost,
-            Dropout::RemoteRefused,
-            Dropout::ModelFailed,
-            Dropout::GpuBusy,
-            Dropout::CollectFailed,
-        ];
-        let dropout = s("dropout").and_then(|r| all.into_iter().find(|d| d.reason() == r));
+        let dropout = s("dropout").and_then(|r| Dropout::from_reason(&r));
         Some(RemoteFacts { versions, container_wall_seconds: v["container_wall_seconds"].as_f64(), dropout })
     }
 
@@ -598,7 +622,7 @@ impl RemoteRunner {
             Some((s, _)) => s.code(),
             None => child.wait().map_err(|e| Error::Executor(format!("ssh: {e}")))?.code(),
         };
-        Ok((status, reader.counters, Dropout::of_exit(code, lines > 0)))
+        Ok((status, reader.counters, Dropout::of_run(code, lines > 0)))
     }
 
     /// Asks for the run's workspace and puts it in place of the seat's, and gives the
@@ -739,6 +763,41 @@ mod tests {
         assert_eq!(Dropout::GpuBusy.host_state(), "gpu busy");
         assert_eq!(Dropout::ModelFailed.host_state(), "up");
         assert_eq!(Dropout::CollectFailed.reason(), "collect failed");
+    }
+
+    #[test]
+    fn a_run_that_exits_not_started_is_the_dropout_rig_not_started() {
+        let five = Some(i32::from(crate::af_remote::NOT_STARTED));
+        assert_eq!(five, Some(5));
+        assert_eq!(Dropout::of_run(five, false), Some(Dropout::RigNotStarted));
+        assert_eq!(Dropout::of_run(five, true), Some(Dropout::RigNotStarted), "whatever the harness printed first");
+        // Every other status means for `run` what it means for any request.
+        for c in [Some(0), Some(1), Some(2), Some(3), Some(4), Some(6), Some(125), Some(255), None] {
+            for out in [false, true] {
+                assert_eq!(Dropout::of_run(c, out), Dropout::of_exit(c, out), "{c:?} {out}");
+            }
+        }
+        assert_eq!(Dropout::RigNotStarted.reason(), "rig not started");
+        assert_eq!(Dropout::RigNotStarted.host_state(), "up", "the laptop answered");
+    }
+
+    #[test]
+    fn every_dropout_reads_back_from_its_reason() {
+        // A dropout missing from ALL would read back as none, and its seat would reach the checks.
+        for d in Dropout::ALL {
+            assert_eq!(Dropout::from_reason(d.reason()), Some(d), "{d:?}");
+        }
+        let reasons: std::collections::BTreeSet<&str> = Dropout::ALL.iter().map(|d| d.reason()).collect();
+        assert_eq!(reasons.len(), Dropout::ALL.len(), "each reason names one dropout");
+        assert_eq!(Dropout::from_reason("rig not started"), Some(Dropout::RigNotStarted));
+        assert_eq!(Dropout::from_reason("build-failed"), None);
+        assert_eq!(Dropout::from_reason(""), None);
+        let d = std::env::temp_dir().join(format!("remote-not-started-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let f = RemoteFacts { dropout: Some(Dropout::RigNotStarted), ..RemoteFacts::default() };
+        f.write(&d).unwrap();
+        assert_eq!(RemoteFacts::read(&d), Some(f), "the seat's run directory keeps the dropout");
     }
 
     #[test]
