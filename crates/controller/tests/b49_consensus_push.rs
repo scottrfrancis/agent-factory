@@ -759,17 +759,15 @@ fn a_consensus_whose_second_push_fails_logs_that_rig_pushes_the_other_three_and_
         assert_eq!(solve_branches(&w, 1, rig).len(), 1, "{rig} was pushed: {log}");
     }
     assert!(solve_branches(&w, 1, "rig-b").is_empty(), "rig-b's push was refused");
-    // B-66: the agreed answer is one comment, whose `rig:` and branch are the line that printed
-    // first. When that line is rig-b its branch is not pushed, and the controller sends no
-    // comment (see the log: "pushed ..., uncommented"); otherwise the comment is the other
-    // lines'. Which line prints first varies, so both outcomes pass, and no comment ever names
-    // the unpushed rig-b branch.
+    // B-66: the agreed answer is one comment, whose `rig:` is the first agreeing line whose push
+    // succeeded, so a refused push never stops the answer reaching the gate, whichever line
+    // printed first (hand edit: the solver's first version sent nothing when rig-b printed first).
     let agreed = w.new_agreed();
-    assert!(agreed.len() <= 1, "the agreed answer is commented at most once: {log}");
-    for a in &agreed {
-        assert_ne!(a.result.rig, "rig-b", "a refused push is no comment's branch: {log}");
-        assert!(a.lines().len() >= 2, "{agreed:?}");
-    }
+    assert_eq!(agreed.len(), 1, "the agreed answer is commented once: {log}");
+    let a = &agreed[0];
+    assert_ne!(a.result.rig, "rig-b", "a refused push is no comment's branch: {log}");
+    assert_eq!(solve_branches(&w, 1, &a.result.rig).len(), 1, "the comment's line was pushed: {log}");
+    assert!(a.lines().len() >= 3, "the pushed lines that agree are named: {agreed:?}");
 
     let rows = rows_of(&fs::read_to_string(w.af.join("records/puzzle.jsonl")).unwrap_or_default());
     let mut solvers: Vec<String> =
