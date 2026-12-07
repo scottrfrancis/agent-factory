@@ -1708,3 +1708,87 @@ fn a_second_rejection_opens_round_2_with_its_own_feedback_and_a_running_line_fin
     assert_eq!(res.iter().map(|x| x.answer.as_str()).collect::<Vec<_>>(), ["42", "30", "35"], "{:?}", posted(w));
     assert!(!w.af.join("STOP").exists(), "two rejections are no reason to stop: {}", w.log("controller.log"));
 }
+
+// ---- one run per line in a held round --------------------------------------------------------------
+
+/// The stuck comments the controller posted.
+fn stuck_comments(w: &World) -> Vec<String> {
+    posted(w).into_iter().filter(|b| b.starts_with(controller::STUCK_HEADLINE)).collect()
+}
+
+/// Right on the examples, `answer` on the real input.
+fn right_on_examples(answer: &str) -> String {
+    format!("read n < input.txt; if [ \"$n\" = 21 ]; then echo {answer}; else echo $((n * 2)); fi")
+}
+
+/// Wrong on the examples (7), `answer` on the real input.
+fn wrong_on_examples(answer: &str) -> String {
+    format!("read n < input.txt; if [ \"$n\" = 21 ]; then echo {answer}; else echo 7; fi")
+}
+
+#[test]
+fn a_line_whose_run_fails_the_suite_waits_for_the_next_round_before_it_runs_again() {
+    let mut w = World::new("failing-waits");
+    live_issue(&mut w);
+    seed_rejection(&mut w, "42", "too-high");
+    // Four different answers inside the bounds, each failing both examples: nothing agrees and every
+    // line has failing cases to rerun with, and runs left.
+    for (rig, answer) in [("rig-a", "30"), ("rig-b", "31"), ("rig-c", "32"), ("rig-d", "33")] {
+        behave(&w, rig, &wrong_on_examples(answer));
+    }
+    for _ in 0..3 {
+        w.run_ok(&[]);
+        next_second();
+    }
+    for rig in RIGS {
+        assert_eq!(starts_of(&w, rig), 1, "{rig} runs once in round 1, failing cases or not: {:?}\n{}", rig_starts(&w), w.log("controller.log"));
+    }
+    assert_eq!(feedbacks(&w).len(), 1);
+    assert!(results(&w).is_empty(), "{:?}", posted(&w));
+
+    // A second rejection opens round 2, and each line runs again, once.
+    let raw = format!("factory-result v1\nkind: puzzle\npart: 1\nrig: rig-c\nbranch: solve/day-05-rig-c-2\nbase: {H40}\ncommit: {H40}\nanswer: 32");
+    w.add_comment(DATA, 12, SCOTT_ACCOUNT, &raw);
+    let v = Verdict { commit: H40.into(), answer: Some("32".into()), result: "too-low".into(), wait_seconds: None };
+    w.add_comment(DATA, 12, HASAMI, &v.render());
+    for _ in 0..2 {
+        w.run_ok(&[]);
+        next_second();
+    }
+    assert_eq!(feedbacks(&w).len(), 2, "{:?}", feedbacks(&w));
+    for rig in RIGS {
+        assert_eq!(starts_of(&w, rig), 2, "{rig} runs once more, in round 2: {:?}\n{}", rig_starts(&w), w.log("controller.log"));
+        let p = prompt(&w, rig, 2);
+        assert!(p.contains("too-low"), "{rig}'s round-2 prompt carries the new feedback: {p}");
+    }
+}
+
+#[test]
+fn a_held_round_in_which_every_line_has_run_with_no_agreement_is_commented_stuck_once() {
+    let mut w = World::new("held-stuck");
+    live_issue(&mut w);
+    seed_rejection(&mut w, "42", "too-high");
+    // Four different answers inside the bounds, each passing the suite.
+    for (rig, answer) in [("rig-a", "30"), ("rig-b", "31"), ("rig-c", "32"), ("rig-d", "33")] {
+        behave(&w, rig, &right_on_examples(answer));
+    }
+    for _ in 0..6 {
+        w.run_ok(&[]);
+        next_second();
+        if !stuck_comments(&w).is_empty() {
+            break;
+        }
+    }
+    assert_eq!(stuck_comments(&w).len(), 1, "stuck once every line has run: {:?}\n{}", posted(&w), w.log("controller.log"));
+    for _ in 0..2 {
+        w.run_ok(&[]);
+        next_second();
+    }
+    assert_eq!(stuck_comments(&w).len(), 1, "and never again: {:?}", posted(&w));
+    assert!(results(&w).is_empty(), "no answer is commented: {:?}", posted(&w));
+    assert_eq!(feedbacks(&w).len(), 1, "the round was held, with its one feedback: {:?}", posted(&w));
+    for rig in RIGS {
+        assert_eq!(starts_of(&w, rig), 1, "{rig}: {:?}", rig_starts(&w));
+    }
+    assert!(!w.af.join("STOP").exists());
+}
