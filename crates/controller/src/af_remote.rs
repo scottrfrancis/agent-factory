@@ -9,15 +9,18 @@
 //!   the internal network `af-g` if it is not running and waits for its health, then runs the
 //!   rig's container and copies its events to standard output line by line. A hangup, a
 //!   standard output that is gone, or a parent that is gone ends the session, and the rig's
-//!   container is killed with it.
+//!   container is killed with it. Once the command wrapping the rig has ended, `docker inspect`
+//!   says whether the rig's container exists; when it does not, the rig never started.
 //! - `collect NAME` writes the run's workspace and the container's own times as a tar, then
-//!   deletes the run's directory and container.
+//!   deletes the run's directory and container. Without a container NAME it fails and keeps
+//!   the run's directory.
 //! - `stop` stops the model container. `versions` prints omp's version, the llama.cpp image and
 //!   the model file's SHA-256.
 //!
 //! Each run and the model's life are wrapped in `systemd-inhibit`, so the laptop stays awake.
-//! Exit status: [`DONE`], [`FAILED`], [`REFUSED`], [`MODEL_FAILED`] or [`GPU_BUSY`]; a refusal or
-//! a failure prints nothing on standard output, and every note goes to standard error.
+//! Exit status: [`DONE`], [`FAILED`], [`REFUSED`], [`MODEL_FAILED`], [`GPU_BUSY`] or
+//! [`NOT_STARTED`]; a refusal or a failure prints nothing on standard output, and every note
+//! goes to standard error.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -44,6 +47,9 @@ pub const FAILED: u8 = 1;
 pub const REFUSED: u8 = 2;
 pub const MODEL_FAILED: u8 = 3;
 pub const GPU_BUSY: u8 = 4;
+/// The rig never ran: its container does not exist once the command wrapping it has ended, or
+/// its `docker run` exited 125 to 127.
+pub const NOT_STARTED: u8 = 5;
 
 /// The laptop's own model service, which holds the GPU while it runs.
 pub const GPU_SERVICE: &str = "llama-qwen36";
@@ -593,12 +599,14 @@ fn rig(dir: &Path, seat: &SeatFile, appended: bool) -> u8 {
         kill(why, &mut child);
         return FAILED;
     }
-    rig_exit(status.code())
+    // The wrapper can end without ever starting docker, as systemd-inhibit did on 2026-12-06,
+    // so its status alone does not say whether the rig ran.
+    rig_finish(status.code(), container_exists(&seat.run))
 }
 
-/// The helper's status for a rig's `docker run` that exited by itself: 125 to 127 are Docker's
-/// own failures to start the container, a failure; any other status is the harness's, and the
-/// run is done.
+/// Docker's own word on a rig's `docker run` that exited by itself: 125 to 127 are Docker's
+/// failures to start the container, [`FAILED`]; any other status is the harness's, [`DONE`].
+/// [`rig_finish`] makes the first [`NOT_STARTED`].
 pub fn rig_exit(code: Option<i32>) -> u8 {
     match code {
         Some(c @ 125..=127) => {
@@ -607,6 +615,26 @@ pub fn rig_exit(code: Option<i32>) -> u8 {
         }
         _ => DONE,
     }
+}
+
+/// The helper's status once the command wrapping the rig has ended by itself, from that
+/// command's exit and whether the seat's container exists afterwards: a container that is not
+/// there, or Docker's own failure to start it ([`rig_exit`]), is a rig that never started,
+/// [`NOT_STARTED`]. Any other end is a finish, whatever the harness's status.
+pub fn rig_finish(code: Option<i32>, container: bool) -> u8 {
+    if !container {
+        note("the rig's container does not exist: the rig never started");
+        return NOT_STARTED;
+    }
+    match rig_exit(code) {
+        DONE => DONE,
+        _ => NOT_STARTED,
+    }
+}
+
+/// Whether the container `name` exists, running or not.
+fn container_exists(name: &str) -> bool {
+    docker_ok(&["container", "inspect", "--format", "{{.State.Status}}", name])
 }
 
 // ---- collect, stop, versions -------------------------------------------------------------------
@@ -634,12 +662,15 @@ fn collect(home: &Path, name: &str) -> u8 {
         note(&format!("no run {name} to collect"));
         return FAILED;
     }
-    let inspect = |name: &str| docker(&["inspect", name]).filter(|(ok, _)| *ok).map(|(_, out)| out).unwrap_or_default();
-    let mut info = inspect(name);
+    let inspect = |name: &str| docker(&["inspect", name]).filter(|(ok, _)| *ok).map(|(_, out)| out);
+    let Some(mut info) = inspect(name) else {
+        note(&format!("no container {name} to collect: the run directory is kept"));
+        return FAILED;
+    };
     if still_running(&info) {
         note(&format!("the container {name} is still running: it is killed"));
         let _ = docker(&["kill", name]);
-        info = inspect(name);
+        info = inspect(name).unwrap_or_default();
     }
     let times = container_times(&info);
     let mut w = tar::Writer::new();
@@ -914,6 +945,24 @@ mod tests {
         for c in [Some(0), Some(1), Some(124), Some(128), Some(137), None] {
             assert_eq!(rig_exit(c), DONE, "{c:?}");
         }
+    }
+
+    #[test]
+    fn a_rig_without_its_container_or_refused_by_docker_never_started() {
+        // The rig ran: its container is there, and any status but Docker's own is the harness's.
+        for c in [Some(0), Some(1), Some(124), Some(128), Some(137), None] {
+            assert_eq!(rig_finish(c, true), DONE, "{c:?}");
+        }
+        // Docker's own failure to start the container, whether or not it left one behind.
+        for c in [125, 126, 127] {
+            assert_eq!(rig_finish(Some(c), true), NOT_STARTED, "{c}");
+            assert_eq!(rig_finish(Some(c), false), NOT_STARTED, "{c}");
+        }
+        // No container: the wrapper ended without starting docker, whatever its own status.
+        for c in [Some(0), Some(1), None] {
+            assert_eq!(rig_finish(c, false), NOT_STARTED, "{c:?}");
+        }
+        assert!(![DONE, FAILED, REFUSED, MODEL_FAILED, GPU_BUSY].contains(&NOT_STARTED), "a status of its own");
     }
 
     #[test]
