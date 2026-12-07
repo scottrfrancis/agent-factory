@@ -40,7 +40,7 @@ use aoc_gate::status::{Checked, report};
 use aoc_gate::{
     BuildChecks, BuildJob, Change, ChangeKind, Checkout, DryRunIntake, DryRunJob, Error, Gate, Github, Intake,
     MERGE_FAILED, Mutant, PuzzleJob, RerunIntake, RunOutput, Sandbox, ThreadComment, known_answer, other_candidates,
-    pending_result,
+    pending_agreed, pending_result, pending_unheld_result,
 };
 use factory_core::thread::rig_labels;
 use factory_core::{BuildIssue, HASAMI_ACCOUNT, PuzzleIssue, SCOTT_ACCOUNT};
@@ -162,12 +162,17 @@ fn puzzle_pass(env: &Env, issues: &[Issue], checked: &mut Option<(Checked, Strin
     let merge_failed = finish_accepted(&gate, issues)?;
     for issue in issues.iter().filter(|i| i.open) {
         let Ok((body, dry)) = PuzzleIssue::parse_marked(&issue.author, &issue.body) else { continue };
-        let Some(result) = pending_result(&issue.comments) else { continue };
+        let rerun = issue.labels.iter().any(|l| l == RERUN_LABEL);
+        // A rejection holds the part (B-66), except on a rerun, where each line is answered alone.
+        let pending = if rerun { pending_unheld_result(&issue.comments) } else { pending_agreed(&issue.comments) };
+        let Some(agreed) = pending else { continue };
+        let named = agreed.rigs.clone().unwrap_or_default();
+        let result = agreed.result;
         if result.kind != "puzzle" || result.part != Some(body.part) {
             continue;
         }
         if dry {
-            let out = dry_run_pass(env, &gate, issue, &body, result, checked)?;
+            let out = dry_run_pass(env, &gate, issue, &body, result, &named, checked)?;
             return Ok(word(out.verdict.as_ref().map(|v| v.result.as_str()), out.stopped, merge_failed));
         }
         let input_path = env.af.join("cache/aoc/2026").join(format!("day-{:02}", body.day)).join("input.txt");
@@ -178,7 +183,7 @@ fn puzzle_pass(env: &Env, issues: &[Issue], checked: &mut Option<(Checked, Strin
         git(&work, &["clone", "-q", &format!("https://github.com/{DATA_REPO}.git"), "."])?;
         let sandbox = DockerSandbox { repo: work.clone(), image: env.puzzle_image.clone(), issue: body.clone() };
         let gh = GhGithub { repo: DATA_REPO, retries_merge: true };
-        let out = if issue.labels.iter().any(|l| l == RERUN_LABEL) {
+        let out = if rerun {
             // A rerun never contacts AoC: its client refuses every request.
             let client = Client::new(NoFetch, "", "agent-factory-gate rerun");
             // A rerun limited to named rigs opens part 2's for the same rigs (B-56).
@@ -186,7 +191,7 @@ fn puzzle_pass(env: &Env, issues: &[Issue], checked: &mut Option<(Checked, Strin
             gate.check_rerun_rigs(&client, &sandbox, &gh, &IntakeBin, &job, &rigs)?
         } else {
             let client = Client::new(Curl, &required("AOC_SESSION")?, &required("AOC_USER_AGENT")?);
-            gate.check_puzzle(&client, &sandbox, &gh, &IntakeBin, &job)?
+            gate.check_puzzle_named(&client, &sandbox, &gh, &IntakeBin, &job, &named)?
         };
         if let Some(v) = &out.verdict {
             *checked = Some((Checked::Part { day: body.day, part: body.part }, v.result.clone()));
@@ -234,6 +239,7 @@ fn dry_run_pass(
     issue: &Issue,
     body: &PuzzleIssue,
     result: factory_core::ResultComment,
+    named: &[String],
     checked: &mut Option<(Checked, String)>,
 ) -> Result<aoc_gate::PuzzleOutcome, Error> {
     let year: u16 = body
@@ -253,7 +259,7 @@ fn dry_run_pass(
     let sandbox = DockerSandbox { repo: work.clone(), image: env.puzzle_image.clone(), issue: body.clone() };
     let client = Client::new(NoFetch, "", "agent-factory-gate dry run");
     let gh = GhGithub { repo: DATA_REPO, retries_merge: false };
-    let out = gate.check_dry_run(&client, &sandbox, &gh, &DryIntakeBin, &DryRunJob { job, year, known })?;
+    let out = gate.check_dry_run_named(&client, &sandbox, &gh, &DryIntakeBin, &DryRunJob { job, year, known }, named)?;
     if let Some(v) = &out.verdict {
         *checked = Some((Checked::DryRun { year, day: body.day, part: body.part }, v.result.clone()));
     }

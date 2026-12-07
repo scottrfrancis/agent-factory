@@ -23,7 +23,7 @@ pub mod thread;
 pub use error::Error;
 pub use record::{RunFiles, RunRecord, Scoreboard, append_record, read_records};
 pub use rigs::{Rig, RigConfig};
-pub use thread::{BuildIssue, HASAMI_ACCOUNT, PuzzleIssue, ResultComment, SCOTT_ACCOUNT, Verdict};
+pub use thread::{AgreedResult, BuildIssue, Feedback, HASAMI_ACCOUNT, PuzzleIssue, ResultComment, SCOTT_ACCOUNT, Verdict};
 
 /// The crate version, as recorded in run records.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

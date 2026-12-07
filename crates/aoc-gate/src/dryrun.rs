@@ -14,8 +14,8 @@ use factory_core::Verdict;
 use factory_core::thread::{is_branch, is_hash, is_rig_name, is_verdict_answer};
 use serde_json::json;
 
-use crate::puzzle::{merge, score_others, verdict};
-use crate::{DryRunJob, Error, Gate, Github, PuzzleOutcome, Sandbox};
+use crate::puzzle::{merge, score_others, split_named, verdict};
+use crate::{DryRunJob, Error, Gate, Github, PuzzleJob, PuzzleOutcome, Sandbox};
 
 /// The dry run's steps after a known-answer match, each noted once done.
 const AFTER_ACCEPT: [&str; 4] = ["verdict", "merged", "closed", "part2"];
@@ -95,11 +95,26 @@ impl Gate {
     /// used; it is taken so a caller cannot tell a dry run by its seams.
     pub fn check_dry_run<F: Fetch>(
         &self,
+        client: &Client<F>,
+        sandbox: &dyn Sandbox,
+        gh: &dyn Github,
+        intake: &dyn DryRunIntake,
+        dry: &DryRunJob,
+    ) -> Result<PuzzleOutcome, Error> {
+        self.check_dry_run_named(client, sandbox, gh, intake, dry, &[])
+    }
+
+    /// [`Gate::check_dry_run`] for a result that names the lines that
+    /// printed its answer (B-66): after a match each other named line is
+    /// scored correct without a build, as on a live part.
+    pub fn check_dry_run_named<F: Fetch>(
+        &self,
         _client: &Client<F>,
         sandbox: &dyn Sandbox,
         gh: &dyn Github,
         intake: &dyn DryRunIntake,
         dry: &DryRunJob,
+        named: &[String],
     ) -> Result<PuzzleOutcome, Error> {
         let mut out = PuzzleOutcome::empty();
         if self.stopped() {
@@ -115,7 +130,7 @@ impl Gate {
         if let Some(line) = self.ledger_find(&["dry-accepted", &year, &day, &part]) {
             if line.get(4).map(String::as_str) == Some(commit) {
                 let v = verdict(job, answer, "accepted", None);
-                out.scores = self.dry_after_accept(sandbox, gh, intake, dry, &v)?;
+                out.scores = self.dry_after_accept(sandbox, gh, intake, dry, named, &v)?;
             }
             return Ok(out);
         }
@@ -153,7 +168,7 @@ impl Gate {
         let v = verdict(job, answer, word, None);
         if word == "accepted" {
             self.note(&["dry-accepted", &year, &day, &part, commit])?;
-            out.scores = self.dry_after_accept(sandbox, gh, intake, dry, &v)?;
+            out.scores = self.dry_after_accept(sandbox, gh, intake, dry, named, &v)?;
             let scores: Vec<_> = out.scores.iter().map(|s| json!({ "rig": s.rig, "correct": s.correct })).collect();
             self.dry_record(dry, answer, word, merge(times("known answer"), json!({ "scores": scores })))?;
         } else {
@@ -170,6 +185,7 @@ impl Gate {
         gh: &dyn Github,
         intake: &dyn DryRunIntake,
         dry: &DryRunJob,
+        named: &[String],
         v: &Verdict,
     ) -> Result<Vec<crate::Score>, Error> {
         let job = &dry.job;
@@ -178,7 +194,8 @@ impl Gate {
         if AFTER_ACCEPT.iter().all(|s| done(s)) {
             return Ok(Vec::new());
         }
-        let scores = score_others(sandbox, job, &dry.known);
+        let (mut scores, others) = split_named(job, named);
+        scores.extend(score_others(sandbox, &PuzzleJob { others, ..job.clone() }, &dry.known));
         for step in AFTER_ACCEPT {
             if done(step) {
                 continue;

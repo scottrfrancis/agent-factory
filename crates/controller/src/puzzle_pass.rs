@@ -55,7 +55,7 @@ use controller::{
     RunResult, RunSpec, RunStatus, SolverPlan, may_start_run, plan_failure_with, plan_part, post_result_with_retry,
     post_stuck, puzzle_result, rerun_feedback, run_suite_timed, solve_branch, to_comment,
 };
-use factory_core::{PuzzleIssue, ResultComment, Rig, RigConfig};
+use factory_core::{AgreedResult, PuzzleIssue, ResultComment, Rig, RigConfig};
 use serde_json::{Value, json};
 
 use crate::{Config, DockerCargo, NETWORK, PROXY_IN_NETWORK, VALIDATOR_MODEL, append, git, log, now, sh};
@@ -460,6 +460,7 @@ pub fn explainers_pass(cfg: &Config) -> Result<(), String> {
 }
 
 /// A seat to start: the validator or one solver rig.
+#[derive(Clone)]
 struct Seat {
     rig: Rig,
     validator: bool,
@@ -485,6 +486,10 @@ struct Seat {
     appended: Option<String>,
     /// The model's `thinking` setting for the harness, which the remote runner sends in `seat.json`.
     thinking: Option<String>,
+    /// The index of the round directories ([`Ctx`]) the seat's workspace and run directory are in.
+    ctx: usize,
+    /// The feedback round the run started in, 0 before any rejection (B-66).
+    round: u32,
 }
 
 /// One round's directories, the data repo cloned at main with its base
@@ -498,6 +503,17 @@ struct Ctx {
     puzzle: PathBuf,
     puzzle_text: PathBuf,
     ts: u64,
+}
+
+/// The validator's `{feedback}` for its recheck after a rejection (B-29), empty before one.
+fn validator_feedback(rejected: &[String]) -> String {
+    if rejected.is_empty() {
+        return String::new();
+    }
+    format!(
+        "AoC has rejected these answers on the real input: {}. Re-read the puzzle and check its examples again.",
+        rejected.join(", ")
+    )
 }
 
 /// The answers hasami has rejected on the part, with the verdict word.
@@ -528,6 +544,9 @@ struct Part<'a> {
     /// Set once a seat of line G has started in the pass, so the pass stops the laptop's model
     /// at its end.
     remote_used: &'a AtomicBool,
+    /// The newest feedback comment this pass wrote on the part, so a thread read before GitHub
+    /// shows it never makes a second one (B-66).
+    posted: Mutex<Option<factory_core::Feedback>>,
 }
 
 impl<'a> Part<'a> {
@@ -556,7 +575,8 @@ impl<'a> Part<'a> {
         };
         let mode = mode_of(&listed.labels, issue.dry_run_year().is_some());
         let tower = Mutex::new(PartTower::open(&cfg.home, issue.day, issue.part, issue.dry_run_year()));
-        Some(Part { cfg, number: listed.number, issue, rigs, named, mode, tower, versions, remote_used })
+        let posted = Mutex::new(None);
+        Some(Part { cfg, number: listed.number, issue, rigs, named, mode, tower, versions, remote_used, posted })
     }
 }
 
@@ -604,12 +624,19 @@ impl Part<'_> {
         write_atomic(&path, &state.to_json())
     }
 
-    /// Runs the part's next step, and says whether an answer of the part is at the gate.
+    /// Runs the part's next step, and says whether an answer of the part is at the gate. On a
+    /// held part (B-66) it first writes the feedback each rejection lacks, then starts the
+    /// validator's recheck and every line not yet started in the newest round, with the feedback.
     fn go(&self) -> Result<bool, String> {
         let cfg = self.cfg;
         let gh = GhCli::new(DATA_REPO).with_log(cfg.home.join("logs/controller.log"));
         let comments = gh.comments(self.number).map_err(|e| e.to_string())?;
-        let thread = PartThread::read(self.issue.part, &comments);
+        let mut thread = PartThread::read(self.issue.part, &comments);
+        if self.holds() && !thread.accepted() && self.write_feedback(&gh, &thread)? {
+            let comments = gh.comments(self.number).map_err(|e| e.to_string())?;
+            thread = PartThread::read(self.issue.part, &comments);
+        }
+        let round = self.round_of(&thread);
         let bounds = thread.bounds();
         let suite_dir = self.suite_dir();
         fs::create_dir_all(&suite_dir).map_err(|e| e.to_string())?;
@@ -623,6 +650,15 @@ impl Part<'_> {
 
         let mut state = PartState::from_json(&fs::read_to_string(self.state_path()).unwrap_or_default());
         let mut plan = self.plan(&thread, &state);
+        if round > 0 && !thread.accepted() {
+            // The hold's rework: the recheck and every line not started in this round (B-66).
+            plan.validator |= self.named.is_none() && controller::hold::validator_rechecks(&state, round, false);
+            for rig in controller::hold::lines_to_start(&self.seated(), &state, round, &[]) {
+                if !plan.solvers.iter().any(|s| s.rig == rig) {
+                    plan.solvers.push(SolverPlan::held(&rig));
+                }
+            }
+        }
         if self.skip_budget_out(&mut plan, &mut state) {
             self.save(&state)?;
         }
@@ -638,34 +674,85 @@ impl Part<'_> {
         }
         // Record the runs before they start, so a crash never repeats them.
         state.started(&plan, &thread);
+        if self.holds() {
+            state.in_round(&plan, round, &thread.bound_verdict_ids());
+        }
         self.save(&state)?;
 
         let ctx = self.prepare()?;
         log(cfg, &format!("{}: start, validator {}, solvers {:?}", self.item(), plan.validator,
             plan.solvers.iter().map(|s| s.rig.as_str()).collect::<Vec<_>>()));
         let rejected = rejected(&thread);
+        let held = self.feedback_words(&thread);
         let mut seats = Vec::new();
         if plan.validator {
-            let mut feedback = String::new();
-            if !rejected.is_empty() {
-                feedback.push_str(&format!(
-                    "AoC has rejected these answers on the real input: {}. Re-read the puzzle and check its examples again.",
-                    rejected.join(", ")
-                ));
-            }
-            seats.extend(self.validator_seat(&ctx, &state, &feedback)?);
+            seats.extend(self.validator_seat(&ctx, &state, &validator_feedback(&rejected))?);
         }
         for SolverPlan { rig: name, feedback, .. } in &plan.solvers {
             let mut extra = String::new();
-            for (answer, word) in feedback {
-                extra.push_str(&format!(" Your earlier answer {answer} was judged {word}."));
-            }
-            if !rejected.is_empty() {
-                extra.push_str(&format!(" Answers rejected for this part so far: {}.", rejected.join(", ")));
+            if let Some(words) = &held {
+                // Every line of a round reads the same words, from the newest feedback (B-66).
+                extra.push_str(&format!(" {words}"));
+            } else {
+                for (answer, word) in feedback {
+                    extra.push_str(&format!(" Your earlier answer {answer} was judged {word}."));
+                }
+                if !rejected.is_empty() {
+                    extra.push_str(&format!(" Answers rejected for this part so far: {}.", rejected.join(", ")));
+                }
             }
             seats.extend(self.solver_seat(&ctx, &state, name, &extra, &[], None)?);
         }
-        self.round(&ctx, &seats, &gh, &mut state)
+        let seats = seats.into_iter().map(|s| Seat { round, ..s }).collect();
+        self.round(ctx, seats, &gh, &mut state)
+    }
+
+    /// Whether a rejection holds the part and an agreed answer is one comment (B-66): every
+    /// part but a rerun, whose lines are each answered on their own from the gate's ledger.
+    fn holds(&self) -> bool {
+        !alone_to_the_gate(self.mode)
+    }
+
+    /// The part's feedback round: the newest feedback comment's, or the one this pass wrote if
+    /// the thread does not show it yet; 0 on a part that is not held.
+    fn round_of(&self, thread: &PartThread) -> u32 {
+        if !self.holds() {
+            return 0;
+        }
+        let posted = self.posted.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |f| f.round);
+        controller::hold::round(thread).max(posted)
+    }
+
+    /// The `{feedback}` words of the part's newest feedback comment, or `None` on a part that is
+    /// not held or has no rejection yet.
+    fn feedback_words(&self, thread: &PartThread) -> Option<String> {
+        if !self.holds() {
+            return None;
+        }
+        let posted = self.posted.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let newest = controller::hold::newest(thread).cloned();
+        let f = match (newest, posted) {
+            (Some(a), Some(b)) => Some(if b.round > a.round { b } else { a }),
+            (a, b) => a.or(b),
+        };
+        f.map(|f| controller::hold::feedback_text(&f))
+    }
+
+    /// Writes the `factory-feedback v1` comment each rejection on the thread still lacks, one per
+    /// rejection however many passes read it, and says whether it wrote any.
+    fn write_feedback(&self, gh: &GhCli, thread: &PartThread) -> Result<bool, String> {
+        let done = self.round_of(thread) as usize;
+        let mut wrote = false;
+        for f in controller::hold::missing_feedback(thread, &controller::hold::utc_second(now())) {
+            if (f.round as usize) <= done {
+                continue;
+            }
+            gh.post_comment(self.number, &f.render()).map_err(|e| e.to_string())?;
+            log(self.cfg, &format!("{}: feedback round {} on {} ({})", self.item(), f.round, f.rejected, f.result));
+            *self.posted.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+            wrote = true;
+        }
+        Ok(wrote)
     }
 
     /// The rigs the part seats: every rig in `rigs.toml`, or only those a
@@ -885,143 +972,139 @@ impl Part<'_> {
     }
 
     /// Starts `seats` in parallel and checks each solver as soon as its run
-    /// ends and the suite is in place: at once when the round has no
-    /// validator, else once the validator's suite is taken, in the order the
-    /// solvers finished. After each check every line whose answer another
-    /// line printed is commented by consensus at once, while the other seats
-    /// run on (B-59), so the result comments arrive in the order the lines
-    /// agreed. Each solver's last answer and failed cases go into the part's
-    /// state file.
-    fn round(&self, ctx: &Ctx, seats: &[Seat], gh: &GhCli, state: &mut PartState) -> Result<bool, String> {
+    /// ends and the suite is in place: at once when no validator is running,
+    /// else once the validator's suite is taken, in the order the solvers
+    /// finished. After each check every line whose answer another line printed
+    /// is commented by consensus at once, while the other seats run on (B-59),
+    /// so the result comments arrive in the order the lines agreed. Each
+    /// solver's last answer and failed cases go into the part's state file.
+    ///
+    /// On a held part (B-66) the round also reads the thread after each seat
+    /// ends, and every few seconds while a result awaits its verdict: a new
+    /// rejection writes its feedback comment, and the validator's recheck and
+    /// every idle line start at once with it, while a running line finishes
+    /// blind and starts when it ends. The round ends when no seat runs.
+    fn round(&self, ctx: Ctx, seats: Vec<Seat>, gh: &GhCli, state: &mut PartState) -> Result<bool, String> {
         let cfg = self.cfg;
         let suite_dir = self.suite_dir();
         let limits_wall = Duration::from_secs(num_env("AF_PART_SECONDS", 2700));
-        let has_solvers = seats.iter().any(|s| !s.validator);
-        // Every solver seat on a part runs with the same recipe; a mismatch is
-        // recorded on the part (docs/plan.md#prompt-layers).
-        for seat in seats.iter().filter(|s| !s.validator) {
-            if state.ran_recipe(&seat.recipe) {
-                log(cfg, &format!("{}: recipe mismatch: the solver seats ran with recipes {:?}", self.item(), state.recipes));
-            }
-        }
+        let poll = Duration::from_secs(num_env("AF_HOLD_POLL_SECONDS", 2).max(1));
+        let held = self.holds();
+        let mut has_solvers = seats.iter().any(|s| !s.validator);
+        self.seats_started(&seats, state);
         self.save(state)?;
-        {
-            let mut t = self.tower();
-            t.state(if seats.iter().any(|s| s.validator) { "suite" } else { "solving" });
-            for seat in seats {
-                t.run_started(&seat.rig.name, &seat.rig.harness, &seat.rig.model);
-            }
-        }
-        let tower = &self.tower;
-        let lock = move || tower.lock().unwrap_or_else(|e| e.into_inner());
+        self.tower().state(if seats.iter().any(|s| s.validator) { "suite" } else { "solving" });
         let round_started = Instant::now();
+        let mut ctxs = vec![ctx];
+        let mut seats = seats;
         // Each seat's result comes back as soon as its run ends, so a rig is
         // checked, and commented once another line agrees, without waiting
         // for the other seats, first past the post (docs/plan.md#controller).
-        // A solver that ends before the round's validator waits in `waiting`,
-        // in finishing order, until the suite is in place.
+        // A solver that ends while a validator runs waits in `waiting`, in
+        // finishing order, until the suite is in place.
         let mut outcomes: Vec<Option<Result<RunResult, String>>> = seats.iter().map(|_| None).collect();
         let mut ended = Ended::default();
         let mut check_seconds = 0.0;
         thread::scope(|s| -> Result<(), String> {
             let (tx, rx) = mpsc::channel::<(usize, Result<RunResult, String>)>();
-            for (i, seat) in seats.iter().enumerate() {
+            let start = |i: usize, seat: Seat| {
                 let tx = tx.clone();
                 s.spawn(move || {
-                    let spec = RunSpec {
-                        name: seat.name.clone(),
-                        image: cfg.puzzle_image.clone(),
-                        rig: seat.rig.clone(),
-                        workspace: seat.ws.clone(),
-                        puzzle_dir: Some(seat.puzzle.clone()),
-                        network: NETWORK.into(),
-                        proxy_key: seat.key.clone(),
-                        proxy_base_url: PROXY_IN_NETWORK.into(),
-                    };
-                    let limits = Limits { wall: limits_wall, token_budget: seat.tokens };
-                    let rig = seat.rig.name.as_str();
-                    let started = Instant::now();
-                    let started_at = epoch_seconds();
-                    if seat.remote.is_some() {
-                        self.remote_used.store(true, Ordering::SeqCst);
-                        lock().seat_host(rig, remote::HOST);
-                    }
-                    lock().live_start(rig, now());
-                    let r = match &seat.remote {
-                        // Line G on BladeRunner14: the laptop shows up once its stream flows, and
-                        // afterwards as its dropout left it.
-                        Some(target) => {
-                            let mut first = true;
-                            let r = RemoteRunner::for_run(&seat.run_dir, target.clone())
-                                .with_layers(seat.appended.clone(), seat.thinking.clone())
-                                .run_observed(&spec, &limits, &mut |line| {
-                                    let mut t = lock();
-                                    if std::mem::take(&mut first) {
-                                        t.host_state("up", true);
-                                    }
-                                    t.live_event(rig, line, now());
-                                })
-                                .map_err(|e| e.to_string());
-                            let word = self.dropout_of(seat).map_or("up", Dropout::host_state);
-                            lock().host_state(word, false);
-                            r
-                        }
-                        None => DockerRunner::for_run(&seat.run_dir)
-                            .with_layers(seat.flags.clone(), seat.layers_dir.clone())
-                            .run_observed(&spec, &limits, &mut |line| lock().live_event(rig, line, now()))
-                            .map_err(|e| e.to_string()),
-                    };
-                    // The run's start and end, for its record's wall time.
-                    let ended_at = epoch_seconds().max(started_at);
-                    if let Err(e) = set_time(&seat.run_dir, "started_at", started_at)
-                        .and_then(|()| set_time(&seat.run_dir, "ended_at", ended_at))
-                    {
-                        log(cfg, &format!("{}: {rig} times not kept: {e}", self.item()));
-                    }
-                    {
-                        let mut t = lock();
-                        t.live_end(rig);
-                        let counters = r.as_ref().map(|x| x.counters.clone()).unwrap_or_default();
-                        let stage = if seat.validator { "suite" } else { "solve" };
-                        t.run_ended(rig, stage, started.elapsed().as_secs_f64(), &counters);
-                        // The suite is in: the part is the solvers' now.
-                        if seat.validator && t.live_seats() > 0 {
-                            t.state("solving");
-                        }
-                    }
+                    // A seat whose thread panics still reports, so the round never waits on it.
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run_seat(&seat, limits_wall)))
+                        .unwrap_or_else(|_| Err("the seat's thread panicked".to_string()));
                     let _ = tx.send((i, r));
                 });
+            };
+            for (i, seat) in seats.iter().enumerate() {
+                start(i, seat.clone());
             }
-            drop(tx);
-
-            let mut suite_ready = !seats.iter().any(|s| s.validator);
             let mut waiting: Vec<usize> = Vec::new();
-            // A seat whose thread panicked never reports, so the channel
-            // closes once every other seat has.
-            for (i, r) in rx {
-                let Some(seat) = seats.get(i) else { continue };
-                outcomes[i] = Some(r);
-                if seat.validator {
-                    self.take_suite(seat, outcomes[i].as_ref().expect("just set"), &suite_dir, state)?;
-                    suite_ready = true;
-                    for j in std::mem::take(&mut waiting) {
-                        let started = Instant::now();
-                        self.seat_ended(j, seats, &outcomes, ctx, gh, state, &mut ended);
-                        check_seconds += started.elapsed().as_secs_f64();
-                    }
-                } else if suite_ready {
-                    let started = Instant::now();
-                    self.seat_ended(i, seats, &outcomes, ctx, gh, state, &mut ended);
-                    check_seconds += started.elapsed().as_secs_f64();
+            // Whether a result awaits its verdict, so a rejection may arrive while seats run.
+            let mut watch = held;
+            // Once every seat has ended, a held part still reads the thread for a short grace
+            // while a result awaits its verdict, so a rejection that lands at once is acted on in
+            // this pass; a later one waits for the next pass.
+            let grace = Duration::from_secs(num_env("AF_VERDICT_GRACE_SECONDS", 3));
+            let mut last_end: Option<Instant> = None;
+            loop {
+                let live = outcomes.iter().any(Option::is_none);
+                if live {
+                    last_end = None;
                 } else {
-                    waiting.push(i);
+                    let since = *last_end.get_or_insert_with(Instant::now);
+                    if !(held && watch && since.elapsed() < grace) {
+                        break;
+                    }
+                }
+                let wait = if live { poll } else { poll.min(Duration::from_secs(1)) };
+                let got = if held {
+                    match rx.recv_timeout(wait) {
+                        Ok(m) => Some(m),
+                        Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                } else {
+                    match rx.recv() {
+                        Ok(m) => Some(m),
+                        Err(_) => break,
+                    }
+                };
+                if let Some((i, r)) = got {
+                    if outcomes.get(i).is_none_or(Option::is_some) {
+                        continue;
+                    }
+                    outcomes[i] = Some(r);
+                    let suite_ready = !validator_running(&seats, &outcomes);
+                    if seats[i].validator {
+                        self.take_suite(&seats[i], outcomes[i].as_ref().expect("just set"), &suite_dir, state)?;
+                        if suite_ready {
+                            let ready = std::mem::take(&mut waiting);
+                            let started = Instant::now();
+                            if ready.is_empty() {
+                                // The recheck has ended: a held part may ship now.
+                                self.vote(&seats, &outcomes, &ctxs, gh, state, &mut ended);
+                            }
+                            for j in ready {
+                                self.seat_ended(j, &seats, &outcomes, &ctxs, gh, state, &mut ended);
+                            }
+                            check_seconds += started.elapsed().as_secs_f64();
+                        }
+                    } else if suite_ready {
+                        let started = Instant::now();
+                        self.seat_ended(i, &seats, &outcomes, &ctxs, gh, state, &mut ended);
+                        check_seconds += started.elapsed().as_secs_f64();
+                    } else {
+                        waiting.push(i);
+                    }
+                } else if !watch {
+                    continue;
+                }
+                if !held {
+                    continue;
+                }
+                match self.hold_step(gh, state, &seats, &outcomes, &mut ctxs) {
+                    Ok((new, awaiting)) => {
+                        watch = awaiting;
+                        if !new.is_empty() {
+                            has_solvers |= new.iter().any(|s| !s.validator);
+                            self.seats_started(&new, state);
+                            self.save(state)?;
+                            for seat in new {
+                                outcomes.push(None);
+                                seats.push(seat.clone());
+                                start(seats.len() - 1, seat);
+                            }
+                        }
+                    }
+                    Err(e) => log(cfg, &format!("{}: the hold not checked: {e}", self.item())),
                 }
             }
             // A validator that never reported leaves its waiting solvers to
             // be checked against the suite already in place.
             for j in waiting {
                 let started = Instant::now();
-                self.seat_ended(j, seats, &outcomes, ctx, gh, state, &mut ended);
+                self.seat_ended(j, &seats, &outcomes, &ctxs, gh, state, &mut ended);
                 check_seconds += started.elapsed().as_secs_f64();
             }
             Ok(())
@@ -1043,7 +1126,7 @@ impl Part<'_> {
         // one included, so it can reach `main` once the part is accepted.
         for (seat, run, checked) in &solved {
             if checked.gate_path.is_none() {
-                self.push_unsent(seat, *run, ctx, checked);
+                self.push_unsent(seat, *run, &ctxs[seat.ctx], checked);
             }
         }
         let at_gate = solved.iter().any(|(_, _, c)| c.gate_path.is_some()) || earlier.iter().any(|(_, c)| c.gate_path.is_some());
@@ -1062,6 +1145,155 @@ impl Part<'_> {
         }
         self.save(state)?;
         Ok(at_gate)
+    }
+
+    /// Notes the seats about to start: every solver seat on a part runs with
+    /// the same recipe, a mismatch recorded on the part
+    /// (docs/plan.md#prompt-layers), and the Control Tower shows each run.
+    fn seats_started(&self, seats: &[Seat], state: &mut PartState) {
+        for seat in seats.iter().filter(|s| !s.validator) {
+            if state.ran_recipe(&seat.recipe) {
+                log(self.cfg, &format!("{}: recipe mismatch: the solver seats ran with recipes {:?}", self.item(), state.recipes));
+            }
+        }
+        let mut t = self.tower();
+        for seat in seats {
+            t.run_started(&seat.rig.name, &seat.rig.harness, &seat.rig.model);
+        }
+    }
+
+    /// Runs one seat to its end, on dev or on line G's laptop, keeping its
+    /// times for the record and the Control Tower's live view.
+    fn run_seat(&self, seat: &Seat, wall: Duration) -> Result<RunResult, String> {
+        let cfg = self.cfg;
+        let spec = RunSpec {
+            name: seat.name.clone(),
+            image: cfg.puzzle_image.clone(),
+            rig: seat.rig.clone(),
+            workspace: seat.ws.clone(),
+            puzzle_dir: Some(seat.puzzle.clone()),
+            network: NETWORK.into(),
+            proxy_key: seat.key.clone(),
+            proxy_base_url: PROXY_IN_NETWORK.into(),
+        };
+        let limits = Limits { wall, token_budget: seat.tokens };
+        let rig = seat.rig.name.as_str();
+        let started = Instant::now();
+        let started_at = epoch_seconds();
+        if seat.remote.is_some() {
+            self.remote_used.store(true, Ordering::SeqCst);
+            self.tower().seat_host(rig, remote::HOST);
+        }
+        self.tower().live_start(rig, now());
+        let r = match &seat.remote {
+            // Line G on BladeRunner14: the laptop shows up once its stream flows, and
+            // afterwards as its dropout left it.
+            Some(target) => {
+                let mut first = true;
+                let r = RemoteRunner::for_run(&seat.run_dir, target.clone())
+                    .with_layers(seat.appended.clone(), seat.thinking.clone())
+                    .run_observed(&spec, &limits, &mut |line| {
+                        let mut t = self.tower();
+                        if std::mem::take(&mut first) {
+                            t.host_state("up", true);
+                        }
+                        t.live_event(rig, line, now());
+                    })
+                    .map_err(|e| e.to_string());
+                let word = self.dropout_of(seat).map_or("up", Dropout::host_state);
+                self.tower().host_state(word, false);
+                r
+            }
+            None => DockerRunner::for_run(&seat.run_dir)
+                .with_layers(seat.flags.clone(), seat.layers_dir.clone())
+                .run_observed(&spec, &limits, &mut |line| self.tower().live_event(rig, line, now()))
+                .map_err(|e| e.to_string()),
+        };
+        // The run's start and end, for its record's wall time.
+        let ended_at = epoch_seconds().max(started_at);
+        if let Err(e) = set_time(&seat.run_dir, "started_at", started_at).and_then(|()| set_time(&seat.run_dir, "ended_at", ended_at)) {
+            log(cfg, &format!("{}: {rig} times not kept: {e}", self.item()));
+        }
+        let mut t = self.tower();
+        t.live_end(rig);
+        let counters = r.as_ref().map(|x| x.counters.clone()).unwrap_or_default();
+        let stage = if seat.validator { "suite" } else { "solve" };
+        t.run_ended(rig, stage, started.elapsed().as_secs_f64(), &counters);
+        // The suite is in: the part is the solvers' now.
+        if seat.validator && t.live_seats() > 0 {
+            t.state("solving");
+        }
+        r
+    }
+
+    /// One look at a held part's thread while its round runs (B-66): writes
+    /// the feedback each new rejection lacks, then picks the validator's
+    /// recheck and every idle line not started in the newest round
+    /// ([`controller::hold::lines_to_start`]), records them as started and
+    /// builds their seats with the feedback. Returns those seats and whether
+    /// a result still awaits its verdict. An accepted part starts nothing.
+    fn hold_step(
+        &self,
+        gh: &GhCli,
+        state: &mut PartState,
+        seats: &[Seat],
+        outcomes: &[Option<Result<RunResult, String>>],
+        ctxs: &mut Vec<Ctx>,
+    ) -> Result<(Vec<Seat>, bool), String> {
+        use controller::hold;
+        let cfg = self.cfg;
+        let read = || gh.comments(self.number).map(|c| PartThread::read(self.issue.part, &c)).map_err(|e| e.to_string());
+        let mut thread = read()?;
+        if thread.accepted() {
+            return Ok((Vec::new(), false));
+        }
+        if self.write_feedback(gh, &thread)? {
+            thread = read()?;
+        }
+        let awaiting = hold::awaiting_verdict(&thread);
+        let round = self.round_of(&thread);
+        if round == 0 || !may_start_run(&cfg.home) {
+            return Ok((Vec::new(), awaiting));
+        }
+        write_atomic(&self.suite_dir().join("bounds.toml"), &thread.bounds().render())?;
+        let running: Vec<String> = seats
+            .iter()
+            .zip(outcomes)
+            .filter(|(s, o)| !s.validator && o.is_none())
+            .map(|(s, _)| s.rig.name.clone())
+            .collect();
+        let mut plan = PartPlan {
+            validator: self.named.is_none() && hold::validator_rechecks(state, round, validator_running(seats, outcomes)),
+            solvers: hold::lines_to_start(&self.seated(), state, round, &running).iter().map(|r| SolverPlan::held(r)).collect(),
+        };
+        if self.skip_budget_out(&mut plan, state) {
+            self.save(state)?;
+        }
+        if plan.is_empty() {
+            return Ok((Vec::new(), awaiting));
+        }
+        // Recorded before the runs start, so a crash never repeats them.
+        state.started(&plan, &thread);
+        state.in_round(&plan, round, &thread.bound_verdict_ids());
+        self.save(state)?;
+        // The newest round directories, unless one of these seats already ran in them.
+        let names: Vec<&str> = plan.solvers.iter().map(|p| p.rig.as_str()).chain(plan.validator.then_some("validator")).collect();
+        let newest = ctxs.len() - 1;
+        if seats.iter().any(|s| s.ctx == newest && names.contains(&s.rig.name.as_str())) {
+            ctxs.push(self.prepare()?);
+        }
+        let k = ctxs.len() - 1;
+        let ctx = &ctxs[k];
+        log(cfg, &format!("{}: round {round}: start, validator {}, solvers {:?}", self.item(), plan.validator, names));
+        let mut new = Vec::new();
+        if plan.validator {
+            new.extend(self.validator_seat(ctx, state, &validator_feedback(&rejected(&thread)))?);
+        }
+        let words = self.feedback_words(&thread).map(|w| format!(" {w}")).unwrap_or_default();
+        for p in &plan.solvers {
+            new.extend(self.solver_seat(ctx, state, &p.rig, &words, &[], None)?);
+        }
+        Ok((new.into_iter().map(|s| Seat { ctx: k, round, ..s }).collect(), awaiting))
     }
 
     /// Takes the validator's suite into the part's suite directory once its
@@ -1140,30 +1372,24 @@ impl Part<'_> {
         j: usize,
         seats: &[Seat],
         outcomes: &[Option<Result<RunResult, String>>],
-        ctx: &Ctx,
+        ctxs: &[Ctx],
         gh: &GhCli,
         state: &mut PartState,
         ended: &mut Ended,
     ) {
-        let checked = self.check_seat(&seats[j], outcomes[j].as_ref().expect("received"), ctx, gh, state);
+        let checked = self.check_seat(&seats[j], outcomes[j].as_ref().expect("received"), &ctxs[seats[j].ctx], gh, state);
         ended.checks.push((j, checked));
-        self.vote(seats, outcomes, ctx, gh, state, ended);
+        self.vote(seats, outcomes, ctxs, gh, state, ended);
     }
 
-    /// Pushes and comments by consensus each line [`to_comment`] picks from
-    /// the thread as it is now: a line of this round from its own seat, and a
-    /// line whose answer came from an earlier round from its last workspace,
-    /// kept in `ended` with what was done for its record. A seat of this
-    /// round still running waits until it ends. An answer that a run of this
-    /// round sent to the gate by the suite, on a rerun, takes no consensus
-    /// comment. A push or comment that fails is logged for its line and holds
-    /// back no other line, so the round still writes every seat's row (B-49),
-    /// and the next seat to end tries it again.
+    /// The vote as a seat ends: one result comment per agreed answer on a
+    /// part that may be held ([`Part::vote_once`], B-66), and one per line on
+    /// a rerun ([`Part::vote_each`], B-59).
     fn vote(
         &self,
         seats: &[Seat],
         outcomes: &[Option<Result<RunResult, String>>],
-        ctx: &Ctx,
+        ctxs: &[Ctx],
         gh: &GhCli,
         state: &PartState,
         ended: &mut Ended,
@@ -1178,12 +1404,218 @@ impl Part<'_> {
                 return;
             }
         };
+        if self.holds() {
+            self.vote_once(&thread, seats, outcomes, ctxs, gh, state, ended);
+        } else {
+            self.vote_each(&thread, seats, outcomes, ctxs, gh, state, ended);
+        }
+    }
+
+    /// Comments each agreed answer [`controller::hold::agreements`] picks once
+    /// (B-66): `rig:` is the line that printed it first, whose crate is pushed
+    /// and whose branch and commit the comment names, and `rigs:` every line
+    /// that printed it, in that order. Each other named line that has ended is
+    /// pushed with a consensus row. Nothing ships on a held part while the
+    /// validator's recheck runs. A push or comment that fails is logged and
+    /// tried again when the next seat ends, so the round still writes every
+    /// seat's row (B-49).
+    #[allow(clippy::too_many_arguments)]
+    fn vote_once(
+        &self,
+        thread: &PartThread,
+        seats: &[Seat],
+        outcomes: &[Option<Result<RunResult, String>>],
+        ctxs: &[Ctx],
+        gh: &GhCli,
+        state: &PartState,
+        ended: &mut Ended,
+    ) {
+        let names: Vec<String> = seats.iter().map(|s| s.rig.name.clone()).collect();
+        let checked: Vec<usize> = ended.checks.iter().map(|(i, _)| *i).collect();
+        let running = running(&names, &checked);
+        let recheck = validator_running(seats, outcomes);
+        for a in controller::hold::agreements(state, &thread.bounds(), thread, &running, recheck) {
+            let answer = a.answer.as_str();
+            if a.commented {
+                // A line of this round that printed the answer after its comment adds no comment,
+                // and its row says consensus with its crate pushed.
+                for line in a.lines.iter().filter(|l| !running.contains(l)) {
+                    let Some(pos) = ended.checks.iter().rposition(|(i, _)| &seats[*i].rig.name == line) else { continue };
+                    if ended.checks[pos].1.gate_path.is_some() {
+                        continue;
+                    }
+                    match self.push_line(line, answer, seats, outcomes, ctxs, state, ended) {
+                        Ok((line_at, branch, _, commit)) => {
+                            let verdict = format!("consensus on {answer}, already commented; pushed {commit} on {branch}");
+                            log(self.cfg, &format!("{}: {line} {verdict}", self.item()));
+                            self.mark(line_at, verdict, answer, ended);
+                        }
+                        Err(e) => log(self.cfg, &format!("{}: {line} consensus on {answer} not pushed: {e}", self.item())),
+                    }
+                }
+                continue;
+            }
+            let comment = |branch: &str, base: &str, commit: &str| -> Option<AgreedResult> {
+                let result = result_comment(&a.first, self.issue.part, branch, base, commit, answer)?;
+                let agreed = AgreedResult { result, rigs: Some(a.lines.clone()) };
+                (AgreedResult::parse(factory_core::SCOTT_ACCOUNT, &agreed.render()).ok()? == agreed).then_some(agreed)
+            };
+            let probe = solve_branch(self.issue.day, self.issue.part, &a.first, self.number, 1);
+            if comment(&probe, &"0".repeat(40), &"0".repeat(40)).is_none() {
+                log(self.cfg, &format!("{}: {} agree on {answer}, which does not fit the result format", self.item(), a.lines.join(", ")));
+                continue;
+            }
+            let (line, branch, base, commit) = match self.push_line(&a.first, answer, seats, outcomes, ctxs, state, ended) {
+                Ok(p) => p,
+                Err(e) => {
+                    log(self.cfg, &format!("{}: {} consensus on {answer} not sent: {e}", self.item(), a.first));
+                    continue;
+                }
+            };
+            let Some(agreed) = comment(&branch, &base, &commit) else { continue };
+            let posted = controller::post_agreed(gh, self.number, &agreed).or_else(|e| match e {
+                controller::Error::Format(_) => Err(e),
+                _ => {
+                    std::thread::sleep(controller::COMMENT_RETRY_DELAY);
+                    controller::post_agreed(gh, self.number, &agreed)
+                }
+            });
+            let verdict = match posted {
+                Ok(Posted::New) => format!("consensus on {answer} with {}; commented {commit} on {branch}", a.lines.join(", ")),
+                Ok(Posted::AlreadyThere) => format!("consensus on {answer}; {commit} already commented"),
+                Err(e) => {
+                    log(self.cfg, &format!("{}: {} consensus on {answer} not sent: {e}", self.item(), a.first));
+                    continue;
+                }
+            };
+            log(self.cfg, &format!("{}: {} {verdict}", self.item(), a.first));
+            self.mark(line, verdict, answer, ended);
+            for other in a.lines.iter().filter(|l| **l != a.first && !running.contains(l)) {
+                match self.push_line(other, answer, seats, outcomes, ctxs, state, ended) {
+                    Ok((line, branch, _, commit)) => {
+                        let verdict = format!("consensus on {answer}, named in {}'s comment; pushed {commit} on {branch}", a.first);
+                        log(self.cfg, &format!("{}: {other} {verdict}", self.item()));
+                        self.mark(line, verdict, answer, ended);
+                    }
+                    Err(e) => log(self.cfg, &format!("{}: {other} consensus on {answer} not pushed: {e}", self.item())),
+                }
+            }
+        }
+    }
+
+    /// Pushes the crate of a line that printed `answer` with a consensus
+    /// record: its latest seat of this round, or its last workspace from an
+    /// earlier round. Returns where its record goes, the branch, its base and
+    /// the commit.
+    #[allow(clippy::too_many_arguments)]
+    fn push_line(
+        &self,
+        name: &str,
+        answer: &str,
+        seats: &[Seat],
+        outcomes: &[Option<Result<RunResult, String>>],
+        ctxs: &[Ctx],
+        state: &PartState,
+        ended: &Ended,
+    ) -> Result<(Line, String, String, String), String> {
+        if let Some(pos) = ended.checks.iter().rposition(|(i, _)| seats[*i].rig.name == name) {
+            let (i, checked) = &ended.checks[pos];
+            let seat = &seats[*i];
+            let run = outcomes[*i].as_ref().and_then(|r| r.as_ref().ok()).or(checked.run.as_ref());
+            let branch = solve_branch(self.issue.day, self.issue.part, name, self.number, seat.run);
+            let commit = self
+                .push(seat, &ctxs[seat.ctx].data, &branch, Some(answer), run, "consensus", Some("consensus"), &checked.examples_failed)
+                .map_err(|e| format!("push failed: {e}"))?;
+            return Ok((Line::Check(pos), branch, seat.base.clone(), commit));
+        }
+        let seat = self.earlier_seat(name, ctxs, state)?;
+        let failed = examples_failed(&state.rigs.get(name).map(|s| s.failed.clone()).unwrap_or_default());
+        let branch = solve_branch(self.issue.day, self.issue.part, name, self.number, seat.run);
+        let ctx = ctxs.last().ok_or("no round directories")?;
+        let commit = self
+            .push(&seat, &ctx.data, &branch, Some(answer), None, "consensus", Some("consensus"), &failed)
+            .map_err(|e| format!("push failed: {e}"))?;
+        let base = seat.base.clone();
+        Ok((Line::Earlier(Box::new(seat), failed), branch, base, commit))
+    }
+
+    /// Records that a pushed line's answer went to the gate by consensus.
+    fn mark(&self, line: Line, verdict: String, answer: &str, ended: &mut Ended) {
+        match line {
+            Line::Check(pos) => {
+                let checked = &mut ended.checks[pos].1;
+                checked.verdict = verdict;
+                checked.gate_path = Some("consensus");
+            }
+            Line::Earlier(seat, failed) => {
+                let checked = Checked {
+                    verdict,
+                    answer: Some(answer.to_string()),
+                    examples_failed: failed,
+                    gate_path: Some("consensus"),
+                    ..Checked::default()
+                };
+                ended.earlier.push((*seat, checked));
+            }
+        }
+    }
+
+    /// The seat of a line whose answer came from an earlier round: its last
+    /// workspace and run directory, its branch's base, and its last run.
+    fn earlier_seat(&self, name: &str, ctxs: &[Ctx], state: &PartState) -> Result<Seat, String> {
+        let rig = self.rigs.rigs.iter().find(|r| r.name == name).ok_or("not in rigs.toml")?;
+        let (ws, run_dir) = self.last_workspace(name).ok_or("no workspace to push")?;
+        let k = ctxs.len().checked_sub(1).ok_or("no round directories")?;
+        let (base, _) = self.branch_base(&ctxs[k], name)?;
+        let seat = state.rigs.get(name).cloned().unwrap_or_default();
+        Ok(Seat {
+            rig: rig.clone(),
+            validator: false,
+            run: seat.runs.max(1),
+            name: String::new(),
+            ws,
+            puzzle: ctxs[k].puzzle.clone(),
+            run_dir,
+            key: String::new(),
+            tokens: 0,
+            flags: Vec::new(),
+            layers_dir: None,
+            recipe: String::new(),
+            base,
+            remote: None,
+            appended: None,
+            thinking: None,
+            ctx: k,
+            round: seat.round,
+        })
+    }
+
+    /// Pushes and comments by consensus each line [`to_comment`] picks from
+    /// the thread as it is now, one result per line, on a rerun (B-59): a line
+    /// of this round from its own seat, and a line whose answer came from an
+    /// earlier round from its last workspace, kept in `ended` with what was
+    /// done for its record. A seat of this round still running waits until it
+    /// ends. An answer that a run of this round sent to the gate by the suite
+    /// takes no consensus comment. A push or comment that fails is logged for
+    /// its line and holds back no other line, so the round still writes every
+    /// seat's row (B-49), and the next seat to end tries it again.
+    #[allow(clippy::too_many_arguments)]
+    fn vote_each(
+        &self,
+        thread: &PartThread,
+        seats: &[Seat],
+        outcomes: &[Option<Result<RunResult, String>>],
+        ctxs: &[Ctx],
+        gh: &GhCli,
+        state: &PartState,
+        ended: &mut Ended,
+    ) {
         let names: Vec<String> = seats.iter().map(|s| s.rig.name.clone()).collect();
         let checked: Vec<usize> = ended.checks.iter().map(|(i, _)| *i).collect();
         let running = running(&names, &checked);
         // First past the post: the lines are commented in the order their
         // seats ended, a line from an earlier round first.
-        let mut picks = to_comment(state, &thread.bounds(), &thread, &running);
+        let mut picks = to_comment(state, &thread.bounds(), thread, &running);
         picks.sort_by_key(|(_, name)| ended.checks.iter().position(|(i, _)| &seats[*i].rig.name == name));
         for (answer, name) in picks {
             if passed_the_suite(ended.checks.iter().map(|(_, c)| c), &answer) {
@@ -1197,7 +1629,7 @@ impl Part<'_> {
                     continue;
                 }
                 let run = outcomes[*i].as_ref().and_then(|r| r.as_ref().ok());
-                match self.comment_consensus(&seats[*i], run, ctx, gh, &answer, &checked.examples_failed) {
+                match self.comment_consensus(&seats[*i], run, &ctxs[seats[*i].ctx], gh, &answer, &checked.examples_failed) {
                     Ok(verdict) => {
                         checked.verdict = verdict;
                         checked.gate_path = Some("consensus");
@@ -1207,38 +1639,15 @@ impl Part<'_> {
                 }
                 continue;
             }
-            let Some(rig) = self.rigs.rigs.iter().find(|r| r.name == name) else { continue };
-            let Some((ws, run_dir)) = self.last_workspace(&name) else {
-                log(self.cfg, &format!("{}: {name} agrees on {answer} but has no workspace to push", self.item()));
-                continue;
-            };
-            let base = match self.branch_base(ctx, &name) {
-                Ok((base, _)) => base,
+            let seat = match self.earlier_seat(&name, ctxs, state) {
+                Ok(seat) => seat,
                 Err(e) => {
-                    log(self.cfg, &format!("{}: {name} consensus on {answer} not sent: {e}", self.item()));
+                    log(self.cfg, &format!("{}: {name} agrees on {answer} but is not sent: {e}", self.item()));
                     continue;
                 }
             };
-            let seat = Seat {
-                rig: rig.clone(),
-                validator: false,
-                run: state.rigs.get(&name).map_or(1, |s| s.runs),
-                name: String::new(),
-                ws,
-                puzzle: ctx.puzzle.clone(),
-                run_dir,
-                key: String::new(),
-                tokens: 0,
-                flags: Vec::new(),
-                layers_dir: None,
-                recipe: String::new(),
-                base,
-                remote: None,
-                appended: None,
-                thinking: None,
-            };
             let failed = examples_failed(&state.rigs.get(&name).map(|s| s.failed.clone()).unwrap_or_default());
-            let verdict = match self.comment_consensus(&seat, None, ctx, gh, &answer, &failed) {
+            let verdict = match self.comment_consensus(&seat, None, &ctxs[seat.ctx], gh, &answer, &failed) {
                 Ok(v) => v,
                 Err(e) => {
                     log(self.cfg, &format!("{}: {name} consensus on {answer} not sent: {e}", self.item()));
@@ -1246,14 +1655,7 @@ impl Part<'_> {
                 }
             };
             log(self.cfg, &format!("{}: {name} {verdict}", self.item()));
-            let checked = Checked {
-                verdict,
-                answer: Some(answer.clone()),
-                examples_failed: failed,
-                gate_path: Some("consensus"),
-                ..Checked::default()
-            };
-            ended.earlier.push((seat, checked));
+            self.mark(Line::Earlier(Box::new(seat), failed), verdict, &answer, ended);
         }
     }
 
@@ -1306,6 +1708,7 @@ impl Part<'_> {
         let s = state.rigs.entry(rig.to_string()).or_default();
         s.answer = checked.answer.clone();
         s.failed = checked.failed.clone();
+        state.printed(rig, checked.answer.as_deref());
     }
 
     /// No answer is at the gate and every seat has finished: rerun the rigs
@@ -1336,7 +1739,7 @@ impl Part<'_> {
                     return Ok(false);
                 }
                 let ctx = self.prepare()?;
-                self.rerun(&ctx, gh, thread, &mut next, &reruns)
+                self.rerun(ctx, gh, thread, &mut next, &reruns)
             }
         }
     }
@@ -1353,7 +1756,7 @@ impl Part<'_> {
     /// prompt and in `feedback/` in its workspace.
     fn rerun(
         &self,
-        ctx: &Ctx,
+        ctx: Ctx,
         gh: &GhCli,
         thread: &PartThread,
         state: &mut PartState,
@@ -1362,17 +1765,22 @@ impl Part<'_> {
         log(self.cfg, &format!("{}: rerun with failing cases: {:?}", self.item(),
             reruns.iter().map(|r| r.rig.as_str()).collect::<Vec<_>>()));
         let rejected = rejected(thread);
+        let held = self.feedback_words(thread);
+        let round = self.round_of(thread);
         let mut seats = Vec::new();
         for r in reruns {
             let mut extra = String::new();
-            if !rejected.is_empty() {
+            if let Some(words) = &held {
+                extra.push_str(&format!(" {words}"));
+            } else if !rejected.is_empty() {
                 extra.push_str(&format!(" Answers rejected for this part so far: {}.", rejected.join(", ")));
             }
             extra.push_str(&rerun_feedback(&r.cases));
             let prior = self.last_workspace(&r.rig).map(|(ws, _)| ws);
-            seats.extend(self.solver_seat(ctx, state, &r.rig, &extra, &r.cases, prior.as_deref())?);
+            seats.extend(self.solver_seat(&ctx, state, &r.rig, &extra, &r.cases, prior.as_deref())?);
         }
-        self.round(ctx, &seats, gh, state)
+        let seats = seats.into_iter().map(|s| Seat { round, ..s }).collect();
+        self.round(ctx, seats, gh, state)
     }
 
     /// The workspace and run directory of `rig`'s latest run on this part
@@ -1611,6 +2019,8 @@ impl Part<'_> {
                 .find(|(k, _)| k == "thinking")
                 .and_then(|(_, v)| v.as_str())
                 .map(str::to_string),
+            ctx: 0,
+            round: 0,
         })
     }
 
@@ -1822,7 +2232,7 @@ impl Part<'_> {
         let mut row = self.run_record(seat, answer);
         let puzzle = json!({
             "kind": "puzzle", "issue": self.number, "day": self.issue.day, "part": self.issue.part,
-            "run": seat.run, "ended": now(), "verdict": verdict, "counters": counters,
+            "run": seat.run, "ended": now(), "verdict": verdict, "counters": counters, "round": seat.round,
         });
         if let (Value::Object(m), Value::Object(p)) = (&mut row, puzzle) {
             m.extend(p);
@@ -1995,6 +2405,18 @@ struct Checked {
 struct Ended {
     checks: Vec<(usize, Checked)>,
     earlier: Vec<(Seat, Checked)>,
+}
+
+/// Where the record of a line pushed by consensus goes: its check of this
+/// round, by position, or a line of an earlier round with the examples it failed.
+enum Line {
+    Check(usize),
+    Earlier(Box<Seat>, Vec<String>),
+}
+
+/// Whether a validator seat of the round is still running.
+fn validator_running(seats: &[Seat], outcomes: &[Option<Result<RunResult, String>>]) -> bool {
+    seats.iter().zip(outcomes).any(|(s, o)| s.validator && o.is_none())
 }
 
 /// The lines of a round whose seats are not checked yet, in seat order:

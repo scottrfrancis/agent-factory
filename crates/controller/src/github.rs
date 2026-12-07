@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use factory_core::{ResultComment, SCOTT_ACCOUNT};
+use factory_core::{AgreedResult, ResultComment, SCOTT_ACCOUNT};
 use serde_json::Value;
 
 use crate::Error;
@@ -35,6 +35,25 @@ pub fn post_result<G: Github + ?Sized>(gh: &G, issue: u64, comment: &ResultComme
     }
     let already = gh.comments(issue)?.iter().any(|c| {
         c.author == SCOTT_ACCOUNT && ResultComment::parse(&c.author, &c.body).is_ok_and(|r| &r == comment)
+    });
+    if already {
+        return Ok(Posted::AlreadyThere);
+    }
+    gh.post_comment(issue, &body)?;
+    Ok(Posted::New)
+}
+
+/// Posts the one result comment of an agreed answer, naming its lines (B-66),
+/// unless Scott's account already posted the same result on the issue, as
+/// [`post_result`] does for one line's.
+pub fn post_agreed<G: Github + ?Sized>(gh: &G, issue: u64, agreed: &AgreedResult) -> Result<Posted, Error> {
+    let body = agreed.render();
+    let parsed = AgreedResult::parse(SCOTT_ACCOUNT, &body).map_err(|e| Error::Format(e.to_string()))?;
+    if &parsed != agreed {
+        return Err(Error::Format("the comment does not round-trip".into()));
+    }
+    let already = gh.comments(issue)?.iter().any(|c| {
+        c.author == SCOTT_ACCOUNT && AgreedResult::parse(&c.author, &c.body).is_ok_and(|r| &r == agreed)
     });
     if already {
         return Ok(Posted::AlreadyThere);
@@ -233,6 +252,34 @@ mod tests {
         assert_eq!(post_stuck(&gh, 1, &body).unwrap(), Posted::New);
         assert_eq!(post_stuck(&gh, 1, &body).unwrap(), Posted::AlreadyThere);
         assert_eq!(gh.posted.borrow().len(), 1);
+    }
+
+    fn agreed(commit: &str) -> AgreedResult {
+        let result = ResultComment {
+            kind: "puzzle".into(),
+            part: Some(1),
+            rig: "rig-a".into(),
+            branch: "solve/day-05-part-1-rig-a-i12-r1".into(),
+            base: "1".repeat(40),
+            commit: commit.into(),
+            answer: Some("42".into()),
+            tests: None,
+        };
+        AgreedResult { result, rigs: Some(vec!["rig-a".into(), "rig-b".into()]) }
+    }
+
+    #[test]
+    fn an_agreed_result_is_posted_once_with_its_lines() {
+        let gh = Fake { comments: vec![], posted: Default::default() };
+        let a = agreed(&"2".repeat(40));
+        assert_eq!(post_agreed(&gh, 1, &a).unwrap(), Posted::New);
+        assert_eq!(post_agreed(&gh, 1, &a).unwrap(), Posted::AlreadyThere);
+        assert_eq!(*gh.posted.borrow(), vec![a.render()]);
+        assert!(gh.posted.borrow()[0].contains("\nrigs: rig-a, rig-b\n"));
+        assert_eq!(post_agreed(&gh, 1, &agreed(&"3".repeat(40))).unwrap(), Posted::New, "another commit is another result");
+        let mut bad = agreed(&"4".repeat(40));
+        bad.rigs = Some(vec!["rig-b".into()]);
+        assert!(matches!(post_agreed(&gh, 1, &bad), Err(Error::Format(_))), "a comment that does not round-trip");
     }
 
     #[test]
