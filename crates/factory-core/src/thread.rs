@@ -37,6 +37,8 @@ const BUILD_HEADER: &str = "factory-build v1";
 const PUZZLE_HEADER: &str = "factory-puzzle v1";
 const RESULT_HEADER: &str = "factory-result v1";
 const VERDICT_HEADER: &str = "factory-verdict v1";
+/// The header of the controller's feedback comment after a rejection (B-66).
+pub const FEEDBACK_HEADER: &str = "factory-feedback v1";
 
 /// The fields of one block, in the order they appeared, each key at most once.
 struct Fields(Vec<(&'static str, String)>);
@@ -121,9 +123,14 @@ fn parse_block<'a>(
             return Err(invalid(key, "empty"));
         }
         // The one exception: a verdict may judge a negative whole-number
-        // answer (a dry run compares one against its known answer). That
+        // answer (a dry run compares one against its known answer), and a
+        // feedback comment repeats such answers and the bounds they set. That
         // value is a sign and digits only, and nothing passes it to a command.
-        let signed = header == VERDICT_HEADER && key == "answer" && is_negative_integer(value);
+        let signed = match (header, key) {
+            (VERDICT_HEADER, "answer") => is_negative_integer(value),
+            (FEEDBACK_HEADER, "rejected" | "low" | "high" | "wrong") => value.split(", ").all(is_verdict_answer),
+            _ => false,
+        };
         if value.starts_with('-') && !signed {
             return Err(invalid(key, "starts with '-'"));
         }
@@ -484,31 +491,38 @@ pub struct ResultComment {
 
 impl ResultComment {
     /// Parses a comment written by `author`. A puzzle result needs `part` and
-    /// `answer` and must not carry `tests`; a build result is the reverse.
+    /// `answer` and must not carry `tests`; a build result is the reverse. A
+    /// puzzle result's `rigs:` (B-66) is checked and dropped here; read it
+    /// with [`AgreedResult::parse`].
     pub fn parse(author: &str, body: &str) -> Result<Self, Error> {
+        AgreedResult::parse(author, body).map(|a| a.result)
+    }
+
+    fn parse_with_rigs(author: &str, body: &str) -> Result<(Self, Option<String>), Error> {
         check_author(author, SCOTT_ACCOUNT)?;
-        let keys = ["kind", "part", "rig", "branch", "base", "commit", "answer", "tests"];
+        let keys = ["kind", "part", "rig", "rigs", "branch", "base", "commit", "answer", "tests"];
         let (mut f, _) = parse_block(body, RESULT_HEADER, &keys, After::Nothing)?;
         let kind = f.require("kind")?;
-        let (part, answer_, tests) = match kind.as_str() {
+        let (part, answer_, tests, rigs) = match kind.as_str() {
             "puzzle" => {
                 let part = parse_part(&f.require("part")?).ok_or_else(|| invalid("part", "not 1 or 2"))?;
                 let a = answer("answer", f.require("answer")?)?;
                 forbid(&mut f, "tests")?;
-                (Some(part), Some(a), None)
+                (Some(part), Some(a), None, f.take("rigs"))
             }
             "build" => {
                 forbid(&mut f, "part")?;
                 forbid(&mut f, "answer")?;
+                forbid(&mut f, "rigs")?;
                 let tests = f.require("tests")?;
                 if !tests.split(", ").all(is_test_path) {
                     return Err(invalid("tests", "not paths like crates/<crate>/tests/<name>.rs"));
                 }
-                (None, None, Some(tests))
+                (None, None, Some(tests), None)
             }
             _ => return Err(invalid("kind", "not puzzle or build")),
         };
-        Ok(Self {
+        let result = Self {
             kind,
             part,
             rig: check("rig", f.require("rig")?, is_rig_name, "not a rig name")?,
@@ -517,19 +531,26 @@ impl ResultComment {
             commit: hash("commit", f.require("commit")?)?,
             answer: answer_,
             tests,
-        })
+        };
+        Ok((result, rigs))
     }
 
     /// Renders the comment in the field order of the plan.
     pub fn render(&self) -> String {
+        self.render_naming(None)
+    }
+
+    /// Renders the comment with `rigs:` after `rig:` when `rigs` is given.
+    fn render_naming(&self, rigs: Option<&[String]>) -> String {
         let mut out = format!("{RESULT_HEADER}\nkind: {}", self.kind);
         if let Some(p) = self.part {
             out.push_str(&format!("\npart: {p}"));
         }
-        out.push_str(&format!(
-            "\nrig: {}\nbranch: {}\nbase: {}\ncommit: {}",
-            self.rig, self.branch, self.base, self.commit
-        ));
+        out.push_str(&format!("\nrig: {}", self.rig));
+        if let Some(rigs) = rigs {
+            out.push_str(&format!("\nrigs: {}", rigs.join(", ")));
+        }
+        out.push_str(&format!("\nbranch: {}\nbase: {}\ncommit: {}", self.branch, self.base, self.commit));
         if let Some(a) = &self.answer {
             out.push_str(&format!("\nanswer: {a}"));
         }
@@ -537,6 +558,143 @@ impl ResultComment {
             out.push_str(&format!("\ntests: {t}"));
         }
         out
+    }
+}
+
+/// A rig-name list as a comment writes it: names joined by `, `, each a
+/// rig name and each once.
+fn rig_list(field: &'static str, v: &str) -> Result<Vec<String>, Error> {
+    let names: Vec<String> = v.split(", ").map(str::to_string).collect();
+    if !names.iter().all(|n| is_rig_name(n)) {
+        return Err(invalid(field, "not rig names joined by ', '"));
+    }
+    if names.iter().enumerate().any(|(i, n)| names[..i].contains(n)) {
+        return Err(invalid(field, "names a rig twice"));
+    }
+    Ok(names)
+}
+
+/// A puzzle result together with the lines that printed its answer (B-66):
+/// the optional `rigs:` field after `rig:`, rig names joined by `, `, each
+/// once and `rig:` among them. `rig:` is the line whose branch and commit
+/// the comment names. A result without `rigs:` names its one line `rig:`.
+/// The parser is the same data-diode allow list as [`ResultComment`]'s, so a
+/// `rigs:` that breaks these rules makes the comment no result at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgreedResult {
+    pub result: ResultComment,
+    /// The lines `rigs:` names, in its order, or `None` without the field.
+    pub rigs: Option<Vec<String>>,
+}
+
+impl AgreedResult {
+    /// Parses a result comment written by `author`, with its `rigs:`.
+    pub fn parse(author: &str, body: &str) -> Result<Self, Error> {
+        let (result, rigs) = ResultComment::parse_with_rigs(author, body)?;
+        let rigs = rigs.map(|v| rig_list("rigs", &v)).transpose()?;
+        if rigs.as_ref().is_some_and(|r| !r.contains(&result.rig)) {
+            return Err(invalid("rigs", "does not name rig"));
+        }
+        Ok(Self { result, rigs })
+    }
+
+    /// The lines that printed the answer: `rigs:`, or `rig:` alone.
+    pub fn lines(&self) -> Vec<String> {
+        self.rigs.clone().unwrap_or_else(|| vec![self.result.rig.clone()])
+    }
+
+    /// Renders the comment, with `rigs:` after `rig:` when it names lines.
+    pub fn render(&self) -> String {
+        self.result.render_naming(self.rigs.as_deref())
+    }
+}
+
+/// The controller's feedback comment after AoC rejects an answer (B-66): the
+/// traveler's record of the nonconformance, from which every later seat's
+/// `{feedback}` is rendered. The fields come once each, in this order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Feedback {
+    /// The number of the rejection on the part, 1 for the first.
+    pub round: u32,
+    /// The rejected answer.
+    pub rejected: String,
+    /// AoC's word for it: `too-high`, `too-low` or `wrong`.
+    pub result: String,
+    /// The largest answer AoC called too low after the rejection, if any.
+    pub low: Option<String>,
+    /// The smallest answer AoC called too high after the rejection, if any.
+    pub high: Option<String>,
+    /// The answers AoC called wrong with no direction.
+    pub wrong: Vec<String>,
+    /// The lines that printed the rejected answer.
+    pub lines: Vec<String>,
+    /// When the controller wrote it, UTC, `YYYY-MM-DDTHH:MM:SSZ`.
+    pub time: String,
+}
+
+/// The words a rejection's verdict may carry.
+pub const REJECTION_RESULTS: &[&str] = &["too-high", "too-low", "wrong"];
+
+/// A UTC time as `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn is_utc_second(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 20
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 => *c == b'T',
+            13 | 16 => *c == b':',
+            19 => *c == b'Z',
+            _ => c.is_ascii_digit(),
+        })
+}
+
+impl Feedback {
+    /// Parses a comment written by `author`, which must be Scott's account.
+    pub fn parse(author: &str, body: &str) -> Result<Self, Error> {
+        check_author(author, SCOTT_ACCOUNT)?;
+        let keys = ["round", "rejected", "result", "low", "high", "wrong", "lines", "time"];
+        let (mut f, _) = parse_block(body, FEEDBACK_HEADER, &keys, After::Nothing)?;
+        let round = f.require("round")?;
+        let round: u32 = (!round.starts_with('0') && round.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| round.parse().ok())
+            .flatten()
+            .ok_or_else(|| invalid("round", "not a whole number from 1"))?;
+        let rejected = check("rejected", f.require("rejected")?, is_verdict_answer, "not an answer")?;
+        let result = check("result", f.require("result")?, |r| REJECTION_RESULTS.contains(&r), "not a rejection")?;
+        let optional = |field: &'static str, v: String| -> Result<Option<String>, Error> {
+            if v == "none" { Ok(None) } else { check(field, v, is_verdict_answer, "not an answer or none").map(Some) }
+        };
+        let low = optional("low", f.require("low")?)?;
+        let high = optional("high", f.require("high")?)?;
+        let wrong = f.require("wrong")?;
+        let wrong = if wrong == "none" {
+            Vec::new()
+        } else {
+            let list: Vec<String> = wrong.split(", ").map(str::to_string).collect();
+            if !list.iter().all(|a| is_verdict_answer(a)) {
+                return Err(invalid("wrong", "not answers joined by ', ' or none"));
+            }
+            list
+        };
+        let lines = rig_list("lines", &f.require("lines")?)?;
+        let time = check("time", f.require("time")?, is_utc_second, "not YYYY-MM-DDTHH:MM:SSZ")?;
+        Ok(Self { round, rejected, result, low, high, wrong, lines, time })
+    }
+
+    /// Renders the block: every field once, in order, `none` for an empty one.
+    pub fn render(&self) -> String {
+        let or_none = |v: &Option<String>| v.clone().unwrap_or_else(|| "none".into());
+        let wrong = if self.wrong.is_empty() { "none".to_string() } else { self.wrong.join(", ") };
+        format!(
+            "{FEEDBACK_HEADER}\nround: {}\nrejected: {}\nresult: {}\nlow: {}\nhigh: {}\nwrong: {wrong}\nlines: {}\ntime: {}",
+            self.round,
+            self.rejected,
+            self.result,
+            or_none(&self.low),
+            or_none(&self.high),
+            self.lines.join(", "),
+            self.time
+        )
     }
 }
 
@@ -733,6 +891,86 @@ mod tests {
     fn a_part_other_than_one_or_two_is_rejected() {
         let p = format!("factory-result v1\nkind: puzzle\npart: 3\nrig: rig-a\nbranch: solve/b\nbase: {H}\ncommit: {H}\nanswer: 1");
         assert!(ResultComment::parse(SCOTT_ACCOUNT, &p).is_err());
+    }
+
+    fn agreed(rigs: Option<&str>) -> String {
+        let rigs = rigs.map_or(String::new(), |r| format!("rigs: {r}\n"));
+        format!("factory-result v1\nkind: puzzle\npart: 1\nrig: rig-a\n{rigs}branch: solve/b\nbase: {H}\ncommit: {H}\nanswer: 42")
+    }
+
+    #[test]
+    fn a_result_names_its_lines_with_rigs_and_without_it_names_rig_alone() {
+        let a = AgreedResult::parse(SCOTT_ACCOUNT, &agreed(Some("rig-a, rig-b"))).unwrap();
+        assert_eq!(a.rigs.as_deref(), Some(&["rig-a".to_string(), "rig-b".to_string()][..]));
+        assert_eq!(a.lines(), ["rig-a", "rig-b"]);
+        assert_eq!(a.result.rig, "rig-a");
+        assert_eq!(a.render(), agreed(Some("rig-a, rig-b")), "rigs: follows rig:");
+        assert_eq!(ResultComment::parse(SCOTT_ACCOUNT, &a.render()).unwrap(), a.result, "the old parser reads it too");
+        let old = AgreedResult::parse(SCOTT_ACCOUNT, &agreed(None)).unwrap();
+        assert_eq!((old.rigs.clone(), old.lines()), (None, vec!["rig-a".to_string()]));
+        let lone = AgreedResult { result: a.result.clone(), rigs: None };
+        assert_eq!(lone.render(), a.result.render());
+    }
+
+    #[test]
+    fn a_rigs_field_that_breaks_its_rules_is_no_result() {
+        for bad in ["rig-b, rig-c", "rig-a, rig-a", "rig-a,rig-b", "rig-a rig-b", "rig-a, ", "rig-a, RIG-B", "rig-a, -x"] {
+            assert!(AgreedResult::parse(SCOTT_ACCOUNT, &agreed(Some(bad))).is_err(), "{bad:?}");
+            assert!(ResultComment::parse(SCOTT_ACCOUNT, &agreed(Some(bad))).is_err(), "{bad:?}");
+        }
+        assert!(AgreedResult::parse(SCOTT_ACCOUNT, &agreed(Some("rig-a"))).is_ok());
+        let build = format!(
+            "factory-result v1\nkind: build\nrig: rig-a\nrigs: rig-a\nbranch: build/b-01\nbase: {H}\ncommit: {H}\ntests: crates/a/tests/x.rs"
+        );
+        assert_eq!(AgreedResult::parse(SCOTT_ACCOUNT, &build), Err(Error::ForbiddenField("rigs")));
+    }
+
+    fn feedback() -> Feedback {
+        Feedback {
+            round: 2,
+            rejected: "30".into(),
+            result: "too-low".into(),
+            low: Some("30".into()),
+            high: Some("42".into()),
+            wrong: vec!["abc".into(), "7".into()],
+            lines: vec!["rig-a".into(), "rig-b".into()],
+            time: "2026-12-07T05:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn a_feedback_comment_renders_every_field_once_in_order_and_round_trips() {
+        let f = feedback();
+        assert_eq!(
+            f.render(),
+            "factory-feedback v1\nround: 2\nrejected: 30\nresult: too-low\nlow: 30\nhigh: 42\nwrong: abc, 7\nlines: rig-a, rig-b\ntime: 2026-12-07T05:00:00Z"
+        );
+        assert_eq!(Feedback::parse(SCOTT_ACCOUNT, &f.render()).unwrap(), f);
+        let none = Feedback { low: None, high: None, wrong: vec![], ..f.clone() };
+        assert!(none.render().contains("\nlow: none\nhigh: none\nwrong: none\n"), "{}", none.render());
+        assert_eq!(Feedback::parse(SCOTT_ACCOUNT, &none.render()).unwrap(), none);
+        let negative = Feedback { rejected: "-5".into(), low: Some("-5".into()), ..f.clone() };
+        assert_eq!(Feedback::parse(SCOTT_ACCOUNT, &negative.render()).unwrap(), negative);
+    }
+
+    #[test]
+    fn a_feedback_comment_from_another_account_or_with_a_bad_field_is_rejected() {
+        let good = feedback().render();
+        assert!(Feedback::parse(HASAMI_ACCOUNT, &good).is_err());
+        for (from, to) in [
+            ("round: 2", "round: 0"),
+            ("round: 2", "round: x"),
+            ("result: too-low", "result: accepted"),
+            ("lines: rig-a, rig-b", "lines: rig-a,rig-b"),
+            ("lines: rig-a, rig-b", "lines: rig-a, rig-a"),
+            ("time: 2026-12-07T05:00:00Z", "time: 2026-12-07 05:00:00"),
+            ("high: 42", "high: 4 2"),
+            ("low: 30", "low: -"),
+        ] {
+            assert!(Feedback::parse(SCOTT_ACCOUNT, &good.replace(from, to)).is_err(), "{to:?}");
+        }
+        assert!(Feedback::parse(SCOTT_ACCOUNT, &format!("{good}\n\nmore")).is_err());
+        assert!(Feedback::parse(SCOTT_ACCOUNT, &good.replace("\ntime: 2026-12-07T05:00:00Z", "")).is_err());
     }
 
     #[test]

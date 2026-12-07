@@ -30,6 +30,22 @@ impl Gate {
         intake: &dyn Intake,
         job: &PuzzleJob,
     ) -> Result<PuzzleOutcome, Error> {
+        self.check_puzzle_named(client, sandbox, gh, intake, job, &[])
+    }
+
+    /// [`Gate::check_puzzle`] for a result that names the lines that printed
+    /// its answer (B-66): once AoC accepts it, each other line in `named` is
+    /// scored correct without a build, since it printed the answer the gate
+    /// checked, and the rest of `job.others` by their own results.
+    pub fn check_puzzle_named<F: Fetch>(
+        &self,
+        client: &Client<F>,
+        sandbox: &dyn Sandbox,
+        gh: &dyn Github,
+        intake: &dyn Intake,
+        job: &PuzzleJob,
+        named: &[String],
+    ) -> Result<PuzzleOutcome, Error> {
         let mut out = PuzzleOutcome::empty();
         if self.stopped() {
             out.stopped = true;
@@ -43,7 +59,7 @@ impl Gate {
             // acceptance only for the commit AoC accepted.
             if line.get(3).map(String::as_str) == Some(job.result.commit.as_str()) {
                 let verdict = verdict(job, answer, "accepted", None);
-                self.after_accept(sandbox, gh, intake, job, &verdict, &mut out)?;
+                self.after_accept(sandbox, gh, intake, job, named, &verdict, &mut out)?;
             } else if let Some(known) = line.get(4) {
                 // Another result on the accepted part, a rerun's without its
                 // label among them: answered from the ledger, never dropped.
@@ -112,7 +128,7 @@ impl Gate {
             AocVerdict::Right => {
                 self.note(&["accepted", &day, &part, commit, answer])?;
                 let v = verdict(job, answer, "accepted", None);
-                self.after_accept(sandbox, gh, intake, job, &v, &mut out)?;
+                self.after_accept(sandbox, gh, intake, job, named, &v, &mut out)?;
                 let scores: Vec<_> =
                     out.scores.iter().map(|s| json!({ "rig": s.rig, "correct": s.correct })).collect();
                 self.record(self.row(job, answer, "accepted", merge(detail, json!({ "scores": scores, "build_seconds": out.build_seconds, "run_seconds": out.run_seconds }))))?;
@@ -199,19 +215,24 @@ impl Gate {
 
     /// Scores the other rigs, then runs the steps after acceptance that the
     /// ledger does not mark done.
+    #[allow(clippy::too_many_arguments)]
     fn after_accept(
         &self,
         sandbox: &dyn Sandbox,
         gh: &dyn Github,
         intake: &dyn Intake,
         job: &PuzzleJob,
+        named: &[String],
         v: &Verdict,
         out: &mut PuzzleOutcome,
     ) -> Result<(), Error> {
         if self.finished(&job.day.to_string(), &job.part.to_string()) {
             return Ok(());
         }
-        out.scores = score_others(sandbox, job, v.answer.as_deref().unwrap_or_default());
+        let (mut scores, others) = split_named(job, named);
+        let rest = PuzzleJob { others, ..job.clone() };
+        scores.extend(score_others(sandbox, &rest, v.answer.as_deref().unwrap_or_default()));
+        out.scores = scores;
         out.merge_failed = self.steps_after_accept(gh, intake, job, v)?;
         Ok(())
     }
@@ -278,6 +299,20 @@ impl Gate {
     fn times(&self, out: &PuzzleOutcome, detail: &str) -> serde_json::Value {
         json!({ "build_seconds": out.build_seconds, "run_seconds": out.run_seconds, "detail": detail })
     }
+}
+
+/// The other lines a result names (B-66), each scored correct once, since it
+/// printed the answer the gate checked, and the job's other candidates left
+/// to score by their own results. The submitted line is in neither.
+pub(crate) fn split_named(job: &PuzzleJob, named: &[String]) -> (Vec<Score>, Vec<crate::Other>) {
+    let mut scores: Vec<Score> = Vec::new();
+    for rig in named.iter().filter(|r| **r != job.result.rig) {
+        if !scores.iter().any(|s| &s.rig == rig) {
+            scores.push(Score { rig: rig.clone(), correct: true });
+        }
+    }
+    let others = job.others.iter().filter(|o| !named.contains(&o.rig)).cloned().collect();
+    (scores, others)
 }
 
 /// Builds and runs each other rig's candidate on the gate's input. A rig
@@ -519,6 +554,26 @@ mod tests {
         assert!(!out.merge_failed);
         assert!(gh.calls.borrow().is_empty() && intake.days.borrow().is_empty());
         assert_eq!(ledger(&dir), before);
+    }
+
+    #[test]
+    fn the_other_named_lines_score_correct_without_a_build_and_leave_the_rest_to_their_own_results() {
+        let mut j = job(C1);
+        j.others = vec![
+            crate::Other { rig: "rig-b".into(), commit: C2.into() },
+            crate::Other { rig: "rig-c".into(), commit: C2.into() },
+        ];
+        let named = ["rig-a".to_string(), "rig-b".to_string(), "rig-d".to_string()];
+        let (scored, others) = split_named(&j, &named);
+        assert_eq!(
+            scored,
+            vec![Score { rig: "rig-b".into(), correct: true }, Score { rig: "rig-d".into(), correct: true }],
+            "the submitted line is not scored, and each other named line once"
+        );
+        assert_eq!(others, vec![crate::Other { rig: "rig-c".into(), commit: C2.into() }]);
+        let (scored, others) = split_named(&j, &[]);
+        assert!(scored.is_empty());
+        assert_eq!(others, j.others, "a result without rigs: scores the others by their own results");
     }
 
     #[test]

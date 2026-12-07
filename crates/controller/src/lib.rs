@@ -26,6 +26,7 @@ pub mod detached;
 pub mod error;
 pub mod explainer;
 pub mod github;
+pub mod hold;
 pub mod mutation;
 pub mod mutants_weekly;
 pub mod part;
@@ -47,7 +48,7 @@ pub use build::{
     tests_unchanged, verify_red,
 };
 pub use error::Error;
-pub use github::{Github, Posted, post_result, post_stuck};
+pub use github::{Github, Posted, post_agreed, post_result, post_stuck};
 pub use mutation::post_then_mutate;
 pub use part::{
     FailedCase, FailureStep, HOLD_FILE, MAX_RUNS, PartPlan, PartState, PartThread, REAL_CASE, RECORDS_DIR, RigRerun, RunState,

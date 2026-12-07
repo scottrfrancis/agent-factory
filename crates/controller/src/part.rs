@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use acceptance::Bounds;
-use factory_core::{ResultComment, Verdict};
+use factory_core::{AgreedResult, Feedback, ResultComment, SCOTT_ACCOUNT, Verdict};
 
 use crate::puzzle::apply_verdict;
 
@@ -27,21 +27,35 @@ pub const RERUN_VERDICTS: &[&str] = &["too-high", "too-low", "wrong", "mismatch"
 pub struct PartThread {
     pub results: Vec<(u64, ResultComment)>,
     pub verdicts: Vec<(u64, Verdict)>,
+    /// The lines each result names, by its comment id: its `rigs:`, or its `rig:` (B-66).
+    pub named: Vec<(u64, Vec<String>)>,
+    /// Scott's `factory-feedback v1` comments, oldest first (B-66).
+    pub feedbacks: Vec<(u64, Feedback)>,
 }
 
 impl PartThread {
     pub fn read(part: u8, comments: &[poller::Comment]) -> Self {
         let mut t = PartThread::default();
         for c in comments {
-            if let Ok(r) = ResultComment::parse(&c.author, &c.body) {
-                if r.kind == "puzzle" && r.part == Some(part) {
-                    t.results.push((c.id, r));
+            if let Ok(r) = AgreedResult::parse(&c.author, &c.body) {
+                if r.result.kind == "puzzle" && r.result.part == Some(part) {
+                    t.named.push((c.id, r.lines()));
+                    t.results.push((c.id, r.result));
                 }
             } else if let Ok(v) = Verdict::parse(&c.author, &c.body) {
                 t.verdicts.push((c.id, v));
+            } else if let Ok(f) = Feedback::parse(&c.author, &c.body) {
+                if c.author == SCOTT_ACCOUNT {
+                    t.feedbacks.push((c.id, f));
+                }
             }
         }
         t
+    }
+
+    /// The lines the result with comment id `id` names, or none for no such result.
+    pub fn lines_of(&self, id: u64) -> Vec<String> {
+        self.named.iter().find(|(i, _)| *i == id).map(|(_, l)| l.clone()).unwrap_or_default()
     }
 
     /// The bounds from every rejection hasami has written on the part.
@@ -54,7 +68,7 @@ impl PartThread {
     }
 
     /// The last verdict other than `wait` that answers `r`, with its id.
-    fn final_verdict(&self, r: &ResultComment) -> Option<(u64, &Verdict)> {
+    pub(crate) fn final_verdict(&self, r: &ResultComment) -> Option<(u64, &Verdict)> {
         self.verdicts
             .iter()
             .filter(|(_, v)| v.commit == r.commit && v.result != "wait")
@@ -82,7 +96,8 @@ impl PartThread {
         })
     }
 
-    fn bound_verdict_ids(&self) -> Vec<u64> {
+    /// The ids of the verdicts that narrow the bounds, oldest first.
+    pub fn bound_verdict_ids(&self) -> Vec<u64> {
         self.verdicts.iter().filter(|(_, v)| BOUND_VERDICTS.contains(&v.result.as_str())).map(|(id, _)| *id).collect()
     }
 
@@ -128,6 +143,11 @@ pub struct RunState {
     /// seat it is never rerun on the part and never holds the part back from stuck, so the other
     /// lines go on as if it had not run.
     pub dropout: bool,
+    /// The feedback round the seat's last run started in, 0 before any rejection (B-66).
+    pub round: u32,
+    /// The seat's place in the order the lines printed their answers, 0 before any answer: the
+    /// lines an agreed answer names are listed in this order (B-66).
+    pub printed: u64,
 }
 
 /// What the controller remembers of one part between passes. The issue
@@ -154,6 +174,8 @@ pub struct PartState {
     pub recipes: Vec<String>,
     /// The solver seats on the part ran with different recipes.
     pub recipe_mismatch: bool,
+    /// The last place given in the order the lines printed their answers.
+    pub printed_seq: u64,
 }
 
 /// One solver run to start, with the rejections of the rig's earlier answers.
@@ -163,6 +185,14 @@ pub struct SolverPlan {
     /// (answer, verdict word), oldest first.
     pub feedback: Vec<(String, String)>,
     verdicts: Vec<u64>,
+}
+
+impl SolverPlan {
+    /// A run of `rig` with no feedback of its own: a held part's rework, whose prompt carries the
+    /// newest feedback comment's words instead (B-66).
+    pub fn held(rig: &str) -> Self {
+        SolverPlan { rig: rig.to_string(), feedback: Vec::new(), verdicts: Vec::new() }
+    }
 }
 
 /// The runs one pass starts on one part.
@@ -230,7 +260,45 @@ impl PartState {
             closed_idle: false,
             recipes: Vec::new(),
             recipe_mismatch: false,
+            printed_seq: 0,
         }
+    }
+
+    /// Records a run of the validator (`None`) or of a line started in feedback `round`, with
+    /// the rejections it has seen as handled. Called before the run starts, as
+    /// [`PartState::started`] is, so a crash never repeats it.
+    pub fn start_in_round(&mut self, rig: Option<&str>, round: u32, rejections: &[u64]) {
+        let seat = match rig {
+            None => &mut self.validator,
+            Some(rig) => self.rigs.entry(rig.to_string()).or_default(),
+        };
+        seat.runs += 1;
+        seat.round = round;
+        merge(&mut seat.handled, rejections);
+    }
+
+    /// Records that the runs of `plan`, already counted by [`PartState::started`], start in
+    /// feedback `round` and have seen the rejections `rejections`.
+    pub fn in_round(&mut self, plan: &PartPlan, round: u32, rejections: &[u64]) {
+        if plan.validator {
+            self.validator.round = round;
+            merge(&mut self.validator.handled, rejections);
+        }
+        for s in &plan.solvers {
+            let seat = self.rigs.entry(s.rig.clone()).or_default();
+            seat.round = round;
+            merge(&mut seat.handled, rejections);
+        }
+    }
+
+    /// Gives `rig` the next place in the order the lines printed their answers, when it printed
+    /// one.
+    pub fn printed(&mut self, rig: &str, answer: Option<&str>) {
+        if answer.is_none() {
+            return;
+        }
+        self.printed_seq += 1;
+        self.rigs.entry(rig.to_string()).or_default().printed = self.printed_seq;
     }
 
     /// Records the runs of `plan` as started, and the verdicts they answer as
@@ -278,13 +346,15 @@ impl PartState {
             if s.dropout {
                 seat["dropout"] = serde_json::json!(true);
             }
+            seat["round"] = serde_json::json!(s.round);
+            seat["printed"] = serde_json::json!(s.printed);
             seat
         };
         let rigs: serde_json::Map<String, serde_json::Value> =
             self.rigs.iter().map(|(k, v)| (k.clone(), seat(v))).collect();
         serde_json::json!({ "validator": seat(&self.validator), "rigs": rigs, "stuck": self.stuck, "empty_suite": self.empty_suite,
             "merged": self.merged, "closed_idle": self.closed_idle,
-            "recipes": self.recipes, "recipe_mismatch": self.recipe_mismatch }).to_string()
+            "recipes": self.recipes, "recipe_mismatch": self.recipe_mismatch, "printed_seq": self.printed_seq }).to_string()
     }
 
     /// Reads [`PartState::to_json`]; anything unreadable is a fresh state,
@@ -309,6 +379,8 @@ impl PartState {
                 .collect(),
             budget_out: s["budget"].as_str() == Some(crate::budget::BUDGET_OUT),
             dropout: s["dropout"].as_bool().unwrap_or(false),
+            round: s["round"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
+            printed: s["printed"].as_u64().unwrap_or(0),
         };
         PartState {
             validator: seat(&v["validator"]),
@@ -319,6 +391,7 @@ impl PartState {
             closed_idle: v["closed_idle"].as_bool().unwrap_or(false),
             recipes: v["recipes"].as_array().into_iter().flatten().filter_map(|m| m.as_str().map(str::to_string)).collect(),
             recipe_mismatch: v["recipe_mismatch"].as_bool().unwrap_or(false),
+            printed_seq: v["printed_seq"].as_u64().unwrap_or(0),
         }
     }
 }
@@ -1221,6 +1294,38 @@ mod plan_tests {
         assert!(factory_core::thread::is_branch(&b), "{b}");
         assert_eq!(b, "solve/day-05-part-1-rig-a-i12-r2");
     }
+
+    #[test]
+    fn the_thread_reads_each_results_lines_and_scotts_feedback_comments() {
+        let named = factory_core::AgreedResult {
+            result: ResultComment::parse(SCOTT_ACCOUNT, &result("rig-a", H2, "42")).unwrap(),
+            rigs: Some(vec!["rig-a".into(), "rig-b".into()]),
+        };
+        let f = factory_core::Feedback {
+            round: 1,
+            rejected: "42".into(),
+            result: "too-high".into(),
+            low: None,
+            high: Some("42".into()),
+            wrong: vec![],
+            lines: vec!["rig-a".into(), "rig-b".into()],
+            time: "2026-12-07T05:00:00Z".into(),
+        };
+        let t = PartThread::read(
+            1,
+            &[
+                c(1, SCOTT_ACCOUNT, named.render()),
+                c(2, SCOTT_ACCOUNT, result("rig-c", H1, "9")),
+                c(3, SCOTT_ACCOUNT, f.render()),
+                c(4, "mallory", f.render()),
+            ],
+        );
+        assert_eq!(t.results.len(), 2);
+        assert_eq!(t.lines_of(1), ["rig-a", "rig-b"]);
+        assert_eq!(t.lines_of(2), ["rig-c"]);
+        assert!(t.lines_of(5).is_empty());
+        assert_eq!(t.feedbacks, vec![(3, f)]);
+    }
 }
 
 #[cfg(test)]
@@ -1346,6 +1451,41 @@ mod vote_tests {
         let mut rerun = spent(answered(&seats));
         assert_eq!(plan_failure_with(&mut rerun, true), FailureStep::Idle);
     }
+    #[test]
+    fn a_seat_started_in_a_round_keeps_the_round_its_run_count_and_every_rejection_it_has_seen() {
+        let mut s = PartState::default();
+        s.start_in_round(None, 1, &[7]);
+        s.start_in_round(Some("rig-a"), 2, &[7, 9]);
+        s.start_in_round(Some("rig-a"), 2, &[9]);
+        assert_eq!((s.validator.runs, s.validator.round, s.validator.handled.clone()), (1, 1, vec![7]));
+        let a = &s.rigs["rig-a"];
+        assert_eq!((a.runs, a.round, a.handled.clone()), (2, 2, vec![7, 9]));
+        assert_eq!(PartState::from_json(&s.to_json()), s, "the rounds survive the state file");
+    }
+
+    #[test]
+    fn the_runs_of_a_plan_take_the_round_they_start_in() {
+        let mut s = PartState::default();
+        let plan = PartPlan { validator: true, solvers: vec![SolverPlan::held("rig-a")] };
+        s.started(&plan, &PartThread::default());
+        s.in_round(&plan, 2, &[4, 6]);
+        assert_eq!((s.validator.runs, s.validator.round, s.validator.handled.clone()), (1, 2, vec![4, 6]));
+        assert_eq!((s.rigs["rig-a"].runs, s.rigs["rig-a"].round, s.rigs["rig-a"].handled.clone()), (1, 2, vec![4, 6]));
+        assert!(s.rigs.get("rig-b").is_none());
+    }
+
+    #[test]
+    fn each_answer_a_line_prints_takes_the_next_place_in_the_order() {
+        let mut s = PartState::default();
+        s.printed("rig-b", Some("42"));
+        s.printed("rig-a", Some("42"));
+        s.printed("rig-c", None);
+        let (a, b) = (&s.rigs["rig-a"], &s.rigs["rig-b"]);
+        assert!(b.printed < a.printed, "{s:?}");
+        assert_eq!(s.rigs.get("rig-c").map_or(0, |r| r.printed), 0, "no answer, no place");
+        assert_eq!(PartState::from_json(&s.to_json()), s);
+    }
+
 }
 
 #[cfg(test)]

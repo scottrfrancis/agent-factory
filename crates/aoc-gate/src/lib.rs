@@ -39,7 +39,7 @@ pub use dryrun::{DryRunIntake, judge, known_answer};
 pub use rerun::RerunIntake;
 pub use build::{crates_changed, out_of_scope};
 pub use state::{LEDGER_FILE, RECORD_FILE, STOP_FILE};
-pub use thread::{ThreadComment, other_candidates, pending_result};
+pub use thread::{ThreadComment, other_candidates, pending_agreed, pending_result, pending_unheld_result};
 pub use workspace::release_binary;
 
 /// The wrong submissions on one part that stop the line.
