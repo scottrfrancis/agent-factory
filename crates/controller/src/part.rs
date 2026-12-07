@@ -378,26 +378,59 @@ pub fn consensus(state: &PartState) -> Vec<(String, Vec<String>)> {
     by_answer.into_iter().filter(|(_, rigs)| rigs.len() >= 2).map(|(a, rigs)| (a.to_string(), rigs)).collect()
 }
 
+/// The lines to comment by consensus as a seat ends (B-59), as (answer, line) in answer and then
+/// line order: every line whose last answer another line also printed inside `bounds`
+/// ([`consensus`]), from this round or an earlier one. A line whose seat is still `running` is
+/// left to be commented for its own answer when its seat ends, though the answer it printed
+/// before counts toward agreement; and a line the thread already holds a result of that answer
+/// from is not commented again.
+pub fn to_comment(state: &PartState, bounds: &Bounds, thread: &PartThread, running: &[String]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (answer, rigs) in consensus(state) {
+        if bounds.check(&answer).is_err() {
+            continue;
+        }
+        for rig in rigs {
+            let commented = thread.results.iter().any(|(_, r)| r.rig == rig && r.answer.as_deref() == Some(answer.as_str()));
+            if !commented && !running.contains(&rig) {
+                out.push((answer.clone(), rig));
+            }
+        }
+    }
+    out
+}
+
+/// [`plan_failure_with`] on a part where a single line's answer that passed
+/// the suite went to the gate on its own, as on a rerun; `revised` is kept
+/// for callers and changes nothing.
+pub fn plan_failure(state: &mut PartState, revised: bool) -> FailureStep {
+    let _ = revised;
+    plan_failure_with(state, true)
+}
+
 /// Decides the next step on a part where no answer went to the gate, from
 /// each rig's last answer and failing cases in `state`, and records the
 /// runs it starts there (before they start, as [`PartState::started`] does).
 /// The suite holds only the puzzle's examples, so the validator never reruns
-/// here; `revised` is kept for callers and changes nothing.
+/// here. `alone` says whether a single line's answer that passed the suite
+/// went to the gate on its own: true on a rerun, false on a live or backfill
+/// part, where that answer waits for a second line to print it (B-59).
 ///
 /// - A part already commented stuck, or one no rig has run on, starts
 ///   nothing.
 /// - With an empty suite, a part where no two rigs agree is stuck at once:
 ///   nothing can tell their answers apart. Where two agree, consensus has
 ///   already sent the answer to the gate, so nothing starts.
-/// - A part where a rig's answer passed a non-empty suite starts nothing.
+/// - With `alone`, a part where a rig's answer passed a non-empty suite
+///   starts nothing.
 /// - Otherwise each rig with failing cases and a run left reruns with its
 ///   own failing cases.
 /// - When nothing can start and no rig has a run left, the part is stuck:
 ///   the body of the one stuck comment lists each rig's last answer and
 ///   failing cases. A part with nothing to start where a rig still has a run
-///   left (its crate never built, say) waits.
-pub fn plan_failure(state: &mut PartState, revised: bool) -> FailureStep {
-    let _ = revised;
+///   left (its crate never built, or its answer passed the suite alone, say)
+///   waits.
+pub fn plan_failure_with(state: &mut PartState, alone: bool) -> FailureStep {
     if state.stuck || state.rigs.values().all(|s| s.runs == 0) {
         return FailureStep::Idle;
     }
@@ -408,7 +441,7 @@ pub fn plan_failure(state: &mut PartState, revised: bool) -> FailureStep {
         state.stuck = true;
         return FailureStep::Stuck(stuck_body(state));
     }
-    if state.rigs.values().any(|s| s.answer.is_some() && s.failed.is_empty()) {
+    if alone && state.rigs.values().any(|s| s.answer.is_some() && s.failed.is_empty()) {
         return FailureStep::Idle;
     }
     let reruns: Vec<RigRerun> = state
@@ -494,7 +527,7 @@ fn stuck_body(state: &PartState) -> String {
     let why = if state.empty_suite {
         "the suite holds none of the puzzle's examples and no two rigs agree on an answer"
     } else {
-        "no answer passed the suite or went to the gate by consensus, and no rig has a run left"
+        "no answer went to the gate, and no rig has a run left"
     };
     let mut body = format!("{STUCK_HEADLINE} {why}, so the controller starts nothing more on it.\n");
     for (rig, s) in &state.rigs {
@@ -1094,5 +1127,104 @@ mod plan_tests {
         let b = solve_branch(5, 1, "rig-a", 12, 2);
         assert!(factory_core::thread::is_branch(&b), "{b}");
         assert_eq!(b, "solve/day-05-part-1-rig-a-i12-r2");
+    }
+}
+
+#[cfg(test)]
+mod vote_tests {
+    use super::*;
+    use factory_core::SCOTT_ACCOUNT;
+
+    /// Each line's last answer and failed cases, after one run each.
+    fn answered(seats: &[(&str, Option<&str>, Vec<FailedCase>)]) -> PartState {
+        let names: Vec<String> = seats.iter().map(|(rig, _, _)| rig.to_string()).collect();
+        let mut s = PartState::after_first_pass(&names);
+        for (rig, answer, failed) in seats {
+            let seat = s.rigs.get_mut(*rig).unwrap();
+            seat.answer = answer.map(str::to_string);
+            seat.failed = failed.clone();
+        }
+        s
+    }
+
+    fn example(case: &str) -> FailedCase {
+        FailedCase { case: case.into(), input: "in\n".into(), expected: "5".into(), printed: "6".into() }
+    }
+
+    /// A result comment of `rig` with `answer`, as the thread holds it.
+    fn commented(id: u64, rig: &str, answer: &str) -> poller::Comment {
+        let body = ResultComment {
+            kind: "puzzle".into(),
+            part: Some(1),
+            rig: rig.into(),
+            branch: solve_branch(5, 1, rig, 12, 1),
+            base: "1".repeat(40),
+            commit: "2".repeat(40),
+            answer: Some(answer.into()),
+            tests: None,
+        }
+        .render();
+        poller::Comment { id, author: SCOTT_ACCOUNT.into(), body }
+    }
+
+    fn picks(v: &[(&str, &str)]) -> Vec<(String, String)> {
+        v.iter().map(|(a, r)| (a.to_string(), r.to_string())).collect()
+    }
+
+    #[test]
+    fn two_lines_that_agree_are_each_commented_though_one_failed_an_example_and_a_lone_line_is_not() {
+        let quiet = PartThread::default();
+        let s = answered(&[("rig-a", Some("42"), vec![]), ("rig-b", Some("42"), vec![example("01")]), ("rig-c", Some("9"), vec![])]);
+        assert_eq!(to_comment(&s, &Bounds::default(), &quiet, &[]), picks(&[("42", "rig-a"), ("42", "rig-b")]));
+        let lone = answered(&[("rig-a", Some("42"), vec![]), ("rig-b", Some("7"), vec![example("01")]), ("rig-c", None, vec![])]);
+        assert!(to_comment(&lone, &Bounds::default(), &quiet, &[]).is_empty(), "one line is not a vote");
+    }
+
+    #[test]
+    fn an_agreed_answer_the_bounds_rule_out_is_not_commented() {
+        let s = answered(&[("rig-a", Some("42"), vec![]), ("rig-b", Some("42"), vec![]), ("rig-c", Some("30"), vec![])]);
+        let bounds = Bounds::parse("too_high = [\"42\"]\n").unwrap();
+        assert!(to_comment(&s, &bounds, &PartThread::default(), &[]).is_empty());
+    }
+
+    #[test]
+    fn a_running_lines_earlier_answer_counts_toward_agreement_but_it_waits_for_its_seat_to_end() {
+        let s = answered(&[("rig-a", Some("42"), vec![example("01")]), ("rig-b", Some("42"), vec![example("01")])]);
+        let running = vec!["rig-a".to_string()];
+        assert_eq!(to_comment(&s, &Bounds::default(), &PartThread::default(), &running), picks(&[("42", "rig-b")]));
+    }
+
+    #[test]
+    fn a_line_the_thread_holds_with_that_answer_is_not_commented_twice() {
+        let s = answered(&[("rig-a", Some("42"), vec![]), ("rig-b", Some("42"), vec![]), ("rig-c", Some("42"), vec![])]);
+        // rig-b's earlier result was another answer, so it is commented for this one.
+        let thread = PartThread::read(1, &[commented(1, "rig-a", "42"), commented(2, "rig-b", "41")]);
+        assert_eq!(to_comment(&s, &Bounds::default(), &thread, &[]), picks(&[("42", "rig-b"), ("42", "rig-c")]));
+    }
+
+    #[test]
+    fn on_a_live_part_a_lone_suite_passer_waits_and_the_lines_with_failing_cases_rerun() {
+        let seats = [("rig-a", Some("42"), vec![]), ("rig-b", Some("41"), vec![example("01")])];
+        let mut live = answered(&seats);
+        let FailureStep::Rerun(r) = plan_failure_with(&mut live, false) else { panic!("expected Rerun") };
+        assert_eq!(r.iter().map(|x| x.rig.as_str()).collect::<Vec<_>>(), ["rig-b"]);
+        let mut rerun = answered(&seats);
+        assert_eq!(plan_failure_with(&mut rerun, true), FailureStep::Idle, "on a rerun the passing answer went alone");
+    }
+
+    #[test]
+    fn on_a_live_part_a_lone_suite_passer_with_no_run_left_leaves_the_part_stuck() {
+        let seats = [("rig-a", Some("42"), vec![]), ("rig-b", Some("41"), vec![example("01")])];
+        let spent = |mut s: PartState| {
+            for seat in s.rigs.values_mut() {
+                seat.runs = MAX_RUNS;
+            }
+            s
+        };
+        let mut live = spent(answered(&seats));
+        assert!(matches!(plan_failure_with(&mut live, false), FailureStep::Stuck(_)));
+        assert!(live.stuck);
+        let mut rerun = spent(answered(&seats));
+        assert_eq!(plan_failure_with(&mut rerun, true), FailureStep::Idle);
     }
 }

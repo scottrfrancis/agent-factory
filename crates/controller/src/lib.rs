@@ -51,8 +51,8 @@ pub use github::{Github, Posted, post_result, post_stuck};
 pub use mutation::post_then_mutate;
 pub use part::{
     FailedCase, FailureStep, MAX_RUNS, PartPlan, PartState, PartThread, REAL_CASE, RECORDS_DIR, RigRerun, RunState,
-    STUCK_HEADLINE, SolverPlan, consensus, last_branch, last_record, part1_base, plan_failure, plan_part, record_run,
-    rerun_feedback, solve_branch, solve_branch_run,
+    STUCK_HEADLINE, SolverPlan, consensus, last_branch, last_record, part1_base, plan_failure, plan_failure_with, plan_part,
+    record_run, rerun_feedback, solve_branch, solve_branch_run, to_comment,
 };
 pub use retry::{
     COMMENT_RETRY_DELAY, GitRemote, Pushed, Remote, post_result_with_retry, push_branch, push_command, retry_allowed,
