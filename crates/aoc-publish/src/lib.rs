@@ -27,6 +27,7 @@ mod clock;
 mod day;
 mod filter;
 mod lines;
+mod pr_state;
 mod private;
 mod request;
 mod strip;
@@ -39,6 +40,7 @@ pub use clock::{day_over_at, due_day};
 pub use day::{DayRuns, RECORDS_DIR, RecordName, Row, Run, ledger_answers};
 pub use filter::{Solution, screen, stage, stage_with};
 pub use lines::parse_lines;
+pub use pr_state::pr_open_or_merged;
 pub use private::{accepted_answers, write_board, write_private};
 pub use request::Request;
 
@@ -84,7 +86,8 @@ pub enum Outcome {
 
 /// The seam for the public repo and its PRs.
 pub trait PublicRepo {
-    /// True when a PR from `branch` exists, open, closed or merged.
+    /// True when a PR from `branch` is open or merged. A PR closed without
+    /// merging does not count, so its day is published again.
     fn pr_exists(&self, branch: &str) -> Result<bool, Error>;
     /// Opens one PR from `branch` whose tree adds exactly the files under
     /// `staged`, at the same relative paths.
@@ -133,7 +136,8 @@ pub fn run<R: PublicRepo>(
 
 /// Publishes `day` once it is over: stages the filtered tree, checked
 /// against `black`, and opens one PR from [`branch_name`]. Does nothing with
-/// `STOP` present, before the next unlock, or when the PR already exists.
+/// `STOP` present, before the next unlock, or when the day's PR is open or
+/// merged.
 pub fn run_with<R: PublicRepo>(
     repo: &R,
     config: &Config,

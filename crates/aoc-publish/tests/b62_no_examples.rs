@@ -207,7 +207,7 @@ if [ "$1" = pr ] && [ "$2" = list ]; then
     if [ "$prev" = --head ]; then head="$a"; fi
     prev="$a"
   done
-  if grep -qx -- "$head" "$dir/existing" 2>/dev/null; then echo 1; else echo 0; fi
+  if grep -qx -- "$head" "$dir/existing" 2>/dev/null; then echo OPEN; fi
   exit 0
 fi
 echo "https://example.invalid/pull/1"
@@ -389,9 +389,9 @@ fn pr_list(day: u8) -> Vec<String> {
         "--head",
         &format!("publish/day-{day:02}"),
         "--json",
-        "number",
+        "state",
         "--jq",
-        "length",
+        ".[].state",
     ]
     .iter()
     .map(|s| s.to_string())
