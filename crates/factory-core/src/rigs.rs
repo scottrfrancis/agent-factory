@@ -202,4 +202,17 @@ mod tests {
         assert_eq!(RigConfig::parse(&text).unwrap(), c);
         assert!(!RigConfig::parse(DOCUMENT).unwrap().render().contains("host"));
     }
+
+    const TWO_UNITS: &str = "{ rigs = { rig-a = { harness = \"pi\", model = \"coder\", provider = \"litellm\" }, rig-g = { harness = \"omp\", model = \"m\", provider = \"llama\", host = \"bladerunner\", units = [\"plan\", \"build\"] } } }";
+
+    #[test]
+    fn a_rigs_units_are_kept_by_name_and_rendered_back() {
+        let c = RigConfig::parse(TWO_UNITS).unwrap();
+        assert_eq!(c.units("rig-g"), Some(&["plan".to_string(), "build".to_string()][..]));
+        assert_eq!(c.units("rig-a"), None, "a one-unit rig");
+        let text = c.render();
+        assert_eq!(text.matches("units").count(), 1, "{text}");
+        assert_eq!(RigConfig::parse(&text).unwrap(), c);
+        assert!(!RigConfig::parse(HOSTED).unwrap().render().contains("units"));
+    }
 }

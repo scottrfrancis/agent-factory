@@ -643,4 +643,81 @@ mod tests {
         assert!(!recipe_mismatch(&["a", "a"]));
         assert!(recipe_mismatch(&["a", "b", "a"]));
     }
+
+    const PLAN_TOML: &str = "[omp]\nthinking = \"off\"\n[plan]\nwall_seconds = 300\n[plan.omp]\nthinking = \"high\"\ncontext_window = 32768\nother = 1\n[plan.server]\nkind = \"llama\"\nargs = [\"--jinja\"]\n";
+
+    #[test]
+    fn the_plan_table_reads_the_plan_units_settings_as_the_seats_own_are_read() {
+        assert_eq!(
+            plan_table(PLAN_TOML, "omp"),
+            Ok(serde_json::json!({ "thinking": "high", "wall_seconds": 300, "server": { "kind": "llama", "args": ["--jinja"] }, "omp": { "context_window": 32768 } }))
+        );
+        assert_eq!(plan_table("[plan]\nwall_seconds = 60\n", "omp"), Ok(serde_json::json!({ "thinking": "default", "wall_seconds": 60 })));
+        assert_eq!(
+            plan_table("[plan]\nwall_seconds = 60\n[plan.omp]\nthinking = \"low\"\n", "omp"),
+            Ok(serde_json::json!({ "thinking": "low", "wall_seconds": 60 })),
+            "an [omp] table with no laptop keys sends no omp"
+        );
+        assert_eq!(plan_table("[plan]\nwall_seconds = 60\n[plan.pi]\nthinking = \"low\"\n", "omp").unwrap()["thinking"], "default", "the seat's own harness");
+        for (toml, word) in [
+            ("[omp]\nthinking = \"off\"\n", "[plan]"),
+            ("plan = 3\n", "[plan]"),
+            ("[plan]\n[plan.omp]\nthinking = \"high\"\n", "wall_seconds"),
+            ("[plan]\nwall_seconds = 0\n", "wall_seconds"),
+            ("[plan]\nwall_seconds = \"300\"\n", "wall_seconds"),
+            ("[plan]\nwall_seconds = 1.5\n", "wall_seconds"),
+            ("not toml [", "settings"),
+        ] {
+            let e = plan_table(toml, "omp").expect_err(toml);
+            assert!(e.contains(word), "{toml:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_two_unit_seat_needs_each_units_user_prompt_and_its_models_plan() {
+        let d = std::env::temp_dir().join(format!("prompts-units-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        for sub in ["model", "user", "recipe"] {
+            fs::create_dir_all(d.join(sub)).unwrap();
+        }
+        fs::write(d.join("model/m.toml"), PLAN_TOML).unwrap();
+        fs::write(d.join("recipe/plan.md"), "PLAN HALF\n").unwrap();
+        fs::write(d.join("recipe/build.md"), "BUILD HALF\n").unwrap();
+        fs::write(d.join("user/omp-plan.md"), "plan {day}\n").unwrap();
+        let roots = [d.clone()];
+        let e = Units::load(&roots, "omp", "m").unwrap_err();
+        assert!(e.contains("prompts/user/omp-build.md"), "{e}");
+        fs::write(d.join("user/omp-build.md"), "build {day}\n").unwrap();
+        let u = Units::load(&roots, "omp", "m").unwrap();
+        assert_eq!((u.plan_recipe.as_str(), u.build_recipe.as_str()), ("PLAN HALF\n", "BUILD HALF\n"));
+        assert_eq!((u.plan_template.as_str(), u.build_template.as_str()), ("plan {day}\n", "build {day}\n"));
+        assert_eq!(u.plan["wall_seconds"], 300);
+        let e = Units::load(&roots, "omp", "absent").unwrap_err();
+        assert!(e.contains("[plan]"), "a model without settings: {e}");
+        fs::remove_file(d.join("user/omp-plan.md")).unwrap();
+        assert!(Units::load(&roots, "omp", "m").unwrap_err().contains("prompts/user/omp-plan.md"));
+    }
+
+    #[test]
+    fn the_build_units_layers_append_the_model_adapter_alone_and_hash_both_templates() {
+        let u = Units {
+            plan_recipe: "P".into(),
+            build_recipe: "B".into(),
+            plan_template: "plan\n".into(),
+            build_template: "build {day}\n".into(),
+            plan: serde_json::json!({}),
+        };
+        let mut l = layers("omp", "HARNESS\n", "MODEL\n", "");
+        l.recipe = "PB".into();
+        l.user_template = "one unit\n".into();
+        l.hashes = Hashes { recipe: "r".into(), harness_adapter: "h".into(), model_adapter: "m".into(), user_template: "u".into() };
+        let b = u.build_layers(&l);
+        assert_eq!(b.appended().as_deref(), Some("MODEL\n"));
+        assert_eq!(b.user_prompt(2026, 5, 1, ""), "build 5\n");
+        assert_eq!(b.recipe, "PB", "the recipe is both halves, run in turn");
+        assert_eq!(b.hashes.recipe, "r");
+        assert_eq!(b.hashes.model_adapter, "m");
+        assert_eq!(b.hashes.harness_adapter, sha256_hex(b""));
+        assert_eq!(b.hashes.user_template, sha256_hex(b"plan\nbuild {day}\n"));
+    }
 }

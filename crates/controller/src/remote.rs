@@ -1406,4 +1406,129 @@ mod tests {
         assert_eq!(container_wall(r#"{"started_at":10,"ended_at":null}"#), None);
         assert_eq!(container_wall("{"), None);
     }
+
+    fn plan_file() -> PlanFile {
+        PlanFile { thinking: "high".into(), wall_seconds: 300, server: None, omp: None }
+    }
+
+    #[test]
+    fn a_plan_object_holds_a_thinking_word_and_a_wall_and_may_hold_the_two_tables() {
+        let full = json!({ "thinking": "high", "wall_seconds": 300, "server": { "kind": "llama" }, "omp": { "tools": ["read"] } });
+        let p = PlanFile::parse(&full).unwrap();
+        assert_eq!(p, PlanFile { server: Some(json!({ "kind": "llama" })), omp: Some(json!({ "tools": ["read"] })), ..plan_file() });
+        assert_eq!(p.to_json(), full);
+        assert_eq!(plan_file().to_json(), json!({ "thinking": "high", "wall_seconds": 300 }), "no tables, no keys");
+        for (bad, why) in [
+            (json!({ "wall_seconds": 300 }), "no thinking"),
+            (json!({ "thinking": "high" }), "no wall"),
+            (json!({ "thinking": "high", "wall_seconds": 300, "cmd": "id" }), "another field"),
+            (json!({ "thinking": "HIGH", "wall_seconds": 300 }), "a thinking word out of its pattern"),
+            (json!({ "thinking": 1, "wall_seconds": 300 }), "thinking not a string"),
+            (json!({ "thinking": "high", "wall_seconds": 0 }), "a wall of 0"),
+            (json!({ "thinking": "high", "wall_seconds": MAX_WALL_SECONDS + 1 }), "a wall over a day"),
+            (json!({ "thinking": "high", "wall_seconds": "300" }), "a wall not a number"),
+            (json!({ "thinking": "high", "wall_seconds": 300, "server": "llama" }), "a server not a table"),
+            (json!({ "thinking": "high", "wall_seconds": 300, "omp": [] }), "omp not a table"),
+            (json!("plan"), "not an object"),
+        ] {
+            let e = PlanFile::parse(&bad).expect_err(why);
+            assert!(e.contains("plan"), "{why}: {e}");
+        }
+        assert!(PlanFile::parse(&json!({ "thinking": "high", "wall_seconds": MAX_WALL_SECONDS })).is_ok());
+    }
+
+    #[test]
+    fn a_seat_file_carries_its_plan_object_and_checks_it_as_its_own() {
+        let s = SeatFile { plan: Some(plan_file()), ..seat_file() };
+        let text = s.render().unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["plan"], json!({ "thinking": "high", "wall_seconds": 300 }), "{text}");
+        assert_eq!(SeatFile::parse(&text), Ok(s.clone()));
+        let bad = SeatFile { plan: Some(PlanFile { thinking: "loud".into(), ..plan_file() }), ..seat_file() };
+        assert!(bad.render().unwrap_err().contains("plan"), "the plan's thinking is checked");
+        let bad = SeatFile { plan: Some(PlanFile { wall_seconds: 0, ..plan_file() }), ..seat_file() };
+        assert!(bad.render().is_err(), "and its wall");
+        assert!(SeatFile::parse(&text.replace(r#""wall_seconds":300"#, r#""wall_seconds":0"#)).is_err());
+    }
+
+    #[test]
+    fn the_units_list_keeps_plan_and_build_entries_with_both_times_in_order() {
+        let v = json!({ "units": [
+            { "name": "plan", "started_at": 10.0, "ended_at": 12.5 },
+            { "name": "review", "started_at": 1, "ended_at": 2 },
+            { "name": "build", "started_at": 13, "ended_at": 13 },
+            { "name": "build", "started_at": 14, "ended_at": 13 },
+            { "name": "build", "started_at": 14 },
+            { "started_at": 1, "ended_at": 2 },
+        ] });
+        let u = unit_times(&v);
+        assert_eq!(u, [
+            UnitTime { name: "plan".into(), started_at: 10.0, ended_at: 12.5 },
+            UnitTime { name: "build".into(), started_at: 13.0, ended_at: 13.0 },
+        ]);
+        assert_eq!(u[0].wall_seconds(), 2.5);
+        assert_eq!(u[0].to_json(), json!({ "name": "plan", "started_at": 10.0, "ended_at": 12.5, "wall_seconds": 2.5 }));
+        assert!(unit_times(&json!({})).is_empty() && unit_times(&json!({ "units": "plan" })).is_empty());
+    }
+
+    #[test]
+    fn a_seat_with_a_plan_unit_and_no_build_unit_had_no_plan() {
+        let unit = |name: &str| UnitTime { name: name.into(), started_at: 1.0, ended_at: 2.0 };
+        let facts = |units: Vec<UnitTime>| RemoteFacts { units, ..RemoteFacts::default() };
+        assert!(facts(vec![unit("plan")]).no_plan());
+        assert!(!facts(vec![unit("plan"), unit("build")]).no_plan());
+        assert!(!facts(vec![]).no_plan(), "a one-unit seat");
+        assert!(!facts(vec![unit("build")]).no_plan());
+        let d = std::env::temp_dir().join(format!("remote-units-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let f = facts(vec![unit("plan")]);
+        f.write(&d).unwrap();
+        assert_eq!(RemoteFacts::read(&d), Some(f), "the units round-trip through the run directory");
+    }
+
+    #[test]
+    fn a_two_unit_bundle_holds_each_units_recipe_and_the_plan_member() {
+        let d = std::env::temp_dir().join(format!("remote-two-bundle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("ws")).unwrap();
+        fs::write(d.join(PROMPT_FILE), "build it").unwrap();
+        let spec = RunSpec {
+            name: "seat-1".into(),
+            image: RIG_IMAGE.into(),
+            rig: factory_core::Rig { name: "rig-g".into(), harness: "omp".into(), model: MODEL_ALIAS.into(), provider: PROVIDER.into(), effort: None },
+            workspace: d.join("ws"),
+            puzzle_dir: None,
+            network: NETWORK.into(),
+            proxy_key: String::new(),
+            proxy_base_url: String::new(),
+        };
+        let limits = Limits { wall: Duration::from_secs(60), token_budget: u64::MAX };
+        let plan = PlanUnit { prompt: "plan it".into(), plan_recipe: "P".into(), build_recipe: "B".into(), settings: plan_file() };
+        let runner = RemoteRunner::for_run(&d, RemoteTarget::new("/k", "h").unwrap()).with_layers(None, None);
+        let files = |r: &RemoteRunner| -> Vec<(String, Option<String>)> {
+            tar::read(&r.bundle(&spec, &limits).unwrap())
+                .unwrap()
+                .into_iter()
+                .map(|e| match e.kind {
+                    tar::Kind::File(data, _) => (e.path, Some(String::from_utf8(data).unwrap())),
+                    tar::Kind::Dir => (e.path, None),
+                })
+                .collect()
+        };
+        let one = files(&runner);
+        assert!(one.iter().all(|(p, _)| !p.starts_with("plan") && !p.ends_with("AGENTS.md")), "one unit: {one:?}");
+        let two = files(&runner.clone().with_plan(Some(plan)));
+        let get = |p: &str| two.iter().find(|(q, _)| q == p).map(|(_, t)| t.clone());
+        assert_eq!(get("layers/AGENTS.md"), Some(Some("B".into())));
+        assert_eq!(get("layers/CLAUDE.md"), Some(Some("B".into())));
+        assert_eq!(get("plan"), Some(None));
+        assert_eq!(get("plan/prompt.md"), Some(Some("plan it".into())));
+        assert_eq!(get("plan/layers"), Some(None));
+        assert_eq!(get("plan/layers/AGENTS.md"), Some(Some("P".into())));
+        assert_eq!(get("plan/layers/CLAUDE.md"), Some(Some("P".into())));
+        assert_eq!(get("prompt.md"), Some(Some("build it".into())));
+        let seat = SeatFile::parse(&get("seat.json").flatten().unwrap()).unwrap();
+        assert_eq!(seat.plan, Some(plan_file()));
+    }
 }

@@ -2211,4 +2211,179 @@ mod tests {
         let t = Instant::now();
         assert_eq!(rig_deadline(t, 600), t + Duration::from_secs(660), "the wall limit and a minute's grace");
     }
+
+    fn plan_file() -> crate::remote::PlanFile {
+        crate::remote::PlanFile { thinking: "off".into(), wall_seconds: 300, server: None, omp: Some(json!({ "tools": ["read"] })) }
+    }
+
+    /// A two-unit bundle: [`good`] with the plan object and the plan member.
+    fn two() -> Vec<tar::Entry> {
+        let s = SeatFile { plan: Some(plan_file()), ..seat_file("high") }.render().unwrap();
+        let mut e = good();
+        e[0] = entry("seat.json", Some(&s));
+        e.extend([entry("plan", None), entry("plan/prompt.md", Some("plan it")), entry("plan/layers", None), entry("plan/layers/AGENTS.md", Some("P"))]);
+        e
+    }
+
+    #[test]
+    fn the_plan_unit_is_the_seat_with_the_plan_objects_settings() {
+        let seat = check_bundle(&two()).unwrap();
+        let plan = seat.plan.as_deref().expect("a plan unit");
+        assert_eq!((plan.file.thinking.as_str(), plan.file.wall_seconds), ("off", 300));
+        assert_eq!(plan.omp.tools, Some(vec!["read".to_string()]));
+        assert_eq!((plan.file.run.as_str(), plan.file.harness), ("seat-1", Harness::Omp), "the seat's own name and harness");
+        assert!(plan.plan.is_none() && plan.file.plan.is_none());
+        assert_eq!((seat.file.thinking.as_str(), seat.file.wall_seconds), ("high", 600), "the build unit keeps the seat's");
+        assert!(seat.omp.tools.is_none());
+        let bad = SeatFile { plan: Some(crate::remote::PlanFile { omp: Some(json!({ "tools": ["web_search"] })), ..plan_file() }), ..seat_file("high") };
+        let e = Seat::from_file(bad).unwrap_err();
+        assert!(e.starts_with("plan: ") && e.contains("web_search"), "{e}");
+    }
+
+    #[test]
+    fn a_plan_member_holds_only_its_prompt_and_its_layers() {
+        assert!(check_bundle(&two()).is_ok());
+        let with = |extra: tar::Entry| {
+            let mut e = two();
+            e.push(extra);
+            check_bundle(&e)
+        };
+        assert!(with(entry("plan/layers/CLAUDE.md", Some("P"))).is_ok());
+        assert!(with(entry("plan/other.md", Some("x"))).is_err(), "another file");
+        assert!(with(entry("plan/layers2/x", Some("x"))).is_err());
+        assert!(with(entry("plans", None)).is_err(), "another member");
+        let replaced = |at: usize, e: tar::Entry| {
+            let mut v = two();
+            v[at] = e;
+            check_bundle(&v)
+        };
+        assert!(replaced(5, entry("plan", Some("x"))).is_err(), "plan as a file");
+        assert!(replaced(6, entry("plan/prompt.md", None)).is_err(), "prompt.md as a directory");
+        assert!(replaced(7, entry("plan/layers", Some("x"))).is_err(), "layers as a file");
+        let e = replaced(6, entry("plan/layers/x", Some("x"))).unwrap_err();
+        assert!(e.contains("prompt.md"), "a plan member without its prompt: {e}");
+        assert_eq!(check_plan_entry(&entry("plan/prompt.md", Some("p"))), Ok(true));
+        assert_eq!(check_plan_entry(&entry("plan/layers/a", Some("p"))), Ok(false));
+        assert_eq!(check_plan_entry(&entry("plan", None)), Ok(false));
+        let mut no_object = two();
+        no_object[0] = entry("seat.json", Some(&seat("high").file.render().unwrap()));
+        assert!(check_bundle(&no_object).unwrap_err().contains("plan"));
+        let no_member: Vec<tar::Entry> = two().into_iter().filter(|e| !e.path.starts_with("plan")).collect();
+        assert!(check_bundle(&no_member).unwrap_err().contains("plan"));
+    }
+
+    #[test]
+    fn the_build_units_wall_is_the_seats_less_the_seconds_since_the_plan_unit_started() {
+        assert_eq!(build_wall(600, Duration::from_secs(4)), 596);
+        assert_eq!(build_wall(600, Duration::from_millis(4001)), 595, "a part second counts");
+        assert_eq!(build_wall(600, Duration::ZERO), 600);
+        assert_eq!(build_wall(600, Duration::from_secs(600)), 1, "at least a second");
+        assert_eq!(build_wall(600, Duration::from_secs(9000)), 1);
+    }
+
+    #[test]
+    fn a_two_unit_seats_times_span_its_units() {
+        let container = json!({ "started_at": 5.0, "ended_at": 6.0 });
+        let units = json!([{ "name": "plan", "started_at": 10.0, "ended_at": 20.0 }, { "name": "build", "started_at": 21.0, "ended_at": 30.0 }]);
+        let t = with_units(container.clone(), units.clone());
+        assert_eq!(t, json!({ "started_at": 10.0, "ended_at": 30.0, "units": units }));
+        let only_plan = json!([{ "name": "plan", "started_at": 10.0, "ended_at": 20.0 }]);
+        assert_eq!(with_units(container.clone(), only_plan.clone()), json!({ "started_at": 10.0, "ended_at": 20.0, "units": only_plan }));
+        let odd = json!([{ "name": "plan" }]);
+        assert_eq!(with_units(container, odd.clone()), json!({ "started_at": 5.0, "ended_at": 6.0, "units": odd }), "the container's times stay");
+    }
+
+    fn write(root: &Path, rel: &str, text: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+
+    #[test]
+    fn restoring_deletes_what_was_added_and_puts_back_what_changed_but_keeps_the_hand_off() {
+        use std::os::unix::fs::PermissionsExt;
+        let w = tmp("restore");
+        write(&w, "src/lib.rs", "lib\n");
+        write(&w, "notes.txt", "keep\n");
+        write(&w, "run.sh", "#!/bin/sh\n");
+        fs::set_permissions(w.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        write(&w, "gone/inner.txt", "inner\n");
+        fs::create_dir_all(w.join("empty")).unwrap();
+        write(&w, "was-file", "f\n");
+        std::os::unix::fs::symlink("notes.txt", w.join("link")).unwrap();
+        write(&w, "PLAN.md", "old plan\n");
+        let before = snapshot(&w).unwrap();
+        assert_eq!(before.get(Path::new("src/lib.rs")), Some(&Node::File(b"lib\n".to_vec(), before_mode(&w, "src/lib.rs"))));
+        assert_eq!(before.get(Path::new("empty")), Some(&Node::Dir));
+        assert_eq!(before.get(Path::new("link")), Some(&Node::Link(PathBuf::from("notes.txt"))));
+
+        // The unit: adds files and a tree, changes a file and a mode, deletes a file, a tree and a
+        // directory, turns a file into a directory, repoints a link, and writes the hand-off.
+        write(&w, "src/lib.rs", "changed\n");
+        write(&w, "added.txt", "a\n");
+        write(&w, "target/debug/x", "x\n");
+        fs::set_permissions(w.join("run.sh"), fs::Permissions::from_mode(0o644)).unwrap();
+        fs::remove_file(w.join("notes.txt")).unwrap();
+        fs::remove_dir_all(w.join("gone")).unwrap();
+        fs::remove_dir(w.join("empty")).unwrap();
+        fs::remove_file(w.join("was-file")).unwrap();
+        write(&w, "was-file/child", "c\n");
+        fs::remove_file(w.join("link")).unwrap();
+        std::os::unix::fs::symlink("elsewhere", w.join("link")).unwrap();
+        write(&w, "PLAN.md", "new plan\n");
+        write(&w, "TESTS.md", "tests\n");
+
+        let n = restore(&w, &before, &HAND_OFF).unwrap();
+        // Deleted: added.txt, target/debug/x, was-file/child. Put back: src/lib.rs, run.sh,
+        // notes.txt, gone/inner.txt, was-file, link.
+        assert_eq!(n, 9);
+        let after = snapshot(&w).unwrap();
+        let mut want = before.clone();
+        want.insert(PathBuf::from("PLAN.md"), Node::File(b"new plan\n".to_vec(), before_mode(&w, "PLAN.md")));
+        want.insert(PathBuf::from("TESTS.md"), Node::File(b"tests\n".to_vec(), before_mode(&w, "TESTS.md")));
+        assert_eq!(after, want, "the workspace as it was, but the hand-off as the unit left it");
+        assert_eq!(restore(&w, &snapshot(&w).unwrap(), &HAND_OFF).unwrap(), 0, "nothing to put back");
+    }
+
+    fn before_mode(root: &Path, rel: &str) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(root.join(rel)).unwrap().permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn a_hand_off_the_unit_deletes_stays_deleted() {
+        let w = tmp("restore-hand-off");
+        write(&w, "PLAN.md", "old\n");
+        write(&w, "a.txt", "a\n");
+        let before = snapshot(&w).unwrap();
+        fs::remove_file(w.join("PLAN.md")).unwrap();
+        assert_eq!(restore(&w, &before, &HAND_OFF).unwrap(), 0);
+        assert!(!w.join("PLAN.md").exists());
+        assert_eq!(restore(&w, &before, &[]).unwrap(), 1, "a path not kept is put back");
+        assert!(w.join("PLAN.md").is_file());
+    }
+
+    #[test]
+    fn each_unit_finds_its_recipe_in_the_workspace() {
+        let d = tmp("recipe-into");
+        write(&d, "layers/AGENTS.md", "A");
+        write(&d, "layers/CLAUDE.md", "C");
+        fs::create_dir_all(d.join("work")).unwrap();
+        recipe_into(&d.join("layers"), &d.join("work")).unwrap();
+        assert_eq!(fs::read_to_string(d.join("work/AGENTS.md")).unwrap(), "A");
+        assert_eq!(fs::read_to_string(d.join("work/CLAUDE.md")).unwrap(), "C");
+        fs::create_dir_all(d.join("bare")).unwrap();
+        fs::create_dir_all(d.join("work2")).unwrap();
+        recipe_into(&d.join("bare"), &d.join("work2")).unwrap();
+        assert!(fs::read_dir(d.join("work2")).unwrap().next().is_none(), "no recipe, nothing written");
+    }
+
+    #[test]
+    fn a_unit_mounts_its_own_layers() {
+        let argv = unit_argv(Path::new("/r"), Path::new("/r/plan/layers"), &seat("high"), true);
+        let mounts = after(&argv, "--mount");
+        assert!(mounts.contains(&"type=bind,src=/r/plan/layers,dst=/layers,readonly"), "{mounts:?}");
+        assert!(mounts.contains(&"type=bind,src=/r/work,dst=/work"), "{mounts:?}");
+        assert_eq!(rig_argv(Path::new("/r"), &seat("high"), true), unit_argv(Path::new("/r"), Path::new("/r/layers"), &seat("high"), true));
+    }
 }
