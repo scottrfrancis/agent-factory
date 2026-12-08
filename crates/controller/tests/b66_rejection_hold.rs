@@ -1792,3 +1792,34 @@ fn a_held_round_in_which_every_line_has_run_with_no_agreement_is_commented_stuck
     }
     assert!(!w.af.join("STOP").exists());
 }
+
+// ---- the hold file (B-65) on a held part ------------------------------------------------------------
+
+#[test]
+fn a_line_the_hold_file_names_gets_no_seat_from_a_rejection_in_the_round_or_at_the_next_pass() {
+    // B-65 keeps rig-d off the part. B-66 starts every idle line that has not run in the round when
+    // a rejection lands, and rig-d has not run at all, so the hold file must keep it off that start
+    // too, while the round runs and at the next pass.
+    let mut w = World::new("hold-file");
+    live_issue(&mut w);
+    fs::write(w.af.join("HOLD"), "rig-d\n").unwrap();
+    say(&w, "rig-a", 1, "42");
+    say(&w, "rig-b", 1, "42");
+    delay_run(&w, "key-rig-b", 1, 2);
+    say(&w, "rig-c", 1, "9");
+    say(&w, "rig-a", 2, "30");
+    say(&w, "rig-b", 2, "30");
+    say(&w, "rig-c", 2, "31");
+    let mut ran = run_scenario(w, &[("42", "too-high")]);
+    if ran.ok {
+        next_second();
+        ran.ok = ran.w.run(&[]).status.success();
+    }
+    let w = ran.ok();
+    assert_eq!(feedbacks(w).len(), 1, "the part was held: {}", w.log("controller.log"));
+    for rig in ["rig-a", "rig-b", "rig-c"] {
+        assert_eq!(starts_of(w, rig), 2, "{rig} runs blind and then with the feedback: {:?}", rig_starts(w));
+    }
+    assert_eq!(starts_of(w, "rig-d"), 0, "a held line gets no seat: {:?}\n{}", rig_starts(w), w.log("controller.log"));
+    assert!(puzzle_rows(w).iter().all(|r| r["rig"] != "rig-d"), "and no row");
+}
