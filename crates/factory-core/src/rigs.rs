@@ -9,6 +9,10 @@
 //! A rig may name a `host`, the machine it runs on when that is not dev (line G on BladeRunner14,
 //! ADR-0014). The host is kept beside the rigs rather than in [`Rig`], which callers build by
 //! hand, and read with [`RigConfig::host`].
+//!
+//! A rig on BladeRunner14 may also set `units = ["plan", "build"]` (B-71): its seat runs as a plan
+//! unit and then a build unit on the laptop. Any other value, or `units` on any other rig, is an
+//! error. The units are read with [`RigConfig::units`].
 
 use std::collections::BTreeMap;
 
@@ -16,6 +20,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::thread::is_rig_name;
+
+/// The host a rig with `units` must name: BladeRunner14, the controller's `remote::HOST`.
+pub const UNITS_HOST: &str = "bladerunner";
+/// The one value `units` may take (B-71).
+pub const UNITS: [&str; 2] = ["plan", "build"];
 
 /// One rig: who runs it and on which model.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +42,8 @@ pub struct RigConfig {
     pub rigs: Vec<Rig>,
     /// The host of each rig that names one, by rig name.
     pub hosts: BTreeMap<String, String>,
+    /// The units of each rig that names them, by rig name (B-71).
+    pub units: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,14 +62,17 @@ struct Table {
     effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    units: Option<Vec<String>>,
 }
 
 impl RigConfig {
     /// Parses the TOML, either as a document of `[rigs.<name>]` tables or as one inline-table
     /// value, `{ rigs = { <name> = { ... }, ... } }`, the form `config/rigs.toml` takes so that
     /// it also reads as a single `toml::Value`. Unknown keys, missing or mistyped keys, empty
-    /// values (an optional `effort` or `host` included), a rig name outside its pattern and a
-    /// config with no rigs are errors.
+    /// values (an optional `effort` or `host` included), a rig name outside its pattern, `units`
+    /// other than `["plan", "build"]` or on a rig whose host is not [`UNITS_HOST`], and a config
+    /// with no rigs are errors.
     pub fn parse(text: &str) -> Result<Self, Error> {
         let bad = |e: toml::de::Error| Error::RigConfig(e.message().to_string());
         let file: File = if text.trim_start().starts_with('{') {
@@ -71,6 +85,7 @@ impl RigConfig {
             return Err(Error::RigConfig("no rigs".into()));
         }
         let mut hosts = BTreeMap::new();
+        let mut units = BTreeMap::new();
         let rigs = file
             .rigs
             .into_iter()
@@ -82,18 +97,32 @@ impl RigConfig {
                 if values.iter().chain(t.effort.as_ref().iter()).chain(t.host.as_ref().iter()).any(|v| v.trim().is_empty()) {
                     return Err(Error::RigConfig(format!("rig {name:?} has an empty value")));
                 }
+                if let Some(u) = t.units {
+                    if t.host.as_deref() != Some(UNITS_HOST) {
+                        return Err(Error::RigConfig(format!("rig {name:?} sets units, which only a rig on host {UNITS_HOST:?} may")));
+                    }
+                    if u != UNITS {
+                        return Err(Error::RigConfig(format!("rig {name:?}: units {u:?} is not {UNITS:?}")));
+                    }
+                    units.insert(name.clone(), u);
+                }
                 if let Some(host) = t.host {
                     hosts.insert(name.clone(), host);
                 }
                 Ok(Rig { name, harness: t.harness, model: t.model, provider: t.provider, effort: t.effort })
             })
             .collect::<Result<_, _>>()?;
-        Ok(Self { rigs, hosts })
+        Ok(Self { rigs, hosts, units })
     }
 
     /// The host `rig` runs on, when the config names one; `None` for a rig on dev.
     pub fn host(&self, rig: &str) -> Option<&str> {
         self.hosts.get(rig).map(String::as_str)
+    }
+
+    /// The units `rig` runs as, when the config names them (B-71); `None` for a one-unit rig.
+    pub fn units(&self, rig: &str) -> Option<&[String]> {
+        self.units.get(rig).map(Vec::as_slice)
     }
 
     /// Renders the config as TOML that [`RigConfig::parse`] reads back.
@@ -108,6 +137,7 @@ impl RigConfig {
                     provider: r.provider.clone(),
                     effort: r.effort.clone(),
                     host: self.hosts.get(&r.name).cloned(),
+                    units: self.units.get(&r.name).cloned(),
                 };
                 (r.name.clone(), t)
             })
@@ -171,5 +201,18 @@ mod tests {
         assert_eq!(text.matches("host").count(), 1, "{text}");
         assert_eq!(RigConfig::parse(&text).unwrap(), c);
         assert!(!RigConfig::parse(DOCUMENT).unwrap().render().contains("host"));
+    }
+
+    const TWO_UNITS: &str = "{ rigs = { rig-a = { harness = \"pi\", model = \"coder\", provider = \"litellm\" }, rig-g = { harness = \"omp\", model = \"m\", provider = \"llama\", host = \"bladerunner\", units = [\"plan\", \"build\"] } } }";
+
+    #[test]
+    fn a_rigs_units_are_kept_by_name_and_rendered_back() {
+        let c = RigConfig::parse(TWO_UNITS).unwrap();
+        assert_eq!(c.units("rig-g"), Some(&["plan".to_string(), "build".to_string()][..]));
+        assert_eq!(c.units("rig-a"), None, "a one-unit rig");
+        let text = c.render();
+        assert_eq!(text.matches("units").count(), 1, "{text}");
+        assert_eq!(RigConfig::parse(&text).unwrap(), c);
+        assert!(!RigConfig::parse(HOSTED).unwrap().render().contains("units"));
     }
 }
