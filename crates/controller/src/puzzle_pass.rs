@@ -48,7 +48,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -550,6 +550,28 @@ fn rejected(thread: &PartThread) -> Vec<String> {
         .collect()
 }
 
+/// The rejected answers a solver's prompt names: hasami's, and on a part 2 each of the day's
+/// accepted part 1 answers in `part1` as `wrong`, as if AoC had rejected it there (B-72).
+fn solver_rejected(thread: &PartThread, part1: &[String]) -> Vec<String> {
+    let mut out = rejected(thread);
+    for a in part1 {
+        let named = format!("{a} (wrong)");
+        if !out.contains(&named) {
+            out.push(named);
+        }
+    }
+    out
+}
+
+/// The sentence of a solver's prompt that names the answers rejected on the part, or nothing when
+/// none is.
+fn rejected_note(rejected: &[String]) -> String {
+    if rejected.is_empty() {
+        return String::new();
+    }
+    format!(" Answers rejected for this part so far: {}.", rejected.join(", "))
+}
+
 struct Part<'a> {
     cfg: &'a Config,
     number: u64,
@@ -568,6 +590,8 @@ struct Part<'a> {
     /// Set once a seat of line G has started in the pass, so the pass stops the laptop's model
     /// at its end.
     remote_used: &'a AtomicBool,
+    /// On a part 2, the day's accepted part 1 answers (B-72), read when the part's next step runs.
+    part1: OnceLock<Vec<String>>,
 }
 
 impl<'a> Part<'a> {
@@ -596,7 +620,7 @@ impl<'a> Part<'a> {
         };
         let mode = mode_of(&listed.labels, issue.dry_run_year().is_some());
         let tower = Mutex::new(PartTower::open(&cfg.home, issue.day, issue.part, issue.dry_run_year()));
-        Some(Part { cfg, number: listed.number, issue, rigs, named, mode, tower, versions, remote_used })
+        Some(Part { cfg, number: listed.number, issue, rigs, named, mode, tower, versions, remote_used, part1: OnceLock::new() })
     }
 }
 
@@ -631,6 +655,35 @@ impl Part<'_> {
         self.cfg.home.join("suites").join(self.slug())
     }
 
+    /// On a part 2, the answers the gate accepted on the day's part 1 issues, open or closed, live
+    /// or rerun, each once (B-72); on a part 1, none. A part 1 issue counts when hasami wrote it for
+    /// the same day of the same year, and its answer only when the gate's `accepted` verdict names
+    /// one of its results ([`PartThread::accepted_answers`]).
+    fn day_part1_answers(&self, gh: &GhCli) -> Result<Vec<String>, String> {
+        if self.issue.part != 2 {
+            return Ok(Vec::new());
+        }
+        let mut answers = Vec::new();
+        for listed in list_puzzle_issues("open")?.into_iter().chain(list_puzzle_issues("closed")?) {
+            let Ok((issue, _)) = PuzzleIssue::parse_marked(&listed.author, &listed.body) else { continue };
+            if (issue.day, issue.part, issue.dry_run_year()) != (self.issue.day, 1, self.issue.dry_run_year()) {
+                continue;
+            }
+            let comments = gh.comments(listed.number).map_err(|e| e.to_string())?;
+            for a in PartThread::read(1, &comments).accepted_answers() {
+                if !answers.contains(&a) {
+                    answers.push(a);
+                }
+            }
+        }
+        Ok(answers)
+    }
+
+    /// The day's accepted part 1 answers [`Part::go`] read, or none before it has.
+    fn part1_answers(&self) -> &[String] {
+        self.part1.get().map_or(&[], Vec::as_slice)
+    }
+
     /// The [`Quorum`] an agreement on the part needs, from its mode, its suite as it stands and
     /// the lines' models (B-70).
     fn quorum(&self) -> Quorum {
@@ -661,7 +714,8 @@ impl Part<'_> {
         let gh = GhCli::new(DATA_REPO).with_log(cfg.home.join("logs/controller.log"));
         let comments = gh.comments(self.number).map_err(|e| e.to_string())?;
         let thread = PartThread::read(self.issue.part, &comments);
-        let bounds = thread.bounds();
+        let _ = self.part1.set(self.day_part1_answers(&gh)?);
+        let bounds = thread.bounds_with(self.part1_answers());
         let suite_dir = self.suite_dir();
         fs::create_dir_all(&suite_dir).map_err(|e| e.to_string())?;
         write_atomic(&suite_dir.join("bounds.toml"), &bounds.render())?;
@@ -696,6 +750,7 @@ impl Part<'_> {
         log(cfg, &format!("{}: start, validator {}, solvers {:?}", self.item(), plan.validator,
             plan.solvers.iter().map(|s| s.rig.as_str()).collect::<Vec<_>>()));
         let rejected = rejected(&thread);
+        let solvers_rejected = solver_rejected(&thread, self.part1_answers());
         let mut seats = Vec::new();
         if plan.validator {
             let mut feedback = String::new();
@@ -712,9 +767,7 @@ impl Part<'_> {
             for (answer, word) in feedback {
                 extra.push_str(&format!(" Your earlier answer {answer} was judged {word}."));
             }
-            if !rejected.is_empty() {
-                extra.push_str(&format!(" Answers rejected for this part so far: {}.", rejected.join(", ")));
-            }
+            extra.push_str(&rejected_note(&solvers_rejected));
             seats.extend(self.solver_seat(&ctx, &state, name, &extra, &[], None)?);
         }
         self.round(&ctx, &seats, &gh, &mut state)
@@ -1265,7 +1318,7 @@ impl Part<'_> {
         let running = running(&names, &checked);
         // First past the post: the lines are commented in the order their
         // seats ended, a line from an earlier round first.
-        let mut picks = to_comment_under(state, &thread.bounds(), &thread, &running, &self.quorum());
+        let mut picks = to_comment_under(state, &thread.bounds_with(self.part1_answers()), &thread, &running, &self.quorum());
         picks.sort_by_key(|(_, name)| ended.checks.iter().position(|(i, _)| &seats[*i].rig.name == name));
         for (answer, name) in picks {
             if passed_the_suite(ended.checks.iter().map(|(_, c)| c), &answer) {
@@ -1446,13 +1499,10 @@ impl Part<'_> {
     ) -> Result<bool, String> {
         log(self.cfg, &format!("{}: rerun with failing cases: {:?}", self.item(),
             reruns.iter().map(|r| r.rig.as_str()).collect::<Vec<_>>()));
-        let rejected = rejected(thread);
+        let rejected = solver_rejected(thread, self.part1_answers());
         let mut seats = Vec::new();
         for r in reruns {
-            let mut extra = String::new();
-            if !rejected.is_empty() {
-                extra.push_str(&format!(" Answers rejected for this part so far: {}.", rejected.join(", ")));
-            }
+            let mut extra = rejected_note(&rejected);
             extra.push_str(&rerun_feedback(&r.cases));
             let prior = self.last_workspace(&r.rig).map(|(ws, _)| ws);
             seats.extend(self.solver_seat(ctx, state, &r.rig, &extra, &r.cases, prior.as_deref())?);
@@ -1808,10 +1858,7 @@ impl Part<'_> {
         let passed = report.passed();
         let Some(answer) = answer.clone().filter(|_| passed && alone_to_the_gate(self.mode)) else {
             out.verdict = if suite.cases.is_empty() {
-                match &answer {
-                    Some(a) => format!("no example in the suite; printed {a}"),
-                    None => "no example in the suite; no answer inside the bounds".into(),
-                }
+                no_example_verdict(answer.as_deref(), &report)
             } else if passed {
                 "passed the suite; waits for a second line".into()
             } else {
@@ -2143,6 +2190,17 @@ fn failed_suite(report: &acceptance::Report) -> String {
         .map(|c| format!("{}: {:?}", c.name, c.outcome))
         .collect();
     format!("failed the suite ({})", failing.join(", "))
+}
+
+/// The verdict of a binary checked on a suite with no example: what it printed on the real input,
+/// and how the real input failed when the bounds rule that answer out, as they do the day's
+/// accepted part 1 answer on its part 2 (B-72).
+fn no_example_verdict(answer: Option<&str>, report: &acceptance::Report) -> String {
+    let Some(a) = answer else { return "no example in the suite; no answer inside the bounds".into() };
+    match report.real.as_ref().filter(|c| c.outcome != acceptance::Outcome::Pass) {
+        Some(c) => format!("no example in the suite; printed {a} ({}: {:?})", c.name, c.outcome),
+        None => format!("no example in the suite; printed {a}"),
+    }
 }
 
 /// Whether some run of the round sent `answer` to the gate by the suite. An
@@ -2799,6 +2857,49 @@ mod vote_tests {
             real: Some(case("real", acceptance::Outcome::Crashed)),
         };
         assert_eq!(failed_suite(&report), "failed the suite (02: Wrong, real: Crashed)");
+    }
+
+    #[test]
+    fn an_empty_suites_verdict_says_when_the_bounds_rule_the_printed_answer_out() {
+        let real = |outcome| acceptance::Report {
+            results: vec![],
+            real: Some(acceptance::CaseResult { name: REAL_CASE.into(), outcome }),
+        };
+        assert_eq!(no_example_verdict(Some("42"), &real(acceptance::Outcome::Pass)), "no example in the suite; printed 42");
+        assert_eq!(
+            no_example_verdict(Some("42"), &real(acceptance::Outcome::OutOfBounds)),
+            "no example in the suite; printed 42 (real: OutOfBounds)"
+        );
+        assert_eq!(
+            no_example_verdict(None, &real(acceptance::Outcome::Crashed)),
+            "no example in the suite; no answer inside the bounds"
+        );
+    }
+
+    fn rejection(id: u64, answer: &str, word: &str) -> (u64, factory_core::Verdict) {
+        let v = factory_core::Verdict { commit: "1".repeat(40), answer: Some(answer.into()), result: word.into(), wait_seconds: None };
+        (id, v)
+    }
+
+    #[test]
+    fn a_solver_is_told_the_days_part_1_answer_is_wrong_beside_hasamis_rejections() {
+        let thread = PartThread { results: vec![], verdicts: vec![rejection(1, "50", "too-high")] };
+        let p1 = |a: &str| vec![a.to_string()];
+        assert_eq!(solver_rejected(&thread, &p1("42")), ["50 (too-high)", "42 (wrong)"]);
+        assert_eq!(solver_rejected(&thread, &[]), ["50 (too-high)"], "a part 1 adds nothing");
+        assert!(solver_rejected(&PartThread::default(), &[]).is_empty());
+        // Already rejected as wrong on the part: named once.
+        let again = PartThread { results: vec![], verdicts: vec![rejection(1, "42", "wrong")] };
+        assert_eq!(solver_rejected(&again, &p1("42")), ["42 (wrong)"]);
+        // The validator's own list is hasami's alone: AoC has rejected nothing it should recheck.
+        assert_eq!(rejected(&thread), ["50 (too-high)"]);
+    }
+
+    #[test]
+    fn a_solvers_prompt_names_the_rejected_answers_or_says_nothing() {
+        let named = vec!["50 (too-high)".to_string(), "42 (wrong)".to_string()];
+        assert_eq!(rejected_note(&named), " Answers rejected for this part so far: 50 (too-high), 42 (wrong).");
+        assert_eq!(rejected_note(&[]), "");
     }
 
     #[test]
