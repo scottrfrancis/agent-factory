@@ -644,13 +644,15 @@ fn consensus_needs_no_suite_at_all() {
     let mut w = World::new("consensus-empty-suite");
     puzzle_issue_open(&mut w);
     validator_writes(&w, &[]);
+    // B-70: on an empty suite the agreeing lines must name two models. rig-a and rig-b share one,
+    // so rig-c, on another, prints the answer too.
     behave(&w, "rig-a", DOUBLE);
     behave(&w, "rig-b", DOUBLE);
-    constant(&w, "rig-c", "44");
+    behave(&w, "rig-c", DOUBLE);
     w.run_ok(&[]);
 
-    assert_eq!(commented_rigs(&w), ["rig-a", "rig-b"]);
-    for rig in ["rig-a", "rig-b"] {
+    assert_eq!(commented_rigs(&w), ["rig-a", "rig-b", "rig-c"]);
+    for rig in ["rig-a", "rig-b", "rig-c"] {
         let row = committed_row_of(&w, rig);
         assert_eq!(row["gate_path"], "consensus", "{row}");
         assert_eq!(row["failed_examples"].as_array().map(Vec::len), Some(0), "{row}");
