@@ -294,6 +294,37 @@ mod tests {
     }
 
     #[test]
+    fn a_rejection_names_the_lines_of_the_result_on_its_commit_not_of_a_newer_result() {
+        // 42 by rig-a and rig-b, then 30 by rig-c, then the verdict on 42: the rejection is 42's.
+        let t = PartThread::read(
+            1,
+            &[
+                c(1, SCOTT_ACCOUNT, result("rig-a", Some("rig-a, rig-b"), H1, "42")),
+                c(2, SCOTT_ACCOUNT, result("rig-c", None, H2, "30")),
+                c(3, HASAMI_ACCOUNT, verdict(H1, "42", "too-high")),
+            ],
+        );
+        let r = rejections(&t);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert_eq!(r[0].lines, ["rig-a", "rig-b"], "{r:?}");
+    }
+
+    #[test]
+    fn an_answer_called_wrong_twice_is_listed_once_in_the_feedback() {
+        let t = PartThread::read(
+            1,
+            &[
+                c(1, SCOTT_ACCOUNT, result("rig-a", None, H1, "abc")),
+                c(2, HASAMI_ACCOUNT, verdict(H1, "abc", "wrong")),
+                c(3, SCOTT_ACCOUNT, result("rig-b", None, H2, "abc")),
+                c(4, HASAMI_ACCOUNT, verdict(H2, "abc", "wrong")),
+            ],
+        );
+        let f = feedback(&rejections(&t), 2, "t").unwrap();
+        assert_eq!(f.wrong, ["abc"], "{f:?}");
+    }
+
+    #[test]
     fn each_feedback_carries_the_bounds_after_its_rejection() {
         let r = rejections(&PartThread::read(1, &twice()));
         let one = feedback(&r, 1, "2026-12-07T05:00:00Z").unwrap();
@@ -378,6 +409,12 @@ mod tests {
         assert_eq!(open.solvers.len(), 1, "a part with no rejection is not held");
         assert!(ran_in_round(&s.rigs["rig-a"], 1) && !ran_in_round(&s.rigs["rig-b"], 1) && !ran_in_round(&RunState::default(), 1));
         assert!(!ran_in_round(&s.rigs["rig-a"], 0));
+    }
+
+    #[test]
+    fn a_line_with_no_run_has_not_run_in_the_round_whatever_its_round_says() {
+        let unrun = RunState { runs: 0, round: 1, ..RunState::default() };
+        assert!(!ran_in_round(&unrun, 1));
     }
 
     #[test]
