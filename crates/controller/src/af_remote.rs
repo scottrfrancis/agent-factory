@@ -2386,4 +2386,11 @@ mod tests {
         assert!(mounts.contains(&"type=bind,src=/r/work,dst=/work"), "{mounts:?}");
         assert_eq!(rig_argv(Path::new("/r"), &seat("high"), true), unit_argv(Path::new("/r"), Path::new("/r/layers"), &seat("high"), true));
     }
+
+    #[test]
+    fn a_units_times_are_the_clocks_seconds_since_the_epoch() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+        let t = epoch_now();
+        assert!((t - now).abs() < 60.0, "{t} against {now}");
+    }
 }

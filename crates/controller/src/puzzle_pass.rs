@@ -2671,6 +2671,24 @@ mod tests {
     }
 
     #[test]
+    fn a_two_unit_row_copies_each_units_times_with_its_wall_seconds() {
+        let unit = |name: &str, started_at: f64, ended_at: f64| UnitTime { name: name.into(), started_at, ended_at };
+        let f = RemoteFacts { units: vec![unit("plan", 10.0, 12.5), unit("build", 13.0, 20.0)], ..RemoteFacts::default() };
+        let mut row = json!({});
+        remote_fields(&mut row, &f);
+        assert_eq!(
+            row["unit_times"],
+            json!([
+                { "name": "plan", "started_at": 10.0, "ended_at": 12.5, "wall_seconds": 2.5 },
+                { "name": "build", "started_at": 13.0, "ended_at": 20.0, "wall_seconds": 7.0 },
+            ])
+        );
+        let mut one = json!({});
+        remote_fields(&mut one, &RemoteFacts::default());
+        assert!(one.get("unit_times").is_none(), "a one-unit row is as before: {one}");
+    }
+
+    #[test]
     fn the_release_binary_is_the_single_executable() {
         let d = tmp("rb");
         assert!(release_binary(&d).is_none());
