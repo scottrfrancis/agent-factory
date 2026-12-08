@@ -223,15 +223,13 @@ impl Units {
         })
     }
 
-    /// The build unit's layers from the seat's `layers`: its user template, and only the model
-    /// adapter appended, the bytes both units' layers hold. Its hashes say so: the user template's
-    /// is that of the plan unit's then the build unit's, and the harness adapter's that of
-    /// nothing. The recipe's stays that of both halves, which the seat runs in turn.
+    /// The build unit's layers from the seat's `layers`: its user template, with the harness and
+    /// model adapters appended as for a one-unit seat, the bytes both units' layers hold. The user
+    /// template's hash is that of the plan unit's then the build unit's. The recipe's stays that
+    /// of both halves, which the seat runs in turn.
     pub fn build_layers(&self, layers: &Layers) -> Layers {
         let mut l = layers.clone();
-        l.harness_adapter.clear();
         l.user_template = self.build_template.clone();
-        l.hashes.harness_adapter = sha256_hex(b"");
         l.hashes.user_template = sha256_hex(format!("{}{}", self.plan_template, self.build_template).as_bytes());
         l
     }
@@ -712,12 +710,12 @@ mod tests {
         l.user_template = "one unit\n".into();
         l.hashes = Hashes { recipe: "r".into(), harness_adapter: "h".into(), model_adapter: "m".into(), user_template: "u".into() };
         let b = u.build_layers(&l);
-        assert_eq!(b.appended().as_deref(), Some("MODEL\n"));
+        assert_eq!(b.appended().as_deref(), Some("HARNESS\nMODEL\n"), "both adapters, as for a one-unit seat");
         assert_eq!(b.user_prompt(2026, 5, 1, ""), "build 5\n");
         assert_eq!(b.recipe, "PB", "the recipe is both halves, run in turn");
         assert_eq!(b.hashes.recipe, "r");
         assert_eq!(b.hashes.model_adapter, "m");
-        assert_eq!(b.hashes.harness_adapter, sha256_hex(b""));
+        assert_eq!(b.hashes.harness_adapter, "h");
         assert_eq!(b.hashes.user_template, sha256_hex(b"plan\nbuild {day}\n"));
     }
 }
