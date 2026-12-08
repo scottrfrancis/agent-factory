@@ -197,6 +197,20 @@ impl World {
         fs::write(d.join("nest"), "").unwrap();
     }
 
+    /// The result comments on issue `n` with their `rigs:` (B-66: an agreed answer is one comment
+    /// naming its lines).
+    fn agreed(&self, n: u64) -> Vec<factory_core::AgreedResult> {
+        let d = self.issue_dir(n);
+        let count = fs::read_to_string(d.join("flat")).unwrap_or_default().lines().count();
+        (1..=count)
+            .filter_map(|i| {
+                let author = fs::read_to_string(d.join(format!("author.{i}"))).ok()?;
+                let body = fs::read_to_string(d.join(format!("raw.{i}"))).ok()?;
+                factory_core::AgreedResult::parse(author.trim(), &body).ok()
+            })
+            .collect()
+    }
+
     fn results(&self, n: u64) -> Vec<ResultComment> {
         let d = self.issue_dir(n);
         let count = fs::read_to_string(d.join("flat")).unwrap_or_default().lines().count();
@@ -465,7 +479,11 @@ fn a_rig_that_ran_and_exited_1_is_a_finish_beside_a_seat_that_never_started() {
     let row = w.row("rig-g", 12);
     assert!(row.get("dropout").is_none_or(Value::is_null), "a normal finish: {row}");
     assert_ne!(row["verdict"], "dropout", "{row}");
-    assert!(w.results(12).iter().any(|r| r.rig == "rig-g" && r.answer.as_deref() == Some("42")), "its answer is its own");
+    // B-66: rig-a and rig-g agree on 42, so one comment names both lines.
+    assert!(
+        w.agreed(12).iter().any(|a| a.lines().iter().any(|l| l == "rig-g") && a.result.answer.as_deref() == Some("42")),
+        "its answer is commented, naming it"
+    );
     // Pass 2, a wrapper that never started the rig, with the same exit status of 1 and the same
     // `run`: a dropout, which pass 1's rig is not.
     never_started("wrapper-beside", |w| w.lap.control("wrapper-fails"));

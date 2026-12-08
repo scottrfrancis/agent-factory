@@ -9,6 +9,10 @@
 //!
 //! The harness is B-59's with four rigs: a, b, e and f. The fakes append `COMMENT <rig>` and
 //! `END <proxy key>` to `$F/events`; an empty suite is a `$F/suite` directory with no cases.
+//!
+//! B-66: on a live part an agreed answer is one result comment, its `rig:` the line that printed
+//! it first and its `rigs:` every line that agreed, so these tests read the lines a comment names
+//! and count one `COMMENT` event per agreed answer.
 
 #![allow(dead_code)]
 
@@ -19,7 +23,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use factory_core::{PuzzleIssue, ResultComment, RigConfig, SCOTT_ACCOUNT, Verdict};
+use factory_core::{AgreedResult, PuzzleIssue, ResultComment, RigConfig, SCOTT_ACCOUNT, Verdict};
 
 const HASAMI: &str = "hasami-scootersoft";
 const DATA: &str = "agent-factory-data";
@@ -575,6 +579,16 @@ impl World {
             .collect()
     }
 
+    /// Like `new_results_on`, with each comment's `rigs:` (B-66: an agreed answer is one comment).
+    fn new_agreed_on(&self, issue: u64) -> Vec<AgreedResult> {
+        let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == issue).map_or(0, |s| s.2);
+        self.comments_on(issue)
+            .into_iter()
+            .skip(seeded)
+            .filter_map(|(a, b)| AgreedResult::parse(&a, &b).ok())
+            .collect()
+    }
+
     fn posted_by_program(&self) -> usize {
         let seeded = self.seeded.iter().find(|s| s.0 == DATA && s.1 == 12).map_or(0, |s| s.2);
         self.comments().len() - seeded
@@ -732,7 +746,9 @@ fn commented_rigs(w: &World) -> Vec<String> {
 }
 
 fn commented_rigs_on(w: &World, issue: u64) -> Vec<String> {
-    let mut v: Vec<String> = w.new_results_on(issue).iter().map(|r| r.rig.clone()).collect();
+    // The lines each comment names, `rigs:` or `rig:`. B-66: an agreed answer is one comment, and
+    // its `rig:` is whichever line printed first.
+    let mut v: Vec<String> = w.new_agreed_on(issue).iter().flat_map(|a| a.lines()).collect();
     v.sort();
     v
 }
@@ -1036,6 +1052,12 @@ fn nth(ev: &[String], line: &str, n: usize) -> usize {
     *positions(ev, line).get(n).unwrap_or_else(|| panic!("no event {line:?} number {n} in {ev:?}"))
 }
 
+/// The positions of the `COMMENT <rig>` events: one for each result comment, whichever line is
+/// its `rig:` (B-66).
+fn comment_events(ev: &[String]) -> Vec<usize> {
+    ev.iter().enumerate().filter(|(_, e)| e.starts_with("COMMENT rig-")).map(|(i, _)| i).collect()
+}
+
 fn answers(w: &World) -> Vec<(String, Option<String>)> {
     w.new_results().into_iter().map(|r| (r.rig, r.answer)).collect()
 }
@@ -1085,7 +1107,7 @@ fn two_lines_on_one_model_agreeing_on_an_empty_suite_are_not_commented() {
 }
 
 #[test]
-fn a_line_on_another_model_printing_the_same_answer_later_gets_all_three_lines_commented() {
+fn a_line_on_another_model_printing_the_same_answer_later_gets_one_comment_naming_all_three_lines() {
     let w = empty_live("third-model-joins");
     behave(&w, "rig-a", DOUBLE);
     behave(&w, "rig-b", DOUBLE);
@@ -1096,13 +1118,14 @@ fn a_line_on_another_model_printing_the_same_answer_later_gets_all_three_lines_c
 
     let ev = events(&w);
     let e_ends = first(&ev, "END key-rig-e");
-    for rig in ["rig-a", "rig-b"] {
-        assert!(
-            first(&ev, &format!("COMMENT {rig}")) > e_ends,
-            "{rig} waits for a line on another model, so it is commented after rig-e's seat ends: {ev:?}"
-        );
-    }
+    let comments = comment_events(&ev);
+    assert_eq!(comments.len(), 1, "one comment for the agreed answer: {ev:?}");
+    assert!(
+        comments[0] > e_ends,
+        "rig-a and rig-b wait for a line on another model, so the answer is commented after rig-e's seat ends: {ev:?}"
+    );
     assert_eq!(commented_rigs(&w), ["rig-a", "rig-b", "rig-e"], "{}", w.log("controller.log"));
+    assert_eq!(w.posted_by_program(), 1, "posted once");
     for r in w.new_results() {
         assert_eq!(r.answer.as_deref(), Some("42"));
     }
@@ -1123,9 +1146,9 @@ fn two_lines_on_different_models_agreeing_on_an_empty_suite_are_commented_at_onc
 
     let ev = events(&w);
     let slow_ends = first(&ev, "END key-rig-f");
-    for rig in ["rig-a", "rig-e"] {
-        assert!(first(&ev, &format!("COMMENT {rig}")) < slow_ends, "{rig} is commented before rig-f ends: {ev:?}");
-    }
+    let comments = comment_events(&ev);
+    assert_eq!(comments.len(), 1, "one comment for the agreed answer: {ev:?}");
+    assert!(comments[0] < slow_ends, "the answer is commented before rig-f ends: {ev:?}");
     assert_eq!(commented_rigs(&w), ["rig-a", "rig-e"], "{}", w.log("controller.log"));
     assert_consensus_row(&w, "rig-a");
     assert_consensus_row(&w, "rig-e");
@@ -1135,7 +1158,8 @@ fn two_lines_on_different_models_agreeing_on_an_empty_suite_are_commented_at_onc
 fn a_round_1_line_and_a_round_2_line_on_one_model_wait_until_a_line_on_another_model_prints_the_answer() {
     let mut w = empty_live("rounds-wait-for-model");
     // Round 1: rig-a prints 42, the rest differ. Gate rejections of the other three lines' answers
-    // send them to a second round, where rig-b and rig-f print 42 and rig-f ends last.
+    // send them to a second round, where rig-b and rig-f print 42 and rig-f ends last. Under B-66
+    // the rejections hold the part, so rig-a runs again with the feedback too and prints 42 again.
     behave(&w, "rig-a", DOUBLE);
     constant(&w, "rig-b", "7");
     constant(&w, "rig-e", "8");
@@ -1152,13 +1176,13 @@ fn a_round_1_line_and_a_round_2_line_on_one_model_wait_until_a_line_on_another_m
 
     let ev = events(&w);
     let f_second = nth(&ev, "END key-rig-f", 1);
-    for rig in ["rig-a", "rig-b"] {
-        assert!(
-            first(&ev, &format!("COMMENT {rig}")) > f_second,
-            "{rig} agrees only with a line on its own model until rig-f's second run ends: {ev:?}\n{}",
-            w.log("controller.log")
-        );
-    }
+    let comments = comment_events(&ev);
+    assert_eq!(comments.len(), 1, "one comment for the agreed answer: {ev:?}");
+    assert!(
+        comments[0] > f_second,
+        "rig-a and rig-b agree only with each other, on one model, until rig-f's second run ends: {ev:?}\n{}",
+        w.log("controller.log")
+    );
     assert_eq!(commented_rigs(&w), ["rig-a", "rig-b", "rig-f"], "{}", w.log("controller.log"));
 }
 
@@ -1213,6 +1237,7 @@ fn two_lines_on_one_model_agreeing_with_one_case_in_the_suite_are_commented() {
     constant(&w, "rig-f", "9");
     w.run_ok(&[]);
     assert_eq!(commented_rigs(&w), ["rig-a", "rig-b"], "{}", w.log("controller.log"));
+    assert_eq!(w.posted_by_program(), 1, "one comment names both lines");
     assert_consensus_row(&w, "rig-a");
     assert_consensus_row(&w, "rig-b");
 }
