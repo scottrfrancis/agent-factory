@@ -697,7 +697,7 @@ impl Part<'_> {
         if round > 0 && !thread.accepted() {
             // The hold's rework: the recheck and every line not started in this round (B-66).
             plan.validator |= self.named.is_none() && controller::hold::validator_rechecks(&state, round, false);
-            for rig in controller::hold::lines_to_start(&self.seated(), &state, round, &[]) {
+            for rig in controller::hold::lines_to_start(&self.rework_lines(), &state, round, &[]) {
                 if !plan.solvers.iter().any(|s| s.rig == rig) {
                     plan.solvers.push(SolverPlan::held(&rig));
                 }
@@ -823,6 +823,17 @@ impl Part<'_> {
             .map(|r| r.name.clone())
             .filter(|name| self.named.as_ref().is_none_or(|named| named.contains(name)))
             .collect()
+    }
+
+    /// The lines a held part's rework may start (B-66): the seated lines less
+    /// those the hold file names now (B-65), so a held line gets no seat from a
+    /// rejection either. A rerun, the one part that seats a held line, is
+    /// never held.
+    fn rework_lines(&self) -> Vec<String> {
+        let seated = self.seated();
+        let Ok(text) = fs::read_to_string(self.cfg.home.join(controller::HOLD_FILE)) else { return seated };
+        let (held, _) = controller::held_lines(&text, &seated);
+        seated.into_iter().filter(|r| !held.contains(r)).collect()
     }
 
     /// The runs to start on the part: [`plan_part`] over the seated rigs. A
@@ -1361,7 +1372,7 @@ impl Part<'_> {
             .collect();
         let mut plan = PartPlan {
             validator: self.named.is_none() && hold::validator_rechecks(state, round, validator_running(seats, outcomes)),
-            solvers: hold::lines_to_start(&self.seated(), state, round, &running).iter().map(|r| SolverPlan::held(r)).collect(),
+            solvers: hold::lines_to_start(&self.rework_lines(), state, round, &running).iter().map(|r| SolverPlan::held(r)).collect(),
         };
         if self.skip_budget_out(&mut plan, state) {
             self.save(state)?;
