@@ -2132,11 +2132,20 @@ fn each_run_of_a_line_in_one_pass_starts_in_a_workspace_of_its_own() {
     let rounds: Vec<PathBuf> = fs::read_dir(w.af.join("work"))
         .unwrap()
         .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("day-05-part-1-i12-")))
+        .filter(|e| {
+            let name = e.file_name();
+            let ts = name.to_str().and_then(|n| n.strip_prefix("day-05-part-1-i12-"));
+            ts.is_some_and(|ts| ts.bytes().all(|b| b.is_ascii_digit()))
+        })
         .map(|e| e.path())
         .collect();
     for rig in RIGS {
         let workspaces = rounds.iter().filter(|d| d.join(rig).is_dir()).count();
         assert_eq!(workspaces, 2, "{rig} ran twice, each time in a fresh workspace: {rounds:?}");
     }
+    // rig-d's restart, after its blind run, takes the round directories rig-c's restart opened,
+    // since rig-d had not run in them: a new set is prepared only for a line that has.
+    let of = |rig: &str| rounds.iter().filter(|d| d.join(rig).is_dir()).cloned().collect::<BTreeSet<PathBuf>>();
+    assert_eq!(of("rig-d"), of("rig-c"), "{rounds:?}");
+    assert_eq!(rounds.len(), 2, "two sets of round directories for the pass: {rounds:?}");
 }
