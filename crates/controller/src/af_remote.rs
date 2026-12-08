@@ -15,7 +15,11 @@
 //!   deletes the run's directory and container. Without a container NAME it fails and keeps
 //!   the run's directory.
 //! - `stop` stops the model container. `versions` prints omp's version, the llama.cpp image and
-//!   the model file's SHA-256, and while a model container runs, its kind.
+//!   the model file's SHA-256, while a model container runs, its kind, and pi's and Claude Code's
+//!   versions in the rig's image when they can be read.
+//!
+//! A seat runs omp, pi or Claude Code, as its `seat.json` names it (B-68), each from the rig's
+//! image against the model server on `af-g` ([`rig_argv`]); a seat that names none runs omp.
 //!
 //! A seat's `seat.json` may carry the model server's settings and omp's (B-65), which the helper
 //! checks with the rest before it starts anything ([`Seat`]). A `llama` server is llama.cpp with
@@ -41,14 +45,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use factory_core::Rig;
 use serde_json::{Value, json};
 
 use crate::prompts::{APPEND_FILE, OMP_REMOTE_KEYS, Sha256};
 use crate::remote::{
-    LLAMA_IMAGE, MODEL_ALIAS, MODEL_CONTAINER, MODEL_PORT, NETWORK, PROVIDER, RIG_IMAGE, RIG_OMP_HOME, Request, SeatFile,
-    THINKING_DEFAULT, Versions,
+    Harness, LLAMA_IMAGE, MODEL_ALIAS, MODEL_CONTAINER, MODEL_PORT, NETWORK, PROVIDER, RIG_IMAGE, RIG_OMP_HOME, Request,
+    SeatFile, THINKING_DEFAULT, Versions, is_version_word,
 };
-use crate::runner::{OMP_TOOLS, RIG_PUZZLE, RIG_WORKSPACE};
+use crate::runner::{OMP_TOOLS, RIG_PUZZLE, RIG_WORKSPACE, harness_args};
 use crate::tar;
 
 pub const DONE: u8 = 0;
@@ -102,6 +107,14 @@ const RELAY_FILE: &str = "relay.js";
 const RELAY_IN_CONTAINER: &str = "/relay/relay.js";
 /// The laptop's vLLM key file, under its user's home: the relay's `--env-file`.
 const RELAY_KEY: &str = ".config/llm/vllm.env";
+/// The image's pi models file (`images/puzzle/pi-models.json`), whose providers a pi seat keeps.
+pub const IMAGE_PI_MODELS: &str = include_str!("../../../images/puzzle/pi-models.json");
+/// A pi seat's models file, written in the run's directory, and where it is mounted over the
+/// image's.
+const PI_MODELS: &str = "pi-models.json";
+const RIG_PI_MODELS: &str = "/home/rig/.pi/agent/models.json";
+/// The key a harness sends to the model server, which checks none and must never get a real one.
+const PLACEHOLDER_KEY: &str = "none";
 
 /// What the helper reads from its environment, and nothing else.
 #[derive(Debug, Clone, Default)]
@@ -358,8 +371,10 @@ pub fn health_argv() -> Vec<String> {
 }
 
 /// The rig container's argv after `docker`: on the internal network alone, with no key, no GPU
-/// and no capability, the workspace and `.omp` writable and the puzzle and the layers read-only,
-/// running omp headless with the prompt on standard input.
+/// and no capability, the workspace writable and the puzzle and the layers read-only, running
+/// the seat's harness headless with the prompt on standard input. Only the harness's own part
+/// differs: omp's writable `.omp`, pi's models file read-only over the image's, or Claude Code's
+/// environment ([`claude_env`]); then the command of [`harness_command`].
 pub fn rig_argv(dir: &Path, seat: &Seat, appended: bool) -> Vec<String> {
     let (file, d) = (&seat.file, dir.display());
     let mut argv: Vec<String> = [
@@ -369,37 +384,113 @@ pub fn rig_argv(dir: &Path, seat: &Seat, appended: bool) -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    for m in [
+    let mut mounts = vec![
         format!("type=bind,src={d}/work,dst={RIG_WORKSPACE}"),
         format!("type=bind,src={d}/puzzle,dst={RIG_PUZZLE},readonly"),
         format!("type=bind,src={d}/layers,dst={},readonly", crate::prompts::RIG_LAYERS),
-        format!("type=bind,src={d}/omp,dst={RIG_OMP_HOME}"),
-    ] {
+    ];
+    match file.harness {
+        Harness::Omp => mounts.push(format!("type=bind,src={d}/omp,dst={RIG_OMP_HOME}")),
+        Harness::Pi => mounts.push(format!("type=bind,src={d}/{PI_MODELS},dst={RIG_PI_MODELS},readonly")),
+        Harness::ClaudeCode => {}
+    }
+    for m in mounts {
         argv.push("--mount".into());
         argv.push(m);
     }
-    let model = format!("{PROVIDER}/{}", file.model);
-    let config = format!("{RIG_OMP_HOME}/{OMP_OVERLAY}");
-    let tools = seat.omp.tools.as_ref().map_or_else(|| OMP_TOOLS.to_string(), |t| t.join(","));
-    argv.extend(
-        [
-            RIG_IMAGE, "omp", "-p", "--mode", "json", "--no-session", "--no-title", "--no-lsp", "--offline",
-            "--no-extensions", "--no-skills", "--no-rules", "--tools", &tools, "--model", &model, "--config", &config,
-        ]
-        .iter()
-        .map(|s| s.to_string()),
-    );
-    if appended {
-        argv.push("--append-system-prompt".into());
-        argv.push(format!("{}/{APPEND_FILE}", crate::prompts::RIG_LAYERS));
+    if file.harness == Harness::ClaudeCode {
+        for (k, v) in claude_env(&file.model) {
+            argv.push("-e".into());
+            argv.push(format!("{k}={v}"));
+        }
     }
-    if file.thinking != THINKING_DEFAULT {
-        argv.push("--thinking".into());
-        argv.push(file.thinking.clone());
-    }
-    argv.push("--max-time".into());
-    argv.push(file.wall_seconds.to_string());
+    argv.push(RIG_IMAGE.into());
+    argv.extend(harness_command(seat, appended));
     argv
+}
+
+/// The command the rig's image runs for the seat, after the image:
+///
+/// - omp with the seat's tools, the provider of `models.yml` and the overlay, then the adapters
+///   from the layers file, the thinking setting unless it is `default`, and the wall limit;
+/// - pi or Claude Code as the Docker runner starts them on dev ([`harness_args`]), pi on the
+///   [`PROVIDER`] provider, then the adapters from the layers file: pi's
+///   `--append-system-prompt`, then its `--thinking` unless it is `default`, and Claude Code's
+///   `--append-system-prompt-file`, since its `--append-system-prompt` would append the path as
+///   text. Claude Code takes no thinking word: its own setting is `effort`.
+pub fn harness_command(seat: &Seat, appended: bool) -> Vec<String> {
+    let file = &seat.file;
+    let layers_file = format!("{}/{APPEND_FILE}", crate::prompts::RIG_LAYERS);
+    let thinking = (file.thinking != THINKING_DEFAULT).then(|| ["--thinking".to_string(), file.thinking.clone()]);
+    let mut cmd: Vec<String> = match file.harness {
+        Harness::Omp => {
+            let model = format!("{PROVIDER}/{}", file.model);
+            let config = format!("{RIG_OMP_HOME}/{OMP_OVERLAY}");
+            let tools = seat.omp.tools.as_ref().map_or_else(|| OMP_TOOLS.to_string(), |t| t.join(","));
+            [
+                "omp", "-p", "--mode", "json", "--no-session", "--no-title", "--no-lsp", "--offline", "--no-extensions",
+                "--no-skills", "--no-rules", "--tools", &tools, "--model", &model, "--config", &config,
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+        }
+        Harness::Pi | Harness::ClaudeCode => {
+            let harness = file.harness.word().to_string();
+            let rig = Rig { name: file.run.clone(), harness, model: file.model.clone(), provider: PROVIDER.into(), effort: None };
+            harness_args(&rig).unwrap_or_default()
+        }
+    };
+    if appended {
+        let flag = if file.harness == Harness::ClaudeCode { "--append-system-prompt-file" } else { "--append-system-prompt" };
+        cmd.extend([flag.to_string(), layers_file]);
+    }
+    match file.harness {
+        Harness::Omp => {
+            cmd.extend(thinking.into_iter().flatten());
+            cmd.extend(["--max-time".to_string(), file.wall_seconds.to_string()]);
+        }
+        Harness::Pi => cmd.extend(thinking.into_iter().flatten()),
+        Harness::ClaudeCode => {}
+    }
+    cmd
+}
+
+/// The model server's address on `af-g`.
+fn server_url() -> String {
+    format!("http://{MODEL_CONTAINER}:{MODEL_PORT}")
+}
+
+/// A pi seat's models file: the image's providers as they are, and the [`PROVIDER`] provider at
+/// the model server's OpenAI endpoint on `af-g`, serving the seat's model, with a placeholder key.
+pub fn pi_models_json(model: &str) -> String {
+    let mut doc: serde_json::Map<String, Value> = serde_json::from_str(IMAGE_PI_MODELS).unwrap_or_default();
+    let mut providers = match doc.remove("providers") {
+        Some(Value::Object(p)) => p,
+        _ => serde_json::Map::new(),
+    };
+    let llama = json!({
+        "baseUrl": format!("{}/v1", server_url()),
+        "api": "openai-completions",
+        "apiKey": PLACEHOLDER_KEY,
+        "models": [{ "id": model }],
+    });
+    providers.insert(PROVIDER.into(), llama);
+    doc.insert("providers".into(), Value::Object(providers));
+    Value::Object(doc).to_string()
+}
+
+/// A Claude Code seat's environment, each passed with its value: the model server's Anthropic
+/// endpoint, a placeholder key, the seat's model as the small model too, so no call goes
+/// elsewhere, and no non-essential traffic.
+pub fn claude_env(model: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("ANTHROPIC_BASE_URL", server_url()),
+        ("ANTHROPIC_API_KEY", PLACEHOLDER_KEY.into()),
+        ("ANTHROPIC_DEFAULT_HAIKU_MODEL", model.into()),
+        ("ANTHROPIC_SMALL_FAST_MODEL", model.into()),
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into()),
+    ]
 }
 
 /// omp's `agent/models.yml`: the provider at the model server's address on `af-g`, serving the
@@ -410,8 +501,8 @@ pub fn models_yml(model: &str, omp: &OmpSettings) -> String {
     let mut text = format!(
         "providers:\n  {}:\n    baseUrl: {}\n    api: openai-completions\n    apiKey: {}\n    models:\n      - id: {}\n",
         q(PROVIDER),
-        q(&format!("http://{MODEL_CONTAINER}:{MODEL_PORT}/v1")),
-        q("none"),
+        q(&format!("{}/v1", server_url())),
+        q(PLACEHOLDER_KEY),
         q(model),
     );
     for (key, n) in [("contextWindow", omp.context_window), ("maxTokens", omp.max_tokens)] {
@@ -685,16 +776,23 @@ pub fn check_bundle(entries: &[tar::Entry]) -> Result<Seat, String> {
     SeatFile::parse(&seat.unwrap_or_default()).and_then(Seat::from_file)
 }
 
-/// Writes the run's directory from the bundle: the members, and `omp/` holding
-/// `agent/models.yml` and the overlay.
+/// Writes the run's directory from the bundle: the members, and the harness's own files: for
+/// omp, `omp/` holding `agent/models.yml` and the overlay; for pi, its models file.
 fn lay_out(dir: &Path, entries: &[tar::Entry], seat: &Seat) -> Result<(), String> {
     fs::create_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     tar::extract(entries, dir)?;
-    for d in ["work", "puzzle", "layers", "omp/agent"] {
+    for d in ["work", "puzzle", "layers"] {
         fs::create_dir_all(dir.join(d)).map_err(|e| format!("{d}: {e}"))?;
     }
-    fs::write(dir.join("omp/agent/models.yml"), models_yml(&seat.file.model, &seat.omp)).map_err(|e| e.to_string())?;
-    fs::write(dir.join("omp").join(OMP_OVERLAY), overlay_yml(&seat.omp.overlay)).map_err(|e| e.to_string())
+    match seat.file.harness {
+        Harness::Omp => {
+            fs::create_dir_all(dir.join("omp/agent")).map_err(|e| format!("omp/agent: {e}"))?;
+            fs::write(dir.join("omp/agent/models.yml"), models_yml(&seat.file.model, &seat.omp)).map_err(|e| e.to_string())?;
+            fs::write(dir.join("omp").join(OMP_OVERLAY), overlay_yml(&seat.omp.overlay)).map_err(|e| e.to_string())
+        }
+        Harness::Pi => fs::write(dir.join(PI_MODELS), pi_models_json(&seat.file.model)).map_err(|e| e.to_string()),
+        Harness::ClaudeCode => Ok(()),
+    }
 }
 
 /// Reads all of `r` up to `cap` bytes: `None` when it holds more.
@@ -1153,22 +1251,42 @@ pub fn model_sha256(model: &Path, cache: &Path) -> Result<String, String> {
     Ok(hex)
 }
 
+/// What `<program> --version` printed in the rig's image, off any network: its first line.
+fn rig_image_version(program: &str) -> Option<String> {
+    Command::new("docker")
+        .args(["run", "--rm", "--network", "none", RIG_IMAGE, program, "--version"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| crate::usage::version_line(&String::from_utf8_lossy(&o.stdout), &String::from_utf8_lossy(&o.stderr)))
+}
+
+/// The version in a harness's `--version` line: its first word holding a digit, when that word
+/// passes the checked line's pattern. Claude Code prints `2.1.336 (Claude Code)`.
+pub fn version_word(line: &str) -> Option<String> {
+    line.split_whitespace().find(|w| w.bytes().any(|b| b.is_ascii_digit())).filter(|w| is_version_word(w)).map(str::to_string)
+}
+
 fn versions(env: &Env, home: &Path) -> u8 {
     let Some(model) = env.model_file.as_deref() else {
         note("AF_REMOTE_MODEL_FILE is not set");
         return FAILED;
     };
-    let omp = Command::new("docker")
-        .args(["run", "--rm", "--network", "none", RIG_IMAGE, "omp", "--version"])
-        .stdin(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| crate::usage::version_line(&String::from_utf8_lossy(&o.stdout), &String::from_utf8_lossy(&o.stderr)));
-    let Some(omp) = omp else {
+    let Some(omp) = rig_image_version("omp") else {
         note("omp --version printed no version");
         return FAILED;
     };
+    // pi's and Claude Code's versions are for their seats' rows: one that cannot be read leaves
+    // its line out and fails nothing.
+    let harness = |program: &str| {
+        let v = rig_image_version(program).and_then(|l| version_word(&l));
+        if v.is_none() {
+            note(&format!("{program} --version printed no version"));
+        }
+        v
+    };
+    let (pi, claude_code) = (harness("pi"), harness("claude"));
     if let Err(e) = fs::create_dir_all(home) {
         note(&format!("{}: {e}", home.display()));
     }
@@ -1180,7 +1298,7 @@ fn versions(env: &Env, home: &Path) -> u8 {
         }
     };
     let server = model_inspect().as_ref().and_then(server_kind);
-    let v = Versions { omp, llama_image: LLAMA_IMAGE.to_string(), model_sha256: sha, server };
+    let v = Versions { omp, llama_image: LLAMA_IMAGE.to_string(), model_sha256: sha, server, pi, claude_code };
     let text = v.render();
     if Versions::parse(&text).is_none() {
         note("a version fails its pattern");
@@ -1205,15 +1323,131 @@ mod tests {
     }
 
     fn seat_file(thinking: &str) -> SeatFile {
-        SeatFile { run: "seat-1".into(), model: MODEL_ALIAS.into(), thinking: thinking.into(), wall_seconds: 600, server: None, omp: None }
+        SeatFile {
+            run: "seat-1".into(),
+            model: MODEL_ALIAS.into(),
+            thinking: thinking.into(),
+            wall_seconds: 600,
+            harness: Harness::Omp,
+            server: None,
+            omp: None,
+        }
     }
 
     fn seat(thinking: &str) -> Seat {
         Seat::from_file(seat_file(thinking)).unwrap()
     }
 
+    fn seat_as(harness: Harness, thinking: &str) -> Seat {
+        Seat::from_file(SeatFile { harness, ..seat_file(thinking) }).unwrap()
+    }
+
     fn strings(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The argv before the rig image, and the command after it.
+    fn split(argv: &[String]) -> (&[String], &[String]) {
+        let at = argv.iter().position(|a| a == RIG_IMAGE).expect("the rig image");
+        (&argv[..at], &argv[at + 1..])
+    }
+
+    /// Every value that follows `flag`.
+    fn after<'a>(argv: &'a [String], flag: &str) -> Vec<&'a str> {
+        argv.windows(2).filter(|w| w[0] == flag).map(|w| w[1].as_str()).collect()
+    }
+
+    const PI: [&str; 8] = ["pi", "-p", "--mode", "json", "--provider", "llama", "--model", MODEL_ALIAS];
+    const CLAUDE: [&str; 9] =
+        ["claude", "-p", "--model", MODEL_ALIAS, "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions", "--bare"];
+
+    #[test]
+    fn a_pi_seat_runs_pi_on_the_llama_provider_then_the_adapters_then_its_thinking() {
+        let d = Path::new("/r");
+        let argv = rig_argv(d, &seat_as(Harness::Pi, "low"), true);
+        let tail = ["--append-system-prompt", "/layers/append-system-prompt.md", "--thinking", "low"];
+        assert_eq!(split(&argv).1, strings(&[&PI[..], &tail[..]].concat()));
+        assert_eq!(split(&rig_argv(d, &seat_as(Harness::Pi, THINKING_DEFAULT), false)).1, strings(&PI));
+        assert_eq!(split(&rig_argv(d, &seat_as(Harness::Pi, "high"), false)).1, strings(&[&PI[..], &["--thinking", "high"][..]].concat()));
+        let mounts = after(&argv, "--mount");
+        assert!(mounts.contains(&"type=bind,src=/r/pi-models.json,dst=/home/rig/.pi/agent/models.json,readonly"), "{mounts:?}");
+        assert!(!mounts.iter().any(|m| m.contains(RIG_OMP_HOME)), "no omp home: {mounts:?}");
+        assert!(after(&argv, "-e").is_empty(), "no environment: {argv:?}");
+    }
+
+    #[test]
+    fn a_claude_code_seat_runs_rig_as_command_with_the_adapters_file_and_the_laptops_server() {
+        let d = Path::new("/r");
+        let argv = rig_argv(d, &seat_as(Harness::ClaudeCode, "high"), true);
+        let tail = ["--append-system-prompt-file", "/layers/append-system-prompt.md"];
+        assert_eq!(split(&argv).1, strings(&[&CLAUDE[..], &tail[..]].concat()), "the thinking word is not Claude Code's");
+        assert_eq!(split(&rig_argv(d, &seat_as(Harness::ClaudeCode, THINKING_DEFAULT), false)).1, strings(&CLAUDE));
+        let env = format!("ANTHROPIC_BASE_URL=http://af-llama:8080 ANTHROPIC_API_KEY=none ANTHROPIC_DEFAULT_HAIKU_MODEL={MODEL_ALIAS} ANTHROPIC_SMALL_FAST_MODEL={MODEL_ALIAS} CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1");
+        assert_eq!(after(split(&argv).0, "-e").join(" "), env);
+        let mounts = after(&argv, "--mount");
+        assert!(!mounts.iter().any(|m| m.contains(RIG_OMP_HOME) || m.contains("models.json")), "{mounts:?}");
+    }
+
+    #[test]
+    fn every_harness_runs_in_the_rig_container_of_b55() {
+        let d = Path::new("/r");
+        let omp = rig_argv(d, &seat("high"), true);
+        let head = &omp[..omp.iter().position(|a| a == "--mount").unwrap()];
+        assert_eq!(head.join(" "), "run -i --name seat-1 --network af-g --memory 8g --cpus 4 --cap-drop ALL --security-opt no-new-privileges --workdir /work");
+        let shared = ["type=bind,src=/r/work,dst=/work", "type=bind,src=/r/puzzle,dst=/puzzle,readonly", "type=bind,src=/r/layers,dst=/layers,readonly"];
+        assert_eq!(after(&omp, "--mount"), [&shared[..], &["type=bind,src=/r/omp,dst=/home/rig/.omp"][..]].concat());
+        for h in [Harness::Pi, Harness::ClaudeCode] {
+            let argv = rig_argv(d, &seat_as(h, "high"), true);
+            assert_eq!(argv[..head.len()], *head, "{h:?}");
+            assert_eq!(after(&argv, "--mount")[..3], shared, "{h:?}");
+            assert_eq!(argv.iter().filter(|a| *a == RIG_IMAGE).count(), 1, "{h:?}");
+        }
+    }
+
+    #[test]
+    fn pi_models_json_holds_the_images_providers_and_llama_at_af_llama() {
+        let image: Value = serde_json::from_str(IMAGE_PI_MODELS).unwrap();
+        let want = image["providers"].as_object().expect("the image's providers");
+        assert!(!want.is_empty() && !want.contains_key(PROVIDER));
+        let v: Value = serde_json::from_str(&pi_models_json("m-1")).unwrap();
+        let got = v["providers"].as_object().unwrap();
+        for (name, provider) in want {
+            assert_eq!(got.get(name), Some(provider), "{name}");
+        }
+        assert_eq!(
+            got[PROVIDER],
+            json!({ "baseUrl": "http://af-llama:8080/v1", "api": "openai-completions", "apiKey": "none", "models": [{ "id": "m-1" }] })
+        );
+        assert_eq!(got.len(), want.len() + 1);
+        assert_eq!(v.as_object().unwrap().len(), image.as_object().unwrap().len(), "nothing else: {v}");
+    }
+
+    #[test]
+    fn the_run_directory_holds_omps_files_for_omp_and_the_models_file_for_pi() {
+        let d = tmp("lay-out");
+        let files = |h: Harness| {
+            let dir = d.join(h.word());
+            lay_out(&dir, &[], &seat_as(h, "high")).unwrap();
+            for sub in ["work", "puzzle", "layers"] {
+                assert!(dir.join(sub).is_dir(), "{h:?}: {sub}");
+            }
+            (dir.join("omp/agent/models.yml").is_file() && dir.join("omp/config.yml").is_file(), fs::read_to_string(dir.join("pi-models.json")).ok())
+        };
+        assert_eq!(files(Harness::Omp), (true, None));
+        assert_eq!(files(Harness::Pi), (false, Some(pi_models_json(MODEL_ALIAS))));
+        assert_eq!(files(Harness::ClaudeCode), (false, None));
+    }
+
+    #[test]
+    fn a_harness_version_is_the_first_word_holding_a_digit() {
+        assert_eq!(version_word("2.1.336 (Claude Code)").as_deref(), Some("2.1.336"));
+        assert_eq!(version_word("0.73.1").as_deref(), Some("0.73.1"));
+        assert_eq!(version_word("pi v0.73.1").as_deref(), Some("v0.73.1"));
+        assert_eq!(version_word("omp/19.1.1").as_deref(), Some("omp/19.1.1"));
+        assert_eq!(version_word("no version here"), None);
+        assert_eq!(version_word(""), None);
+        assert_eq!(version_word(&"1".repeat(201)), None, "too long for the checked line");
+        assert_eq!(version_word(&"1".repeat(200)), Some("1".repeat(200)));
     }
 
     fn llama(args: &[&str], env: &[(&str, &str)]) -> Value {

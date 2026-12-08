@@ -216,8 +216,9 @@ fn proxy_vars(rig: &Rig) -> (&'static str, &'static str) {
     }
 }
 
-/// The harness run headless with streaming output, reading its prompt on stdin.
-fn harness_args(rig: &Rig) -> Result<Vec<String>, Error> {
+/// The harness run headless with streaming output, reading its prompt on stdin. `af-remote`
+/// starts pi and Claude Code on BladeRunner14 with the same command (B-68).
+pub(crate) fn harness_args(rig: &Rig) -> Result<Vec<String>, Error> {
     let model_ref = format!("{}/{}", rig.provider, rig.model);
     let config = format!("{RIG_OMP}/{OMP_CONFIG_FILE}");
     let args: Vec<&str> = match rig.harness.as_str() {

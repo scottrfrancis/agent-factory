@@ -1926,8 +1926,7 @@ impl Part<'_> {
         }
         record.cost_usd = *cost.as_ref().unwrap_or(&0.0);
         if let Some(f) = &facts {
-            // dev's puzzle image has no omp: the version is the one `af-remote versions` read.
-            record.harness_version = f.versions.as_ref().map(|v| v.omp.clone()).unwrap_or_default();
+            record.harness_version = remote_harness_version(f, &rig.harness);
         } else if matches!(rig.harness.as_str(), "pi" | "omp" | "codex") {
             // Their streams carry no version: the pass reads it once (B-46). A failed read
             // leaves it empty and is logged against every row it leaves empty, since the
@@ -1975,6 +1974,13 @@ impl Part<'_> {
         );
         append(&self.cfg.home.join("records/puzzle.jsonl"), &row.to_string())
     }
+}
+
+/// A seat of line G's harness version: the one `af-remote versions` read in the laptop's rig image
+/// for the seat's harness (B-68), or empty when it read none.
+fn remote_harness_version(f: &RemoteFacts, harness: &str) -> String {
+    let harness = remote::Harness::parse(harness);
+    f.versions.as_ref().zip(harness).and_then(|(v, h)| v.harness(h)).unwrap_or_default().to_string()
 }
 
 /// The fields of a seat of line G's row (docs/plan.md#line-g-on-bladerunner14): where it ran, the
@@ -2563,8 +2569,35 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_rows_harness_version_is_the_laptops_for_the_seats_harness() {
+        let v = remote::Versions {
+            omp: "omp/19.1.1".into(),
+            llama_image: remote::LLAMA_IMAGE.into(),
+            model_sha256: "a".repeat(64),
+            server: None,
+            pi: Some("0.73.1".into()),
+            claude_code: Some("2.1.336".into()),
+        };
+        let f = RemoteFacts { versions: Some(v.clone()), ..RemoteFacts::default() };
+        assert_eq!(remote_harness_version(&f, "omp"), "omp/19.1.1");
+        assert_eq!(remote_harness_version(&f, "pi"), "0.73.1");
+        assert_eq!(remote_harness_version(&f, "claude-code"), "2.1.336");
+        assert_eq!(remote_harness_version(&f, "codex"), "", "no harness of the laptop's");
+        let unread = RemoteFacts { versions: Some(remote::Versions { pi: None, ..v }), ..RemoteFacts::default() };
+        assert_eq!(remote_harness_version(&unread, "pi"), "", "never omp's in its place");
+        assert_eq!(remote_harness_version(&RemoteFacts::default(), "omp"), "", "a dropout before versions");
+    }
+
+    #[test]
     fn a_dropout_row_says_why_and_holds_no_measures() {
-        let versions = remote::Versions { omp: "omp/19.1.1".into(), llama_image: remote::LLAMA_IMAGE.into(), model_sha256: "a".repeat(64), server: None };
+        let versions = remote::Versions {
+            omp: "omp/19.1.1".into(),
+            llama_image: remote::LLAMA_IMAGE.into(),
+            model_sha256: "a".repeat(64),
+            server: None,
+            pi: None,
+            claude_code: None,
+        };
         let mut row = json!({ "tokens_input": 9, "tool_calls": 2, "model_seconds": 1.5, "answer": "42", "wall_seconds": 3.0 });
         let ran = RemoteFacts { versions: Some(versions.clone()), container_wall_seconds: Some(42.5), dropout: None };
         remote_fields(&mut row, &ran);

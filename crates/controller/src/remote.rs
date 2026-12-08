@@ -13,7 +13,8 @@
 //! only a [`SeatFile`] whose four fields pass their patterns, and `af-remote` refuses any other.
 //! The model's `[server]` table and its `[omp]` settings for the laptop (B-65) travel in
 //! `seat.json` as the controller read them from `prompts/model/<model>.toml`; `af-remote` alone
-//! checks them, so a bad table ends G's seat as the dropout `remote refused`.
+//! checks them, so a bad table ends G's seat as the dropout `remote refused`. A seat whose rig's
+//! harness is pi or Claude Code names it in `seat.json` (B-68); an omp seat leaves the field out.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -121,15 +122,46 @@ impl Request {
     }
 }
 
+/// The harness a seat on the laptop runs (B-68): omp, pi or Claude Code, each from the rig's
+/// image against the laptop's model server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Harness {
+    /// A seat whose `seat.json` names no harness.
+    #[default]
+    Omp,
+    Pi,
+    ClaudeCode,
+}
+
+impl Harness {
+    pub const ALL: [Harness; 3] = [Harness::Omp, Harness::Pi, Harness::ClaudeCode];
+
+    /// The harness's name, as `config/rigs.toml` and `seat.json` give it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Harness::Omp => "omp",
+            Harness::Pi => "pi",
+            Harness::ClaudeCode => "claude-code",
+        }
+    }
+
+    /// The harness `s` names exactly, or `None`.
+    pub fn parse(s: &str) -> Option<Harness> {
+        Harness::ALL.into_iter().find(|h| h.word() == s)
+    }
+}
+
 /// `seat.json`: the run's name, the model, the thinking setting and the wall limit in seconds,
-/// and, when the model sets them, its server's settings and its settings for omp on the laptop
-/// (B-65), and nothing else.
+/// the harness when it is not omp (B-68), and, when the model sets them, its server's settings
+/// and its settings for omp on the laptop (B-65), and nothing else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeatFile {
     pub run: String,
     pub model: String,
     pub thinking: String,
     pub wall_seconds: u64,
+    /// The harness, from the optional `harness` field: omp when it is absent.
+    pub harness: Harness,
     /// The model's `[server]` table, as JSON.
     pub server: Option<Value>,
     /// The model's `[omp]` keys for the laptop (`context_window`, `max_tokens`, `tools`,
@@ -139,19 +171,27 @@ pub struct SeatFile {
 
 /// The fields every `seat.json` holds.
 const SEAT_KEYS: [&str; 4] = ["run", "model", "thinking", "wall_seconds"];
-/// The fields a `seat.json` may hold besides, each an object.
-const SEAT_TABLES: [&str; 2] = ["server", "omp"];
+/// The fields a `seat.json` may hold besides: the harness, and two tables, each an object.
+const SEAT_OPTIONAL: [&str; 3] = ["harness", "server", "omp"];
 
 impl SeatFile {
-    /// Reads `seat.json`, refusing a missing or extra field, a value that fails its pattern and
-    /// a table that is not an object. What a table holds is `af-remote`'s to check.
+    /// Reads `seat.json`, refusing a missing or extra field, a value that fails its pattern, a
+    /// harness that is not one of [`Harness::ALL`] and a table that is not an object. What a
+    /// table holds is `af-remote`'s to check.
     pub fn parse(text: &str) -> Result<SeatFile, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| format!("seat.json is not JSON: {e}"))?;
         let m = v.as_object().ok_or("seat.json is not an object")?;
-        let known = |k: &String| SEAT_KEYS.contains(&k.as_str()) || SEAT_TABLES.contains(&k.as_str());
+        let known = |k: &String| SEAT_KEYS.contains(&k.as_str()) || SEAT_OPTIONAL.contains(&k.as_str());
         if !SEAT_KEYS.iter().all(|k| m.contains_key(*k)) || !m.keys().all(known) {
-            return Err(format!("seat.json must hold exactly {SEAT_KEYS:?}, and may hold {SEAT_TABLES:?}"));
+            return Err(format!("seat.json must hold exactly {SEAT_KEYS:?}, and may hold {SEAT_OPTIONAL:?}"));
         }
+        let harness = match m.get("harness") {
+            None => Harness::Omp,
+            Some(Value::String(h)) => Harness::parse(h).ok_or_else(|| {
+                format!("seat.json: harness {h:?} is not one of {:?}", Harness::ALL.map(Harness::word))
+            })?,
+            Some(other) => return Err(format!("seat.json: harness {other} is not a string")),
+        };
         let text = |k: &str| m[k].as_str().ok_or_else(|| format!("seat.json: {k} is not a string"));
         let table = |k: &str| match m.get(k) {
             None => Ok(None),
@@ -163,6 +203,7 @@ impl SeatFile {
             model: text("model")?.to_string(),
             thinking: text("thinking")?.to_string(),
             wall_seconds: m["wall_seconds"].as_u64().ok_or("seat.json: wall_seconds is not a whole number")?,
+            harness,
             server: table("server")?,
             omp: table("omp")?,
         };
@@ -187,11 +228,14 @@ impl SeatFile {
         Ok(())
     }
 
-    /// The JSON text, once the four fields have passed their patterns, with the tables as they
-    /// are.
+    /// The JSON text, once the four fields have passed their patterns, with the harness unless it
+    /// is omp, and the tables as they are.
     pub fn render(&self) -> Result<String, String> {
         self.check()?;
         let mut v = json!({ "run": self.run, "model": self.model, "thinking": self.thinking, "wall_seconds": self.wall_seconds });
+        if self.harness != Harness::Omp {
+            v["harness"] = json!(self.harness.word());
+        }
         for (k, t) in [("server", &self.server), ("omp", &self.omp)] {
             if let Some(t) = t {
                 v[k] = t.clone();
@@ -201,8 +245,9 @@ impl SeatFile {
     }
 }
 
-/// What `versions` reports: omp's version, the llama.cpp image and the model file's SHA-256, and
-/// while a model container runs, its kind (B-65).
+/// What `versions` reports: omp's version, the llama.cpp image and the model file's SHA-256;
+/// while a model container runs, its kind (B-65); and pi's and Claude Code's versions in the
+/// rig's image when they could be read (B-68).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Versions {
     pub omp: String,
@@ -210,7 +255,13 @@ pub struct Versions {
     pub model_sha256: String,
     /// The running model container's kind, `llama` or `relay`.
     pub server: Option<String>,
+    pub pi: Option<String>,
+    pub claude_code: Option<String>,
 }
+
+/// The optional lines `versions` prints after the three of B-55, in this order, each at most
+/// once.
+const VERSION_TAIL: [&str; 3] = ["server", "pi", "claude-code"];
 
 /// A server kind's word: lowercase letters, at most 32.
 fn is_kind_word(s: &str) -> bool {
@@ -218,7 +269,7 @@ fn is_kind_word(s: &str) -> bool {
 }
 
 /// A version word: printable ASCII without spaces, at most 200 characters.
-fn is_version_word(s: &str) -> bool {
+pub fn is_version_word(s: &str) -> bool {
     (1..=200).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic())
 }
 
@@ -227,31 +278,51 @@ fn is_sha256(s: &str) -> bool {
 }
 
 impl Versions {
-    /// Reads the three lines `versions` prints, in order, and the fourth, `server=<kind>`, when
-    /// there is one; anything else is `None`.
+    /// Reads the three lines `versions` prints, in order, then the optional `server=<kind>`,
+    /// `pi=<version>` and `claude-code=<version>`, in that order; anything else is `None`.
     pub fn parse(text: &str) -> Option<Versions> {
         let lines: Vec<&str> = text.lines().collect();
-        let (omp, llama, sha, server) = match lines.as_slice() {
-            [omp, llama, sha] => (omp, llama, sha, None),
-            [omp, llama, sha, server] => (omp, llama, sha, Some(server.strip_prefix("server=")?.to_string())),
-            _ => return None,
-        };
+        let [omp, llama, sha, tail @ ..] = lines.as_slice() else { return None };
+        let mut found: [Option<String>; 3] = [None, None, None];
+        let mut next = 0;
+        for line in tail {
+            let (key, value) = line.split_once('=')?;
+            let at = next + VERSION_TAIL[next..].iter().position(|k| *k == key)?;
+            found[at] = Some(value.to_string());
+            next = at + 1;
+        }
+        let [server, pi, claude_code] = found;
         let v = Versions {
             omp: omp.strip_prefix("omp=")?.to_string(),
             llama_image: llama.strip_prefix("llama.cpp=")?.to_string(),
             model_sha256: sha.strip_prefix("model_sha256=")?.to_string(),
             server,
+            pi,
+            claude_code,
         };
         let server_ok = v.server.as_deref().is_none_or(is_kind_word);
-        (is_version_word(&v.omp) && is_version_word(&v.llama_image) && is_sha256(&v.model_sha256) && server_ok).then_some(v)
+        let harnesses_ok = [&v.pi, &v.claude_code].iter().all(|h| h.as_deref().is_none_or(is_version_word));
+        (is_version_word(&v.omp) && is_version_word(&v.llama_image) && is_sha256(&v.model_sha256) && server_ok && harnesses_ok)
+            .then_some(v)
     }
 
     pub fn render(&self) -> String {
         let mut text = format!("omp={}\nllama.cpp={}\nmodel_sha256={}\n", self.omp, self.llama_image, self.model_sha256);
-        if let Some(kind) = &self.server {
-            text.push_str(&format!("server={kind}\n"));
+        for (key, value) in VERSION_TAIL.iter().zip([&self.server, &self.pi, &self.claude_code]) {
+            if let Some(value) = value {
+                text.push_str(&format!("{key}={value}\n"));
+            }
         }
         text
+    }
+
+    /// The version of `harness` the laptop's rig image holds, when it was read.
+    pub fn harness(&self, harness: Harness) -> Option<&str> {
+        match harness {
+            Harness::Omp => Some(&self.omp),
+            Harness::Pi => self.pi.as_deref(),
+            Harness::ClaudeCode => self.claude_code.as_deref(),
+        }
     }
 }
 
@@ -460,7 +531,9 @@ impl RemoteFacts {
         let v = self.versions.as_ref();
         json!({
             "host": HOST,
-            "harness_version": v.map(|v| v.omp.clone()),
+            "omp_version": v.map(|v| v.omp.clone()),
+            "pi_version": v.and_then(|v| v.pi.clone()),
+            "claude_code_version": v.and_then(|v| v.claude_code.clone()),
             "llama_image": v.map(|v| v.llama_image.clone()),
             "model_sha256": v.map(|v| v.model_sha256.clone()),
             "server": v.and_then(|v| v.server.clone()),
@@ -473,8 +546,15 @@ impl RemoteFacts {
     pub fn read(run_dir: &Path) -> Option<RemoteFacts> {
         let v: Value = serde_json::from_str(&fs::read_to_string(run_dir.join(REMOTE_FILE)).ok()?).ok()?;
         let s = |k: &str| v[k].as_str().map(str::to_string);
-        let versions = match (s("harness_version"), s("llama_image"), s("model_sha256")) {
-            (Some(omp), Some(llama_image), Some(model_sha256)) => Some(Versions { omp, llama_image, model_sha256, server: s("server") }),
+        let versions = match (s("omp_version"), s("llama_image"), s("model_sha256")) {
+            (Some(omp), Some(llama_image), Some(model_sha256)) => Some(Versions {
+                omp,
+                llama_image,
+                model_sha256,
+                server: s("server"),
+                pi: s("pi_version"),
+                claude_code: s("claude_code_version"),
+            }),
             _ => None,
         };
         let dropout = s("dropout").and_then(|r| Dropout::from_reason(&r));
@@ -533,11 +613,14 @@ impl RemoteRunner {
     /// The seat's bundle: `seat.json`, `prompt.md`, `work/` (the workspace), `puzzle/` and
     /// `layers/`, holding the adapters when there are any.
     pub fn bundle(&self, spec: &RunSpec, limits: &Limits) -> Result<Vec<u8>, Error> {
+        let harness = Harness::parse(&spec.rig.harness)
+            .ok_or_else(|| Error::Executor(format!("the harness {} does not run on {HOST}", spec.rig.harness)))?;
         let seat = SeatFile {
             run: spec.name.clone(),
             model: spec.rig.model.clone(),
             thinking: self.thinking.clone(),
             wall_seconds: limits.wall.as_secs().max(1),
+            harness,
             server: self.server.clone(),
             omp: self.omp.clone(),
         };
@@ -774,7 +857,90 @@ mod tests {
     }
 
     fn seat_file() -> SeatFile {
-        SeatFile { run: "seat-1".into(), model: MODEL_ALIAS.into(), thinking: "high".into(), wall_seconds: 600, server: None, omp: None }
+        SeatFile {
+            run: "seat-1".into(),
+            model: MODEL_ALIAS.into(),
+            thinking: "high".into(),
+            wall_seconds: 600,
+            harness: Harness::Omp,
+            server: None,
+            omp: None,
+        }
+    }
+
+    #[test]
+    fn a_harness_is_one_of_three_words() {
+        assert_eq!(Harness::ALL.map(Harness::word), ["omp", "pi", "claude-code"]);
+        for h in Harness::ALL {
+            assert_eq!(Harness::parse(h.word()), Some(h));
+        }
+        for bad in ["codex", "Pi", "", "omp pi", "claude", "claude_code"] {
+            assert_eq!(Harness::parse(bad), None, "{bad:?}");
+        }
+        assert_eq!(Harness::default(), Harness::Omp, "a seat that names none runs omp");
+    }
+
+    #[test]
+    fn a_seat_file_names_its_harness_unless_it_is_omp() {
+        for (h, word) in [(Harness::Pi, "pi"), (Harness::ClaudeCode, "claude-code")] {
+            let s = SeatFile { harness: h, ..seat_file() };
+            let text = s.render().unwrap();
+            let v: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(v["harness"], word, "{text}");
+            assert_eq!(SeatFile::parse(&text), Ok(s));
+        }
+        // omp leaves the key out, so a seat.json of B-65 is unchanged; naming it is the same seat.
+        let omp: Value = serde_json::from_str(&seat_file().render().unwrap()).unwrap();
+        assert!(omp.get("harness").is_none(), "{omp}");
+        let named = seat_file().render().unwrap().replacen('{', r#"{"harness":"omp","#, 1);
+        assert_eq!(SeatFile::parse(&named), Ok(seat_file()));
+    }
+
+    #[test]
+    fn the_bundles_seat_names_the_rigs_harness_and_a_harness_the_laptop_lacks_is_not_sent() {
+        let d = std::env::temp_dir().join(format!("remote-bundle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("ws")).unwrap();
+        fs::write(d.join(PROMPT_FILE), "p").unwrap();
+        let spec = |harness: &str| RunSpec {
+            name: "seat-1".into(),
+            image: RIG_IMAGE.into(),
+            rig: factory_core::Rig { name: "rig-g".into(), harness: harness.into(), model: MODEL_ALIAS.into(), provider: PROVIDER.into(), effort: None },
+            workspace: d.join("ws"),
+            puzzle_dir: None,
+            network: NETWORK.into(),
+            proxy_key: String::new(),
+            proxy_base_url: String::new(),
+        };
+        let limits = Limits { wall: Duration::from_secs(60), token_budget: u64::MAX };
+        let runner = RemoteRunner::for_run(&d, RemoteTarget::new("/k", "h").unwrap());
+        let seat_of = |harness: &str| {
+            let entries = tar::read(&runner.bundle(&spec(harness), &limits).unwrap()).unwrap();
+            let text = entries.iter().find_map(|e| match (&e.path[..], &e.kind) {
+                ("seat.json", tar::Kind::File(data, _)) => Some(String::from_utf8(data.clone()).unwrap()),
+                _ => None,
+            });
+            SeatFile::parse(&text.expect("seat.json")).unwrap()
+        };
+        assert_eq!(seat_of("pi").harness, Harness::Pi);
+        assert_eq!(seat_of("claude-code").harness, Harness::ClaudeCode);
+        assert_eq!(seat_of("omp").harness, Harness::Omp);
+        let e = runner.bundle(&spec("codex"), &limits).expect_err("codex does not run on the laptop");
+        assert!(e.to_string().contains("codex"), "{e}");
+    }
+
+    #[test]
+    fn a_seat_file_naming_another_harness_or_a_non_string_is_refused_and_named() {
+        let with = |h: &str| seat_file().render().unwrap().replacen('{', &format!(r#"{{"harness":{h},"#), 1);
+        assert!(SeatFile::parse(&with(r#""pi""#)).is_ok(), "the control");
+        for word in ["codex", "zed-agent", "Pi", "omp pi", ""] {
+            let e = SeatFile::parse(&with(&format!("{word:?}"))).expect_err(word);
+            assert!(e.contains(&format!("{word:?}")) && e.contains("harness"), "{e}");
+        }
+        for v in ["7", "null", r#"["pi"]"#, "{}", "true"] {
+            let e = SeatFile::parse(&with(v)).expect_err(v);
+            assert!(e.contains("harness"), "{v}: {e}");
+        }
     }
 
     #[test]
@@ -818,9 +984,46 @@ mod tests {
         assert!(SeatFile::parse(r#"{"run":"a","model":"m","thinking":"high","wall":1}"#).is_err());
     }
 
+    fn versions() -> Versions {
+        Versions { omp: "omp/19.1.1".into(), llama_image: LLAMA_IMAGE.into(), model_sha256: "a".repeat(64), server: None, pi: None, claude_code: None }
+    }
+
+    #[test]
+    fn versions_may_list_pi_and_claude_code_after_the_servers_kind() {
+        let all = Versions { server: Some("llama".into()), pi: Some("0.73.1".into()), claude_code: Some("2.1.336".into()), ..versions() };
+        let text = all.render();
+        assert!(text.ends_with("\nserver=llama\npi=0.73.1\nclaude-code=2.1.336\n"), "{text}");
+        assert_eq!(Versions::parse(&text), Some(all.clone()));
+        // Each of the three is optional.
+        for v in [
+            Versions { pi: Some("1".into()), ..versions() },
+            Versions { claude_code: Some("1".into()), ..versions() },
+            Versions { server: Some("relay".into()), claude_code: Some("1".into()), ..versions() },
+        ] {
+            assert_eq!(Versions::parse(&v.render()), Some(v.clone()), "{}", v.render());
+        }
+        let base = versions().render();
+        for bad in [
+            "pi=\n", "pi=0 1\n", "claude-code=\n", "claude_code=1\n", "codex=1\n", "pi=1\npi=1\n", "claude-code=1\npi=1\n",
+            "pi=1\nserver=llama\n", "server=llama\nclaude-code=1\npi=1\n",
+        ] {
+            assert_eq!(Versions::parse(&format!("{base}{bad}")), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_seats_harness_picks_its_version() {
+        let v = Versions { pi: Some("0.73.1".into()), claude_code: Some("2.1.336".into()), ..versions() };
+        assert_eq!(v.harness(Harness::Omp), Some("omp/19.1.1"));
+        assert_eq!(v.harness(Harness::Pi), Some("0.73.1"));
+        assert_eq!(v.harness(Harness::ClaudeCode), Some("2.1.336"));
+        assert_eq!(versions().harness(Harness::Pi), None, "not read on the laptop");
+        assert_eq!(versions().harness(Harness::ClaudeCode), None);
+    }
+
     #[test]
     fn versions_may_end_with_the_servers_kind() {
-        let v = Versions { omp: "omp/19.1.1".into(), llama_image: LLAMA_IMAGE.into(), model_sha256: "a".repeat(64), server: None };
+        let v = versions();
         for kind in ["llama", "relay"] {
             let with = Versions { server: Some(kind.into()), ..v.clone() };
             assert!(with.render().ends_with(&format!("\nserver={kind}\n")), "{}", with.render());
@@ -834,7 +1037,7 @@ mod tests {
 
     #[test]
     fn versions_are_three_checked_lines() {
-        let v = Versions { omp: "omp/19.1.1".into(), llama_image: LLAMA_IMAGE.into(), model_sha256: "a".repeat(64), server: None };
+        let v = versions();
         assert_eq!(Versions::parse(&v.render()), Some(v.clone()));
         assert_eq!(Versions::parse(&v.render().replace("omp=", "pmo=")), None);
         assert_eq!(Versions::parse(&format!("{}extra\n", v.render())), None);
@@ -1005,7 +1208,14 @@ mod tests {
         fs::create_dir_all(&d).unwrap();
         assert_eq!(RemoteFacts::read(&d), None);
         let f = RemoteFacts {
-            versions: Some(Versions { omp: "omp/1".into(), llama_image: "i".into(), model_sha256: "a".repeat(64), server: Some("relay".into()) }),
+            versions: Some(Versions {
+                omp: "omp/1".into(),
+                llama_image: "i".into(),
+                model_sha256: "a".repeat(64),
+                server: Some("relay".into()),
+                pi: Some("0.73.1".into()),
+                claude_code: Some("2.1.336".into()),
+            }),
             container_wall_seconds: Some(42.5),
             dropout: Some(Dropout::GpuBusy),
         };
