@@ -11,11 +11,14 @@
 //! every case and on the real input only through the acceptance runner's
 //! container. An answer reaches the gate when two or more rigs print it on
 //! the real input inside the bounds (consensus, N-version programming without
-//! the acceptance test), looked for each time a seat ends (B-59). Only on a
-//! rerun does a single rig's answer that passes the suite, an empty one
-//! included, go to the gate on its own. Each such answer is pushed with its
-//! record to a `solve/` branch of the data repo and commented, and the record
-//! says `suite` or `consensus` with the examples the binary failed. A result
+//! the acceptance test), looked for each time a seat ends (B-59). Where the
+//! suite is empty on a live, backfill or dry-run part, those rigs must name
+//! two different models (the part's [`Quorum`], B-70). Only on a rerun does a
+//! single rig's answer that passes the suite, an empty one included, go to the
+//! gate on its own. Each such answer is pushed with its record to a `solve/`
+//! branch of the data repo and commented, and the record says `suite`,
+//! `consensus` or, for a rerun's lone answer on an empty suite, `unchecked`,
+//! with the examples the binary failed. A result
 //! already on the issue is never commented again. Every other finished rig's
 //! crate is pushed to its run's branch too, uncommented, and once the gate has
 //! accepted the part and every seat has ended, each rig's last branch goes to
@@ -26,10 +29,11 @@
 //!
 //! Each solver's last answer and the cases its binary failed, with what it
 //! printed, go into the part's state file. On a later pass with nothing to
-//! start and no answer at the gate, [`plan_failure_with`] decides from them:
+//! start and no answer at the gate, [`plan_failure_under`] decides from them:
 //! each rig with failing cases reruns on its own code with its own failing
 //! cases, and the validator does not rerun; a part with no run left, or with
-//! an empty suite and no two rigs that agree, is commented stuck once.
+//! an empty suite and no two rigs that agree under the part's quorum, is
+//! commented stuck once.
 //!
 //! A rerun whose issue carries `rig:<name>` labels (B-56) seats only the rigs
 //! they name, takes the part's suite from its newest earlier run in place of
@@ -56,9 +60,9 @@ use controller::usage::{
     HarnessVersions, Prices, RunContext, Usage, harness_version, lines_of_rust, unpriced_row, utc_rfc3339, version_line,
 };
 use controller::{
-    Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, PLAN_FILE, PartPlan, PartTower, PartState, PartThread, PlanFacts, Posted, REAL_CASE, RigRerun,
-    RunResult, RunSpec, RunStatus, SolverPlan, may_start_run, plan_failure_with, plan_part, post_result_with_retry,
-    post_stuck, puzzle_result, rerun_feedback, run_suite_timed, solve_branch, to_comment,
+    Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, PLAN_FILE, PartPlan, PartTower, PartState, PartThread, PlanFacts, Posted, Quorum, REAL_CASE, RigRerun,
+    RunResult, RunSpec, RunStatus, SolverPlan, may_start_run, plan_failure_under, plan_part, post_result_with_retry,
+    post_stuck, puzzle_result, rerun_feedback, run_suite_timed, solve_branch, to_comment_under,
 };
 use factory_core::{PuzzleIssue, ResultComment, Rig, RigConfig};
 use serde_json::{Value, json};
@@ -194,6 +198,30 @@ fn mode_of(labels: &[String], dry_run: bool) -> &'static str {
 /// when two lines print it.
 fn alone_to_the_gate(mode: &str) -> bool {
     mode == "rerun"
+}
+
+/// How a rerun's lone answer goes to the gate (B-59), as its row's `gate_path`, the verdict its
+/// pushed row records and how the controller's own verdict for it opens. With a case in the suite,
+/// which the answer passed, it goes by the `suite`. With none, nothing checked it, so it goes
+/// `unchecked`: no scoreboard counts it as tested, and no look-back over the part's rounds counts
+/// it as a suite pass (B-70).
+fn lone_path(has_cases: bool) -> (&'static str, &'static str, &'static str) {
+    if has_cases {
+        ("suite", "suite-passed", "passed the suite")
+    } else {
+        ("unchecked", "unchecked", "no example in the suite, unchecked")
+    }
+}
+
+/// The [`Quorum`] an agreement on a part of `mode` needs, with `has_cases` saying whether its
+/// suite holds a case: lines on two different models in `rigs` on a live, backfill or dry-run part
+/// whose suite is empty, where the vote is the only check before AoC (B-70), and any two lines
+/// otherwise (B-59). A rerun never reaches AoC, and its lines go to the gate on their own.
+fn quorum(mode: &str, has_cases: bool, rigs: &RigConfig) -> Quorum {
+    if has_cases || alone_to_the_gate(mode) {
+        return Quorum::AnyTwo;
+    }
+    Quorum::TwoModels(rigs.rigs.iter().map(|r| (r.name.clone(), r.model.clone())).collect())
 }
 
 /// The rigs a rerun's `rig:<name>` labels limit it to (B-56), in the labels'
@@ -592,6 +620,12 @@ impl Part<'_> {
 
     fn suite_dir(&self) -> PathBuf {
         self.cfg.home.join("suites").join(self.slug())
+    }
+
+    /// The [`Quorum`] an agreement on the part needs, from its mode, its suite as it stands and
+    /// the lines' models (B-70).
+    fn quorum(&self) -> Quorum {
+        quorum(self.mode, suite_has_cases(&self.suite_dir()), self.rigs)
     }
 
     fn state_path(&self) -> PathBuf {
@@ -1184,7 +1218,7 @@ impl Part<'_> {
         self.vote(seats, outcomes, ctx, gh, state, ended);
     }
 
-    /// Pushes and comments by consensus each line [`to_comment`] picks from
+    /// Pushes and comments by consensus each line [`to_comment_under`] picks from
     /// the thread as it is now: a line of this round from its own seat, and a
     /// line whose answer came from an earlier round from its last workspace,
     /// kept in `ended` with what was done for its record. A seat of this
@@ -1217,7 +1251,7 @@ impl Part<'_> {
         let running = running(&names, &checked);
         // First past the post: the lines are commented in the order their
         // seats ended, a line from an earlier round first.
-        let mut picks = to_comment(state, &thread.bounds(), &thread, &running);
+        let mut picks = to_comment_under(state, &thread.bounds(), &thread, &running, &self.quorum());
         picks.sort_by_key(|(_, name)| ended.checks.iter().position(|(i, _)| &seats[*i].rig.name == name));
         for (answer, name) in picks {
             if passed_the_suite(ended.checks.iter().map(|(_, c)| c), &answer) {
@@ -1346,11 +1380,11 @@ impl Part<'_> {
 
     /// No answer is at the gate and every seat has finished: rerun the rigs
     /// with failing cases with their own, or say once that the part is stuck
-    /// ([`plan_failure_with`]).
+    /// ([`plan_failure_under`]).
     fn nothing_passed(&self, gh: &GhCli, thread: &PartThread, state: PartState) -> Result<bool, String> {
         let mut next = state;
         next.empty_suite = !suite_has_cases(&self.suite_dir());
-        match plan_failure_with(&mut next, alone_to_the_gate(self.mode)) {
+        match plan_failure_under(&mut next, alone_to_the_gate(self.mode), &self.quorum()) {
             FailureStep::Idle => Ok(false),
             FailureStep::Stuck(body) => self.stuck(gh, &next, &body).map(|()| false),
             FailureStep::Rerun(mut reruns) => {
@@ -1750,15 +1784,16 @@ impl Part<'_> {
             out.verdict = "answer does not fit the result format".into();
             return Ok(out);
         }
-        let path = GatePath { name: "suite", failed: &[] };
-        let commit = self.push(seat, data, &branch, Some(&answer), run, "suite-passed", Some(path.name), path.failed)?;
+        let (name, pushed, said) = lone_path(!suite.cases.is_empty());
+        let path = GatePath { name, failed: &[] };
+        let commit = self.push(seat, data, &branch, Some(&answer), run, pushed, Some(path.name), path.failed)?;
         let comment = puzzle_result(&report, &seat.rig.name, self.issue.part, &branch, base, &commit, &answer)
             .ok_or("the result comment does not round-trip")?;
         let posted = post_result_with_retry(gh, self.number, &comment, &mut std::thread::sleep).map_err(|e| e.to_string())?;
-        out.gate_path = Some("suite");
+        out.gate_path = Some(path.name);
         out.verdict = match posted {
-            Posted::New => format!("passed the suite; commented {commit} on {branch}"),
-            Posted::AlreadyThere => format!("passed the suite; {commit} already commented"),
+            Posted::New => format!("{said}; commented {commit} on {branch}"),
+            Posted::AlreadyThere => format!("{said}; {commit} already commented"),
         };
         Ok(out)
     }
@@ -1830,8 +1865,9 @@ impl Part<'_> {
 
     /// One record row. A solver's row says whether the run was red-first,
     /// read from its counters or, without them, from its recorded stream;
-    /// `gate_path` says whether a result went by the suite or by consensus,
-    /// and `failed_examples` names the suite cases its binary failed.
+    /// `gate_path` says whether a result went by the suite, by consensus or,
+    /// on an empty suite, unchecked, and `failed_examples` names the suite
+    /// cases its binary failed.
     fn row(
         &self,
         seat: &Seat,
@@ -2007,8 +2043,9 @@ fn remote_fields(row: &mut Value, f: &RemoteFacts) {
     }
 }
 
-/// How a result goes to the gate, for its committed record: `suite` or
-/// `consensus`, with the names of the suite cases its binary failed.
+/// How a result goes to the gate, for its committed record: `suite`,
+/// `unchecked` or `consensus`, with the names of the suite cases its binary
+/// failed.
 struct GatePath<'a> {
     name: &'static str,
     failed: &'a [String],
@@ -2024,7 +2061,7 @@ struct Checked {
     failed: Vec<FailedCase>,
     /// The names of the suite cases the binary failed, the real input aside.
     examples_failed: Vec<String>,
-    /// `suite` or `consensus` once the answer is commented.
+    /// `suite`, `unchecked` or `consensus` once the answer is commented.
     gate_path: Option<&'static str>,
     /// The suite cases the binary passed and the suite's size, when the suite has cases.
     suite: Option<(u64, u64)>,
@@ -2060,7 +2097,8 @@ fn failed_suite(report: &acceptance::Report) -> String {
     format!("failed the suite ({})", failing.join(", "))
 }
 
-/// Whether some run of the round sent `answer` to the gate by the suite.
+/// Whether some run of the round sent `answer` to the gate by the suite. An
+/// `unchecked` answer passed no example, so it is no suite pass (B-70).
 fn passed_the_suite<'c>(checked: impl IntoIterator<Item = &'c Checked>, answer: &str) -> bool {
     checked.into_iter().any(|c| c.gate_path == Some("suite") && c.answer.as_deref() == Some(answer))
 }

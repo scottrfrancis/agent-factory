@@ -2,7 +2,7 @@
 //! become bounds, and which runs a pass starts. Pure logic, so the controller
 //! program only wires `gh`, git and Docker around it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use acceptance::Bounds;
 use factory_core::{ResultComment, Verdict};
@@ -383,11 +383,55 @@ pub fn consensus(state: &PartState) -> Vec<(String, Vec<String>)> {
 /// ([`consensus`]), from this round or an earlier one. A line whose seat is still `running` is
 /// left to be commented for its own answer when its seat ends, though the answer it printed
 /// before counts toward agreement; and a line the thread already holds a result of that answer
-/// from is not commented again.
+/// from is not commented again. Any two lines count here; [`to_comment_under`] takes the part's
+/// [`Quorum`].
 pub fn to_comment(state: &PartState, bounds: &Bounds, thread: &PartThread, running: &[String]) -> Vec<(String, String)> {
+    to_comment_under(state, bounds, thread, running, &Quorum::AnyTwo)
+}
+
+/// Which lines must agree before their answer goes to the gate, picked for each part: a Strategy,
+/// and the rung of the escalation ladder (dot-patterns `escalation-ladder`) a claim climbs to when
+/// the suite cannot check it. With a case in the suite, or on a rerun, any two lines count (B-59).
+/// On a live, backfill or dry-run part whose suite is empty, no example checked the answer, so the
+/// lines that print it must name at least two different models (B-70): lines on one model share
+/// that model's mistakes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Quorum {
+    /// Any two lines.
+    AnyTwo,
+    /// Lines on at least two different models, compared by the `model` field: each line's model by
+    /// its name, from `config/rigs.toml`. A line the map does not hold names no model.
+    TwoModels(BTreeMap<String, String>),
+}
+
+impl Quorum {
+    /// Whether `rigs`, two or more lines that print one answer ([`consensus`]), meet the quorum.
+    pub fn met(&self, rigs: &[String]) -> bool {
+        match self {
+            Quorum::AnyTwo => true,
+            Quorum::TwoModels(models) => named_models(models, rigs).len() >= 2,
+        }
+    }
+}
+
+/// The different models `rigs` name in `models`, in order.
+fn named_models<'m>(models: &'m BTreeMap<String, String>, rigs: &[String]) -> BTreeSet<&'m str> {
+    rigs.iter().filter_map(|r| models.get(r).map(String::as_str)).collect()
+}
+
+/// [`to_comment`] under `quorum`: an answer whose lines fall short of it is left, its lines
+/// commented on nothing, until a line that brings the quorum prints it too, in this round or a
+/// later one (B-70).
+pub fn to_comment_under(
+    state: &PartState,
+    bounds: &Bounds,
+    thread: &PartThread,
+    running: &[String],
+    quorum: &Quorum,
+) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (answer, rigs) in consensus(state) {
-        if bounds.check(&answer).is_err() {
+        if bounds.check(&answer).is_err() || !quorum.met(&rigs) {
             continue;
         }
         for rig in rigs {
@@ -420,7 +464,8 @@ pub fn plan_failure(state: &mut PartState, revised: bool) -> FailureStep {
 ///   nothing.
 /// - With an empty suite, a part where no two rigs agree is stuck at once:
 ///   nothing can tell their answers apart. Where two agree, consensus has
-///   already sent the answer to the gate, so nothing starts.
+///   already sent the answer to the gate, so nothing starts. Any two lines
+///   count here; [`plan_failure_under`] takes the part's [`Quorum`].
 /// - With `alone`, a part where a rig's answer passed a non-empty suite
 ///   starts nothing.
 /// - Otherwise each rig with failing cases and a run left reruns with its
@@ -431,15 +476,24 @@ pub fn plan_failure(state: &mut PartState, revised: bool) -> FailureStep {
 ///   alone counts as out of runs. A part with nothing to start where a rig
 ///   still has a run left (its crate never built, say) waits.
 pub fn plan_failure_with(state: &mut PartState, alone: bool) -> FailureStep {
+    plan_failure_under(state, alone, &Quorum::AnyTwo)
+}
+
+/// [`plan_failure_with`] under the part's `quorum` (B-70). With an empty
+/// suite, an agreement counts only when its lines meet the quorum: lines on
+/// one model that agree have sent nothing to the gate, so with no other
+/// agreement the part is stuck, and the stuck comment names the lines that
+/// agreed and the model they share.
+pub fn plan_failure_under(state: &mut PartState, alone: bool, quorum: &Quorum) -> FailureStep {
     if state.stuck || state.rigs.values().all(|s| s.runs == 0) {
         return FailureStep::Idle;
     }
     if state.empty_suite {
-        if !consensus(state).is_empty() {
+        if consensus(state).iter().any(|(_, rigs)| quorum.met(rigs)) {
             return FailureStep::Idle;
         }
         state.stuck = true;
-        return FailureStep::Stuck(stuck_body(state));
+        return FailureStep::Stuck(stuck_body(state, quorum));
     }
     if alone && state.rigs.values().any(|s| s.answer.is_some() && s.failed.is_empty()) {
         return FailureStep::Idle;
@@ -468,7 +522,7 @@ pub fn plan_failure_with(state: &mut PartState, alone: bool) -> FailureStep {
         return FailureStep::Idle;
     }
     state.stuck = true;
-    FailureStep::Stuck(stuck_body(state))
+    FailureStep::Stuck(stuck_body(state, quorum))
 }
 
 /// Whether a line's answer passed the suite alone on a part where it does not
@@ -530,14 +584,28 @@ fn quote(text: &str) -> String {
     }
 }
 
-/// The stuck comment: every rig's last answer and failing cases.
-fn stuck_body(state: &PartState) -> String {
-    let why = if state.empty_suite {
-        "the suite holds none of the puzzle's examples and no two rigs agree on an answer"
-    } else {
-        "no answer went to the gate, and no rig has a run left"
+/// The stuck comment: every rig's last answer and failing cases, and under
+/// [`Quorum::TwoModels`] each set of lines that agreed on one model, with
+/// that model (B-70).
+fn stuck_body(state: &PartState, quorum: &Quorum) -> String {
+    let why = match (state.empty_suite, quorum) {
+        (false, _) => "no answer went to the gate, and no rig has a run left",
+        (true, Quorum::AnyTwo) => "the suite holds none of the puzzle's examples and no two rigs agree on an answer",
+        (true, Quorum::TwoModels(_)) => {
+            "the suite holds none of the puzzle's examples and no two lines on different models agree on an answer"
+        }
     };
     let mut body = format!("{STUCK_HEADLINE} {why}, so the controller starts nothing more on it.\n");
+    if let Quorum::TwoModels(models) = quorum {
+        for (answer, rigs) in consensus(state).iter().filter(|(_, rigs)| !quorum.met(rigs)) {
+            let on = named_models(models, rigs).into_iter().next().map_or("on no model config/rigs.toml names".into(), |m| format!("all on {m}"));
+            body.push_str(&format!(
+                "\n{} agree on {}, {on}: with no example in the suite, an answer needs lines on two different models.\n",
+                rigs.join(", "),
+                quote(answer)
+            ));
+        }
+    }
     for (rig, s) in &state.rigs {
         let answer = s.answer.as_deref().map_or_else(|| "none".to_string(), quote);
         body.push_str(&format!("\n- {rig}: last answer {answer}"));
