@@ -576,6 +576,40 @@ mod tests {
         assert_eq!(others, j.others, "a result without rigs: scores the others by their own results");
     }
 
+    /// A sandbox whose every binary prints `print`, keeping each build as `<rig> <commit>`.
+    struct FakeSandbox {
+        print: String,
+        builds: RefCell<Vec<String>>,
+    }
+
+    impl Sandbox for FakeSandbox {
+        fn build(&self, commit: &str, rig: &str) -> Result<f64, Error> {
+            self.builds.borrow_mut().push(format!("{rig} {commit}"));
+            Ok(0.0)
+        }
+        fn run(&self, _commit: &str, _rig: &str, _input: &str, _limit: Duration) -> Result<crate::RunOutput, Error> {
+            Ok(crate::RunOutput { stdout: self.print.clone(), seconds: 0.0 })
+        }
+    }
+
+    #[test]
+    fn after_acceptance_a_named_line_is_scored_once_and_its_own_older_result_is_not_rebuilt() {
+        // rig-b printed 42 beside rig-a, and has an older result of its own on the thread.
+        let (gate, _dir) = gate(&[]);
+        let mut j = job(C1);
+        j.others = vec![
+            crate::Other { rig: "rig-b".into(), commit: C2.into() },
+            crate::Other { rig: "rig-c".into(), commit: C2.into() },
+        ];
+        let named = ["rig-a".to_string(), "rig-b".to_string()];
+        let sandbox = FakeSandbox { print: "42\n".into(), builds: RefCell::default() };
+        let (gh, intake) = (FakeGithub::default(), FakeIntake::default());
+        let mut out = PuzzleOutcome::empty();
+        gate.after_accept(&sandbox, &gh, &intake, &j, &named, &verdict(&j, "42", "accepted", None), &mut out).unwrap();
+        assert_eq!(out.scores, vec![Score { rig: "rig-b".into(), correct: true }, Score { rig: "rig-c".into(), correct: true }]);
+        assert_eq!(*sandbox.builds.borrow(), vec![format!("rig-c {C2}")], "only the line the comment does not name is built");
+    }
+
     #[test]
     fn merge_failed_is_never_a_verdict_word() {
         assert!(!factory_core::thread::VERDICT_RESULTS.contains(&MERGE_FAILED));

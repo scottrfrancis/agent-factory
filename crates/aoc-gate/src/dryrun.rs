@@ -278,6 +278,93 @@ mod tests {
         assert_eq!(judge("010", "9"), "too-high");
     }
 
+    use std::cell::RefCell;
+    use std::time::Duration;
+
+    use factory_core::ResultComment;
+
+    use crate::{Other, RunOutput, Score};
+
+    const C1: &str = "89abcdef0123456789abcdef0123456789abcdef";
+    const C2: &str = "1111111111111111111111111111111111111111";
+
+    /// Fakes of the seams, keeping each call: every binary prints 42.
+    #[derive(Default)]
+    struct Fakes {
+        calls: RefCell<Vec<String>>,
+    }
+
+    impl Sandbox for Fakes {
+        fn build(&self, commit: &str, rig: &str) -> Result<f64, Error> {
+            self.calls.borrow_mut().push(format!("build {rig} {commit}"));
+            Ok(0.0)
+        }
+        fn run(&self, _commit: &str, _rig: &str, _input: &str, _limit: Duration) -> Result<RunOutput, Error> {
+            Ok(RunOutput { stdout: "42\n".into(), seconds: 0.0 })
+        }
+    }
+
+    impl Github for Fakes {
+        fn post_comment(&self, issue: u64, _body: &str) -> Result<(), Error> {
+            self.calls.borrow_mut().push(format!("comment {issue}"));
+            Ok(())
+        }
+        fn merge_pr(&self, branch: &str, _title: &str) -> Result<(), Error> {
+            self.calls.borrow_mut().push(format!("merge {branch}"));
+            Ok(())
+        }
+        fn close_issue(&self, issue: u64) -> Result<(), Error> {
+            self.calls.borrow_mut().push(format!("close {issue}"));
+            Ok(())
+        }
+        fn open_issue(&self, title: &str, _body: &str) -> Result<(), Error> {
+            self.calls.borrow_mut().push(format!("open {title}"));
+            Ok(())
+        }
+    }
+
+    impl DryRunIntake for Fakes {
+        fn run_part2(&self, year: u16, day: u8) -> Result<(), Error> {
+            self.calls.borrow_mut().push(format!("part2 {year} {day}"));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn after_a_dry_runs_match_a_named_line_is_scored_once_and_its_own_older_result_is_not_rebuilt() {
+        let dir = std::env::temp_dir().join(format!("aoc-gate-dry-named-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let gate = Gate::new(dir);
+        let result = ResultComment {
+            kind: "puzzle".into(),
+            part: Some(1),
+            rig: "rig-a".into(),
+            branch: "solve/day-07-part-1-rig-a-i12-r1".into(),
+            base: C2.into(),
+            commit: C1.into(),
+            answer: Some("42".into()),
+            tests: None,
+        };
+        let job = PuzzleJob {
+            issue: 12,
+            day: 7,
+            part: 1,
+            result,
+            input: String::new(),
+            limit: Duration::from_secs(60),
+            others: vec![Other { rig: "rig-b".into(), commit: C2.into() }, Other { rig: "rig-c".into(), commit: C2.into() }],
+        };
+        let dry = DryRunJob { job, year: 2025, known: "42".into() };
+        let fakes = Fakes::default();
+        let named = ["rig-a".to_string(), "rig-b".to_string()];
+        let v = verdict(&dry.job, "42", "accepted", None);
+        let scores = gate.dry_after_accept(&fakes, &fakes, &fakes, &dry, &named, &v).unwrap();
+        assert_eq!(scores, vec![Score { rig: "rig-b".into(), correct: true }, Score { rig: "rig-c".into(), correct: true }]);
+        let builds: Vec<String> = fakes.calls.borrow().iter().filter(|c| c.starts_with("build ")).cloned().collect();
+        assert_eq!(builds, vec![format!("build rig-c {C2}")], "only the line the comment does not name is built");
+    }
+
     #[test]
     fn a_negative_known_answer_reads_back() {
         assert_eq!(known_answer("{\"part1\": \"-3\"}", 1).unwrap(), "-3");
