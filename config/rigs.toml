@@ -6,6 +6,6 @@
     rig-d = { harness = "claude-code", model = "coder", provider = "litellm" },
     rig-e = { harness = "pi", model = "kimi-k3", provider = "litellm" },
     rig-f = { harness = "codex", model = "glm-5.4", provider = "litellm" },
-    rig-g = { harness = "omp", model = "qwen3.6-35b-a3b-mtp", provider = "llama", host = "bladerunner", units = ["plan", "build"] },
+    rig-g = { harness = "pi", model = "qwen3.6-35b-a3b-mtp", provider = "llama", host = "bladerunner" },
   },
 }
