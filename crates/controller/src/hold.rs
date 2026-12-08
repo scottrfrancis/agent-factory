@@ -14,7 +14,7 @@ use acceptance::{Bounds, Rejection as Word};
 use factory_core::Feedback;
 use factory_core::thread::REJECTION_RESULTS;
 
-use crate::part::{MAX_RUNS, PartPlan, PartState, PartThread, RunState, consensus};
+use crate::part::{MAX_RUNS, PartPlan, PartState, PartThread, Quorum, RunState, consensus};
 
 /// One rejection on a part's thread: the verdict's comment id, the rejected answer, AoC's word
 /// for it, and the lines the rejected result named.
@@ -187,7 +187,22 @@ pub fn comment_lines(a: &Agreement, pushed: &[String]) -> Option<(String, Vec<St
 /// so an answer it carried is commented again. A line whose seat is still `running` counts toward agreement
 /// with the answer it printed before, but the comment names a line that has ended as `first`.
 /// Nothing ships while a held part's `recheck_running` ([`hold_ends`]).
+/// Any two lines count here; [`agreements_under`] takes the part's [`Quorum`].
 pub fn agreements(state: &PartState, bounds: &Bounds, thread: &PartThread, running: &[String], recheck_running: bool) -> Vec<Agreement> {
+    agreements_under(state, bounds, thread, running, recheck_running, &Quorum::AnyTwo)
+}
+
+/// [`agreements`] under the part's `quorum` (B-70): an answer whose lines fall short of it is
+/// left, commented on nothing, until a line that brings the quorum prints it too, in this round
+/// or a later one. The one comment then names every line that printed it.
+pub fn agreements_under(
+    state: &PartState,
+    bounds: &Bounds,
+    thread: &PartThread,
+    running: &[String],
+    recheck_running: bool,
+    quorum: &Quorum,
+) -> Vec<Agreement> {
     let held = rejections(thread).last().map(|r| r.id);
     if !hold_ends(held.is_some(), recheck_running) {
         return Vec::new();
@@ -195,7 +210,7 @@ pub fn agreements(state: &PartState, bounds: &Bounds, thread: &PartThread, runni
     let after = held.unwrap_or(0);
     let mut out = Vec::new();
     for (answer, mut lines) in consensus(state) {
-        if bounds.check(&answer).is_err() {
+        if bounds.check(&answer).is_err() || !quorum.met(&lines) {
             continue;
         }
         let commented = thread.results.iter().any(|(id, r)| *id > after && r.answer.as_deref() == Some(answer.as_str()));
@@ -463,6 +478,26 @@ mod tests {
         assert_eq!(comment_lines(&a, &pushed(&["rig-b", "rig-c"])), Some(("rig-b".to_string(), a.lines.clone())));
         assert_eq!(comment_lines(&a, &pushed(&["rig-d"])), None, "a line that does not agree");
         assert_eq!(comment_lines(&a, &[]), None, "no push succeeded: no comment");
+    }
+
+    /// rig-a and rig-b on one model, rig-c on another; rig-d on none `config/rigs.toml` names.
+    fn two_models() -> Quorum {
+        let models = [("rig-a", "claude-opus-5-5"), ("rig-b", "claude-opus-5-5"), ("rig-c", "coder")];
+        Quorum::TwoModels(models.iter().map(|(r, m)| (r.to_string(), m.to_string())).collect())
+    }
+
+    #[test]
+    fn under_two_models_lines_on_one_model_wait_for_a_line_on_another_model() {
+        let pair = answered(&[("rig-a", "42", 1), ("rig-b", "42", 2), ("rig-c", "9", 3)]);
+        let quiet = PartThread::default();
+        assert!(agreements_under(&pair, &Bounds::default(), &quiet, &[], false, &two_models()).is_empty(), "one model");
+        assert_eq!(agreements_under(&pair, &Bounds::default(), &quiet, &[], false, &Quorum::AnyTwo).len(), 1, "any two lines");
+        let joined = answered(&[("rig-a", "42", 1), ("rig-b", "42", 2), ("rig-c", "42", 3)]);
+        let a = agreements_under(&joined, &Bounds::default(), &quiet, &[], false, &two_models());
+        assert_eq!(a.len(), 1, "{a:?}");
+        assert_eq!((a[0].first.as_str(), a[0].lines.clone()), ("rig-a", vec!["rig-a".to_string(), "rig-b".into(), "rig-c".into()]));
+        let unnamed = answered(&[("rig-a", "42", 1), ("rig-d", "42", 2)]);
+        assert!(agreements_under(&unnamed, &Bounds::default(), &quiet, &[], false, &two_models()).is_empty(), "rig-d names no model");
     }
 
     #[test]

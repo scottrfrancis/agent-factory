@@ -709,7 +709,8 @@ impl Part<'_> {
         }
         if plan.is_empty() {
             // An agreed answer that no push could carry is tried again (B-49).
-            if self.holds() && controller::hold::agreements(&state, &bounds, &thread, &[], false).iter().any(|a| !a.commented) {
+            let quorum = self.quorum();
+            if self.holds() && controller::hold::agreements_under(&state, &bounds, &thread, &[], false, &quorum).iter().any(|a| !a.commented) {
                 let ctxs = vec![self.prepare()?];
                 let mut ended = Ended::default();
                 self.vote(&[], &[], &ctxs, &gh, &state, &mut ended);
@@ -1506,8 +1507,8 @@ impl Part<'_> {
         }
     }
 
-    /// Comments each agreed answer [`controller::hold::agreements`] picks once
-    /// (B-66). Every agreeing line that has ended is pushed with a consensus
+    /// Comments each agreed answer [`controller::hold::agreements_under`] picks
+    /// once (B-66), under the part's [`Quorum`] (B-70). Every agreeing line that has ended is pushed with a consensus
     /// row; `rig:` is the first of them in print order whose push succeeded
     /// ([`controller::hold::comment_lines`]), whose branch and commit the
     /// comment names, and `rigs:` every line that printed the answer. Nothing
@@ -1530,7 +1531,7 @@ impl Part<'_> {
         let checked: Vec<usize> = ended.checks.iter().map(|(i, _)| *i).collect();
         let running = running(&names, &checked);
         let recheck = validator_running(seats, outcomes);
-        for a in controller::hold::agreements(state, &thread.bounds(), thread, &running, recheck) {
+        for a in controller::hold::agreements_under(state, &thread.bounds(), thread, &running, recheck, &self.quorum()) {
             let answer = a.answer.as_str();
             if a.commented {
                 // A line of this round that printed the answer after its comment adds no comment,
@@ -1817,14 +1818,14 @@ impl Part<'_> {
 
     /// No answer is at the gate and every seat has finished: rerun the rigs
     /// with failing cases with their own, or say once that the part is stuck
-    /// ([`plan_failure_under`], or [`controller::plan_failure_held`] on a held part).
+    /// ([`plan_failure_under`], or [`controller::plan_failure_held_under`] on a held part).
     fn nothing_passed(&self, gh: &GhCli, thread: &PartThread, state: PartState) -> Result<bool, String> {
         let mut next = state;
         next.empty_suite = !suite_has_cases(&self.suite_dir());
         // On a held part a line that ran in the round waits for the next one (B-66).
         let round = self.round_of(thread);
         let step = if round > 0 {
-            controller::plan_failure_held(&mut next, &thread.bounds(), round)
+            controller::plan_failure_held_under(&mut next, &thread.bounds(), round, &self.quorum())
         } else {
             plan_failure_under(&mut next, alone_to_the_gate(self.mode), &self.quorum())
         };

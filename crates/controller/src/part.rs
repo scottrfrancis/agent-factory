@@ -604,12 +604,20 @@ pub fn plan_failure_under(state: &mut PartState, alone: bool, quorum: &Quorum) -
 /// that has run in the round waits for the next one. A part where two lines agree inside
 /// `bounds`, or where a line can still run in the round, waits. Once every line has run in the
 /// round, or can run no more, with no two agreeing inside the bounds, the part is commented
-/// stuck once.
+/// stuck once. Any two lines count here; [`plan_failure_held_under`] takes the part's [`Quorum`].
 pub fn plan_failure_held(state: &mut PartState, bounds: &Bounds, round: u32) -> FailureStep {
+    plan_failure_held_under(state, bounds, round, &Quorum::AnyTwo)
+}
+
+/// [`plan_failure_held`] under the part's `quorum` (B-70): with an empty suite an agreement keeps
+/// the part waiting only when its lines meet the quorum, so lines on one model that agree, with
+/// every line run in the round, leave the part stuck, and the stuck comment names them and the
+/// model they share.
+pub fn plan_failure_held_under(state: &mut PartState, bounds: &Bounds, round: u32, quorum: &Quorum) -> FailureStep {
     if state.stuck || state.rigs.values().all(|s| s.runs == 0) {
         return FailureStep::Idle;
     }
-    if consensus(state).iter().any(|(answer, _)| bounds.check(answer).is_ok()) {
+    if consensus(state).iter().any(|(answer, rigs)| bounds.check(answer).is_ok() && quorum.met(rigs)) {
         return FailureStep::Idle;
     }
     let can_run = |s: &RunState| s.runs < MAX_RUNS && !s.budget_out && !s.dropout && !crate::hold::ran_in_round(s, round);
@@ -617,8 +625,12 @@ pub fn plan_failure_held(state: &mut PartState, bounds: &Bounds, round: u32) -> 
         return FailureStep::Idle;
     }
     state.stuck = true;
-    let why = format!("every line has run in feedback round {round} and no two agree on an answer inside the bounds");
-    FailureStep::Stuck(stuck_body_because(state, &why, &Quorum::AnyTwo))
+    let who = match quorum {
+        Quorum::AnyTwo => "no two",
+        Quorum::TwoModels(_) => "no two lines on different models",
+    };
+    let why = format!("every line has run in feedback round {round} and {who} agree on an answer inside the bounds");
+    FailureStep::Stuck(stuck_body_because(state, &why, quorum))
 }
 
 /// Whether a line's answer passed the suite alone on a part where it does not
@@ -1563,6 +1575,36 @@ mod vote_tests {
         assert!(matches!(plan_failure_held(&mut outside, &bounds, 1), FailureStep::Stuck(_)));
         let mut none = PartState::default();
         assert_eq!(plan_failure_held(&mut none, &Bounds::default(), 1), FailureStep::Idle, "no line has run");
+    }
+
+    /// rig-a and rig-b share a model; rig-e runs another.
+    fn two_models() -> Quorum {
+        let models = [("rig-a", "claude-opus-5-5"), ("rig-b", "claude-opus-5-5"), ("rig-e", "kimi-k3")];
+        Quorum::TwoModels(models.iter().map(|(r, m)| (r.to_string(), m.to_string())).collect())
+    }
+
+    #[test]
+    fn on_a_held_part_with_an_empty_suite_a_pair_on_one_model_is_stuck_once_every_line_has_run_naming_its_model() {
+        let seats = [("rig-a", Some("30"), vec![]), ("rig-b", Some("30"), vec![]), ("rig-e", Some("31"), vec![])];
+        let mut s = held(&seats, 1);
+        s.empty_suite = true;
+        let FailureStep::Stuck(body) = plan_failure_held_under(&mut s, &Bounds::default(), 1, &two_models()) else {
+            panic!("expected Stuck")
+        };
+        assert!(body.starts_with(STUCK_HEADLINE) && body.contains("feedback round 1"), "{body}");
+        assert!(body.contains("no two lines on different models agree"), "{body}");
+        assert!(body.contains("rig-a, rig-b agree on `30`, all on claude-opus-5-5"), "{body}");
+        assert!(s.stuck);
+        assert_eq!(plan_failure_held_under(&mut s, &Bounds::default(), 1, &two_models()), FailureStep::Idle, "said once");
+
+        let mut any = held(&seats, 1);
+        assert_eq!(plan_failure_held_under(&mut any, &Bounds::default(), 1, &Quorum::AnyTwo), FailureStep::Idle, "any two lines");
+        let mut waiting = held(&seats, 1);
+        waiting.rigs.get_mut("rig-e").unwrap().round = 0;
+        assert_eq!(plan_failure_held_under(&mut waiting, &Bounds::default(), 1, &two_models()), FailureStep::Idle, "rig-e can still run");
+        let joined = [("rig-a", Some("30"), vec![]), ("rig-b", Some("30"), vec![]), ("rig-e", Some("30"), vec![])];
+        let mut met = held(&joined, 1);
+        assert_eq!(plan_failure_held_under(&mut met, &Bounds::default(), 1, &two_models()), FailureStep::Idle, "two models agree");
     }
 }
 
