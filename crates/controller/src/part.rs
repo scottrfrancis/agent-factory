@@ -1281,6 +1281,112 @@ mod vote_tests {
 }
 
 #[cfg(test)]
+mod quorum_tests {
+    use super::*;
+
+    /// The lines' models as `config/rigs.toml` names them: rig-a and rig-b share one.
+    fn two_models() -> Quorum {
+        let models = [("rig-a", "claude-opus-5-5"), ("rig-b", "claude-opus-5-5"), ("rig-e", "kimi-k3"), ("rig-f", "glm-5.4")];
+        Quorum::TwoModels(models.iter().map(|(r, m)| (r.to_string(), m.to_string())).collect())
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Each line's last answer, after one run each, none failing a case.
+    fn answered(seats: &[(&str, &str)]) -> PartState {
+        let names: Vec<String> = seats.iter().map(|(rig, _)| rig.to_string()).collect();
+        let mut s = PartState::after_first_pass(&names);
+        for (rig, answer) in seats {
+            s.rigs.get_mut(*rig).unwrap().answer = Some(answer.to_string());
+        }
+        s
+    }
+
+    fn picks(v: &[(&str, &str)]) -> Vec<(String, String)> {
+        v.iter().map(|(a, r)| (a.to_string(), r.to_string())).collect()
+    }
+
+    #[test]
+    fn lines_on_one_model_fall_short_of_two_models_and_any_two_lines_meet_any_two() {
+        let q = two_models();
+        assert!(!q.met(&strings(&["rig-a", "rig-b"])), "one model");
+        assert!(q.met(&strings(&["rig-a", "rig-e"])));
+        assert!(q.met(&strings(&["rig-a", "rig-b", "rig-f"])));
+        assert!(!q.met(&strings(&["rig-a", "rig-x"])), "a line the config does not hold names no model");
+        assert!(Quorum::AnyTwo.met(&strings(&["rig-a", "rig-b"])));
+    }
+
+    #[test]
+    fn under_two_models_a_pair_on_one_model_waits_until_a_line_on_another_model_prints_its_answer() {
+        let quiet = PartThread::default();
+        let pair = answered(&[("rig-a", "42"), ("rig-b", "42"), ("rig-e", "7")]);
+        assert!(to_comment_under(&pair, &Bounds::default(), &quiet, &[], &two_models()).is_empty());
+        assert_eq!(
+            to_comment_under(&pair, &Bounds::default(), &quiet, &[], &Quorum::AnyTwo),
+            picks(&[("42", "rig-a"), ("42", "rig-b")]),
+            "any two lines count where the quorum allows it"
+        );
+        let joined = answered(&[("rig-a", "42"), ("rig-b", "42"), ("rig-e", "42")]);
+        assert_eq!(
+            to_comment_under(&joined, &Bounds::default(), &quiet, &[], &two_models()),
+            picks(&[("42", "rig-a"), ("42", "rig-b"), ("42", "rig-e")])
+        );
+        let out = Bounds::parse("too_high = [\"42\"]\n").unwrap();
+        assert!(to_comment_under(&joined, &out, &quiet, &[], &two_models()).is_empty(), "outside the bounds");
+    }
+
+    #[test]
+    fn a_running_line_on_another_model_counts_toward_two_models_through_its_earlier_answer() {
+        let s = answered(&[("rig-a", "42"), ("rig-b", "42"), ("rig-e", "42")]);
+        let running = strings(&["rig-e"]);
+        assert_eq!(
+            to_comment_under(&s, &Bounds::default(), &PartThread::default(), &running, &two_models()),
+            picks(&[("42", "rig-a"), ("42", "rig-b")])
+        );
+    }
+
+    #[test]
+    fn on_an_empty_suite_a_pair_on_one_model_is_stuck_once_naming_its_lines_and_their_model() {
+        let mut s = answered(&[("rig-a", "42"), ("rig-b", "42"), ("rig-e", "7"), ("rig-f", "9")]);
+        s.empty_suite = true;
+        let FailureStep::Stuck(body) = plan_failure_under(&mut s, false, &two_models()) else { panic!("expected Stuck") };
+        assert!(body.starts_with(STUCK_HEADLINE), "{body}");
+        assert!(body.contains("no two lines on different models agree on an answer"), "{body}");
+        assert!(body.contains("rig-a, rig-b agree on `42`, all on claude-opus-5-5"), "{body}");
+        assert!(body.contains("rig-e: last answer `7`"), "{body}");
+        assert!(s.stuck);
+        assert_eq!(plan_failure_under(&mut s, false, &two_models()), FailureStep::Idle, "said once");
+    }
+
+    #[test]
+    fn on_an_empty_suite_a_pair_on_two_models_is_not_stuck_nor_any_pair_under_any_two() {
+        let mut s = answered(&[("rig-a", "42"), ("rig-e", "42"), ("rig-f", "9")]);
+        s.empty_suite = true;
+        assert_eq!(plan_failure_under(&mut s, false, &two_models()), FailureStep::Idle);
+        assert!(!s.stuck);
+        let mut same = answered(&[("rig-a", "42"), ("rig-b", "42")]);
+        same.empty_suite = true;
+        assert_eq!(plan_failure_under(&mut same, true, &Quorum::AnyTwo), FailureStep::Idle);
+        assert!(!same.stuck);
+    }
+
+    #[test]
+    fn a_stuck_comment_names_no_shared_model_where_the_quorum_was_met_or_is_any_two() {
+        let mut s = answered(&[("rig-a", "41"), ("rig-b", "43"), ("rig-e", "44")]);
+        s.empty_suite = true;
+        let FailureStep::Stuck(body) = plan_failure_under(&mut s, false, &two_models()) else { panic!("expected Stuck") };
+        assert!(!body.contains(" agree on `"), "no two lines agree: {body}");
+        let mut any = answered(&[("rig-a", "41"), ("rig-b", "43")]);
+        any.empty_suite = true;
+        let FailureStep::Stuck(body) = plan_failure_under(&mut any, false, &Quorum::AnyTwo) else { panic!("expected Stuck") };
+        assert!(body.contains("no two rigs agree on an answer"), "{body}");
+        assert!(!body.contains("claude-opus-5-5"), "{body}");
+    }
+}
+
+#[cfg(test)]
 mod hold_tests {
     use super::*;
 

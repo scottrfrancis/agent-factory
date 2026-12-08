@@ -2335,6 +2335,44 @@ mod tests {
     }
 
     #[test]
+    fn an_unchecked_answer_from_round_1_is_not_counted_as_a_suite_pass_in_round_2() {
+        // Round 1 of a rerun with an empty suite sent rig-a's 42 to the gate on its own.
+        let (gate_path, _, _) = lone_path(false);
+        assert_eq!(gate_path, "unchecked");
+        let round_1 = Checked { gate_path: Some(gate_path), answer: Some("42".into()), ..Checked::default() };
+        // In round 2 rig-b prints 42 as well: looking back over both rounds finds no suite pass.
+        let round_2 = Checked { answer: Some("42".into()), ..Checked::default() };
+        assert!(!passed_the_suite([&round_1, &round_2], "42"));
+        // With a case in the suite, round 1's answer passed it.
+        let passed = Checked { gate_path: Some(lone_path(true).0), ..round_1 };
+        assert!(passed_the_suite([&passed, &round_2], "42"));
+    }
+
+    #[test]
+    fn a_lone_answer_goes_by_the_suite_with_a_case_and_unchecked_without_one() {
+        assert_eq!(lone_path(true), ("suite", "suite-passed", "passed the suite"));
+        assert_eq!(lone_path(false), ("unchecked", "unchecked", "no example in the suite, unchecked"));
+    }
+
+    #[test]
+    fn only_a_part_that_votes_with_an_empty_suite_needs_two_models() {
+        let rigs = RigConfig::parse(
+            "{ rigs = { rig-a = { harness = \"claude-code\", model = \"claude-opus-5-5\", provider = \"anthropic\" }, \
+             rig-b = { harness = \"pi\", model = \"claude-opus-5-5\", provider = \"anthropic\" }, \
+             rig-e = { harness = \"pi\", model = \"kimi-k3\", provider = \"litellm\" } } }",
+        )
+        .unwrap();
+        let models = [("rig-a", "claude-opus-5-5"), ("rig-b", "claude-opus-5-5"), ("rig-e", "kimi-k3")];
+        let two = Quorum::TwoModels(models.iter().map(|(r, m)| (r.to_string(), m.to_string())).collect());
+        for mode in ["live", "backfill", "dry-run"] {
+            assert_eq!(quorum(mode, false, &rigs), two, "{mode}, empty suite");
+            assert_eq!(quorum(mode, true, &rigs), Quorum::AnyTwo, "{mode}, a case in the suite");
+        }
+        assert_eq!(quorum("rerun", false, &rigs), Quorum::AnyTwo, "a rerun's lines go to the gate on their own");
+        assert_eq!(quorum("rerun", true, &rigs), Quorum::AnyTwo);
+    }
+
+    #[test]
     fn a_backfill_label_makes_the_mode_backfill() {
         let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(mode_of(&l(&["puzzle", "day-03", "part-1", "backfill"]), false), "backfill");
