@@ -1,32 +1,38 @@
 # This model's settings in each harness. An absent key keeps the harness's default.
 [claude-code]
 [pi]
-thinking = "off"
 [codex]
 [omp]
-thinking = "off"
-max_tokens = 8192
-context_window = 131072
-tools = ["read", "edit", "bash", "grep", "glob", "todo"]
 
-[omp.overlay.edit]
-mode = "apply_patch"
-
-[omp.overlay.compaction]
-enabled = true
-thresholdTokens = 120000
-methodOrder = ["snapcompact", "soft"]
-
-# Eval variant V5 (Scott, 2026-12-07): V1 with omp's apply_patch edits and the write tool removed.
-# The laptop's llama.cpp server for line G (B-65). Eval variant V1 (Scott, 2026-12-07): thinking off at
-# the server and in omp, Qwen3.6's non-thinking sampling (temperature 0.7, top-p 0.8, top-k 20, min-p 0)
-# with presence penalty 1.5, omp's reply cap at 8,192 tokens in a 131,072-token window, and compaction
-# at 120,000 tokens trying snapcompact, which makes no model call, before a summary.
+# The laptop's llama.cpp server for line G (B-65). These are the settings line G's evals start from
+# (Scott, 2026-12-07, ADR-0017): the runbook's flags with one slot, thinking off at the server, and
+# Qwen's coding sampling, as experiment 1 ran them on data issue #159.
 [server]
 kind = "llama"
 args = [
   "--n-cpu-moe", "41", "--flash-attn", "on", "--spec-type", "draft-mtp", "--spec-draft-n-max", "3",
   "--ctx-size", "131072", "--parallel", "1", "--jinja", "--alias", "qwen3.6-35b-a3b-mtp",
   "--reasoning-budget", "0", "--chat-template-kwargs", "{\"enable_thinking\":false}",
-  "--temp", "0.7", "--top-k", "20", "--top-p", "0.8", "--min-p", "0", "--presence-penalty", "1.5",
+  "--temp", "0.6", "--top-k", "20", "--top-p", "0.95", "--min-p", "0",
+]
+
+# The plan unit of line G's two-unit seat (B-71; Scott, 2026-12-08), with the blog's V8 values (Scott,
+# 2026-12-07): thinking on at the server with a 16,384-token budget, Qwen's thinking-mode coding sampling,
+# omp's reply cap at 20,480 tokens, and 900 s. It reads and writes files but has no shell, so it plans
+# and cannot build. The build unit uses the [server] and [omp] tables above, the baseline of data issue #184.
+[plan]
+wall_seconds = 900
+
+[plan.omp]
+max_tokens = 20480
+context_window = 131072
+tools = ["read", "write", "edit", "grep", "glob", "todo"]
+
+[plan.server]
+kind = "llama"
+args = [
+  "--n-cpu-moe", "41", "--flash-attn", "on", "--spec-type", "draft-mtp", "--spec-draft-n-max", "3",
+  "--ctx-size", "131072", "--parallel", "1", "--jinja", "--alias", "qwen3.6-35b-a3b-mtp",
+  "--reasoning-budget", "16384", "--chat-template-kwargs", "{\"enable_thinking\":true}",
+  "--temp", "0.6", "--top-k", "20", "--top-p", "0.95", "--min-p", "0",
 ]
