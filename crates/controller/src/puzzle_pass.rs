@@ -572,6 +572,61 @@ fn rejected_note(rejected: &[String]) -> String {
     format!(" Answers rejected for this part so far: {}.", rejected.join(", "))
 }
 
+/// The line `puzzle.md` holds in place of intake's `Input:` line, a link into the private data
+/// repo that no seat can reach (B-73).
+const NO_DOWNLOAD: &str = "Your puzzle input is /puzzle/input.txt. It is complete and exact: there is nothing to download.";
+
+/// The issue's text as a seat reads it in `puzzle.md`, for the validator and every solver
+/// (B-73). Intake's `Input:` line is replaced in place by [`NO_DOWNLOAD`], and emphasised code
+/// loses its `*` ([`plain_code`]). Lines between ``` fences are kept as they are, and every line
+/// keeps its ending. The issue's own text is unchanged.
+fn seat_puzzle_md(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut fenced = false;
+    for line in text.split_inclusive('\n') {
+        let body = line.strip_suffix('\n').unwrap_or(line);
+        let body = body.strip_suffix('\r').unwrap_or(body);
+        let fence = body.trim_start().starts_with("```");
+        if fenced || fence {
+            out.push_str(body);
+        } else if is_input_line(body) {
+            out.push_str(NO_DOWNLOAD);
+        } else {
+            out.push_str(&plain_code(body));
+        }
+        out.push_str(&line[body.len()..]);
+        fenced ^= fence;
+    }
+    out
+}
+
+/// Whether `line` is intake's `Input:` line: `Input: ` and a link, with nothing after it.
+fn is_input_line(line: &str) -> bool {
+    line.strip_prefix("Input: ").is_some_and(|url| url.starts_with("https://") && !url.contains(char::is_whitespace))
+}
+
+/// `line` with the `*` taken off emphasised code (B-73): emphasis that wraps an inline code span,
+/// `` *`x`* ``, and a span that holds only emphasised text, `` `*x*` ``, both become `` `x` ``
+/// for any non-empty `x`. Emphasis on prose, and a span that holds a lone `*`, stay.
+fn plain_code(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find('`') {
+        let Some(len) = rest[open + 1..].find('`') else { break };
+        let close = open + 1 + len;
+        let (before, span, after) = (&rest[..open], &rest[open + 1..close], &rest[close + 1..]);
+        let wrapped = !span.is_empty() && before.ends_with('*') && after.starts_with('*');
+        let inner = span.strip_prefix('*').and_then(|s| s.strip_suffix('*')).filter(|x| !x.is_empty()).unwrap_or(span);
+        out.push_str(if wrapped { &before[..before.len() - 1] } else { before });
+        out.push('`');
+        out.push_str(inner);
+        out.push('`');
+        rest = if wrapped { &after[1..] } else { after };
+    }
+    out.push_str(rest);
+    out
+}
+
 struct Part<'a> {
     cfg: &'a Config,
     number: u64,
@@ -1002,12 +1057,13 @@ impl Part<'_> {
         let input = read_regular(&data.join(&self.issue.input))?;
 
         // The puzzle as the rigs see it, read-only: the solvers get the
-        // input as well, the validator only the text.
+        // input as well, the validator only the text, each cleaned (B-73).
         let puzzle = work.join("puzzle");
         let puzzle_text = work.join("puzzle-text");
+        let text = seat_puzzle_md(&self.issue.text);
         for d in [&puzzle, &puzzle_text] {
             fs::create_dir_all(d).map_err(|e| e.to_string())?;
-            fs::write(d.join("puzzle.md"), &self.issue.text).map_err(|e| e.to_string())?;
+            fs::write(d.join("puzzle.md"), &text).map_err(|e| e.to_string())?;
         }
         fs::write(puzzle.join("input.txt"), &input).map_err(|e| e.to_string())?;
         Ok(Ctx { work, records, data, base, input, puzzle, puzzle_text, ts })
@@ -2900,6 +2956,50 @@ mod vote_tests {
         let named = vec!["50 (too-high)".to_string(), "42 (wrong)".to_string()];
         assert_eq!(rejected_note(&named), " Answers rejected for this part so far: 50 (too-high), 42 (wrong).");
         assert_eq!(rejected_note(&[]), "");
+    }
+
+    const LINK: &str = "Input: https://github.com/scottrfrancis/agent-factory-data/blob/0123456789abcdef0123456789abcdef01234567/2026/day-05/input.txt";
+
+    #[test]
+    fn the_input_line_is_replaced_in_place_and_every_other_line_kept() {
+        let text = format!("Double it.\n\n    an indented line\n\n{LINK}\n");
+        assert_eq!(seat_puzzle_md(&text), format!("Double it.\n\n    an indented line\n\n{NO_DOWNLOAD}\n"));
+        // Without a final newline, and with a CRLF ending, the line ends as it did.
+        assert_eq!(seat_puzzle_md(&format!("Double it.\n{LINK}")), format!("Double it.\n{NO_DOWNLOAD}"));
+        assert_eq!(seat_puzzle_md(&format!("Double it.\r\n{LINK}\r\n")), format!("Double it.\r\n{NO_DOWNLOAD}\r\n"));
+        // Only `Input: ` and a link, alone on its line, is intake's line.
+        for kept in ["Input: below", "Input: https://a.example/x and more", "The Input: https://a.example/x", "Input:https://a.example/x"] {
+            assert_eq!(seat_puzzle_md(&format!("{kept}\n")), format!("{kept}\n"), "{kept:?}");
+        }
+        assert_eq!(seat_puzzle_md(""), "");
+    }
+
+    #[test]
+    fn emphasised_code_loses_its_stars_in_both_forms_several_on_a_line() {
+        assert_eq!(seat_puzzle_md("Print *`42`* or `*43*` here.\n"), "Print `42` or `43` here.\n");
+        assert_eq!(seat_puzzle_md("*`a`* with `*b*` and *`c c`* and `*d d*`"), "`a` with `b` and `c c` and `d d`");
+        assert_eq!(seat_puzzle_md("*`*x*`*"), "`x`", "both forms at once");
+    }
+
+    #[test]
+    fn a_fence_a_lone_star_span_emphasised_prose_and_half_emphasis_stay() {
+        for kept in [
+            "A lone star `*` stays, and so does the *important* word.",
+            "Two stars `**` hold no text.",
+            "Half emphasis *`x` or `y`* stays.",
+            "So does `x`* and *`y`.",
+            "An empty pair *``* stays.",
+            "An unclosed `*x* stays.",
+            "No code at all.",
+        ] {
+            assert_eq!(seat_puzzle_md(kept), kept, "{kept:?}");
+        }
+        let fenced = format!("```\n*`x`* and `*y*`\n{LINK}\n```\nThen *`z`*.\n  ```text\n`*w*`\n  ```\n");
+        assert_eq!(
+            seat_puzzle_md(&fenced),
+            format!("```\n*`x`* and `*y*`\n{LINK}\n```\nThen `z`.\n  ```text\n`*w*`\n  ```\n"),
+            "lines between fences stay, and the text after one is cleaned"
+        );
     }
 
     #[test]
