@@ -77,9 +77,9 @@ const BACKFILL_LABEL: &str = "backfill";
 const RERUN_LABEL: &str = "rerun";
 /// A solution's time limit on one case, and its memory.
 const SOLUTION_LIMIT: Duration = Duration::from_secs(60);
+const SOLUTION_MEMORY_MB: u64 = 4096;
 /// The verdict of a two-unit seat whose plan unit wrote no `PLAN.md` (B-71).
 const NO_PLAN: &str = "no plan";
-const SOLUTION_MEMORY_MB: u64 = 4096;
 /// The most a suite file may hold.
 const SUITE_FILE_CAP: u64 = 1024 * 1024;
 
