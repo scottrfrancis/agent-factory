@@ -15,6 +15,12 @@
 //! `seat.json` as the controller read them from `prompts/model/<model>.toml`; `af-remote` alone
 //! checks them, so a bad table ends G's seat as the dropout `remote refused`. A seat whose rig's
 //! harness is pi or Claude Code names it in `seat.json` (B-68); an omp seat leaves the field out.
+//!
+//! A seat of a rig with `units = ["plan", "build"]` (B-71) runs as a plan unit and then a build
+//! unit. Its bundle holds a sixth member, `plan/`, with the plan unit's `prompt.md` and `layers/`,
+//! and its `seat.json` a `plan` object ([`PlanFile`]) with the plan unit's settings; each unit's
+//! layers hold its half of the recipe as `AGENTS.md` and `CLAUDE.md` ([`PlanUnit`]). `collect`
+//! returns each unit's start and end in `times.json`'s `units` list ([`unit_times`]).
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -70,6 +76,14 @@ const COLLECT_TIMEOUT: Duration = Duration::from_secs(300);
 const STOP_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long the stream is read after `ssh` has exited, for lines still in the pipe.
 const DRAIN: Duration = Duration::from_secs(2);
+/// The files each unit's layers hold its half of the recipe as, the context files the harnesses
+/// read (B-71).
+pub const RECIPE_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
+/// The bundle's member holding the plan unit's `prompt.md` and `layers/` (B-71).
+pub const PLAN_MEMBER: &str = "plan";
+/// The units of a two-unit seat, in the order they run.
+pub const PLAN_UNIT: &str = "plan";
+pub const BUILD_UNIT: &str = "build";
 
 /// A run's name: lowercase letters, digits and dashes, starting with a letter or digit, at most
 /// 100 characters, and never the model container's name.
@@ -167,12 +181,81 @@ pub struct SeatFile {
     /// The model's `[omp]` keys for the laptop (`context_window`, `max_tokens`, `tools`,
     /// `overlay`), as JSON.
     pub omp: Option<Value>,
+    /// The plan unit of a two-unit seat (B-71).
+    pub plan: Option<PlanFile>,
 }
 
 /// The fields every `seat.json` holds.
 const SEAT_KEYS: [&str; 4] = ["run", "model", "thinking", "wall_seconds"];
-/// The fields a `seat.json` may hold besides: the harness, and two tables, each an object.
-const SEAT_OPTIONAL: [&str; 3] = ["harness", "server", "omp"];
+/// The fields a `seat.json` may hold besides: the harness, two tables, each an object, and the
+/// plan unit's object.
+const SEAT_OPTIONAL: [&str; 4] = ["harness", "server", "omp", "plan"];
+
+/// Checks a thinking word and a wall limit, as `seat.json` and its `plan` object hold them.
+fn check_unit(at: &str, thinking: &str, wall_seconds: u64) -> Result<(), String> {
+    if !THINKING.contains(&thinking) {
+        return Err(format!("{at}: thinking {thinking:?} is not one of {THINKING:?}"));
+    }
+    if !(1..=MAX_WALL_SECONDS).contains(&wall_seconds) {
+        return Err(format!("{at}: wall_seconds {wall_seconds} is out of range"));
+    }
+    Ok(())
+}
+
+/// The `server` or `omp` table of `m`: absent, or an object, which `af-remote` checks.
+fn table_of(m: &serde_json::Map<String, Value>, at: &str, k: &str) -> Result<Option<Value>, String> {
+    match m.get(k) {
+        None => Ok(None),
+        Some(t @ Value::Object(_)) => Ok(Some(t.clone())),
+        Some(_) => Err(format!("{at}: {k} is not an object")),
+    }
+}
+
+/// `seat.json`'s `plan` object (B-71): the plan unit's thinking word and wall limit, and its
+/// server's and omp's settings, read from the model's `[plan]` table as the seat's own are read
+/// from `[server]` and `[omp]`, and checked as the seat's own are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanFile {
+    pub thinking: String,
+    pub wall_seconds: u64,
+    pub server: Option<Value>,
+    pub omp: Option<Value>,
+}
+
+/// The fields the `plan` object holds, and those it may hold besides.
+const PLAN_KEYS: [&str; 2] = ["thinking", "wall_seconds"];
+const PLAN_OPTIONAL: [&str; 2] = ["server", "omp"];
+
+impl PlanFile {
+    /// Reads the `plan` object, refusing a missing or extra field, a thinking word or wall limit
+    /// that fails its pattern, and a table that is not an object.
+    pub fn parse(v: &Value) -> Result<PlanFile, String> {
+        let m = v.as_object().ok_or("seat.json: plan is not an object")?;
+        let known = |k: &String| PLAN_KEYS.contains(&k.as_str()) || PLAN_OPTIONAL.contains(&k.as_str());
+        if !PLAN_KEYS.iter().all(|k| m.contains_key(*k)) || !m.keys().all(known) {
+            return Err(format!("seat.json: plan must hold exactly {PLAN_KEYS:?}, and may hold {PLAN_OPTIONAL:?}"));
+        }
+        let plan = PlanFile {
+            thinking: m["thinking"].as_str().ok_or("seat.json: plan thinking is not a string")?.to_string(),
+            wall_seconds: m["wall_seconds"].as_u64().ok_or("seat.json: plan wall_seconds is not a whole number")?,
+            server: table_of(m, "seat.json: plan", "server")?,
+            omp: table_of(m, "seat.json: plan", "omp")?,
+        };
+        check_unit("seat.json: plan", &plan.thinking, plan.wall_seconds)?;
+        Ok(plan)
+    }
+
+    /// The object, with the tables only when there are any.
+    pub fn to_json(&self) -> Value {
+        let mut v = json!({ "thinking": self.thinking, "wall_seconds": self.wall_seconds });
+        for (k, t) in [("server", &self.server), ("omp", &self.omp)] {
+            if let Some(t) = t {
+                v[k] = t.clone();
+            }
+        }
+        v
+    }
+}
 
 impl SeatFile {
     /// Reads `seat.json`, refusing a missing or extra field, a value that fails its pattern, a
@@ -193,19 +276,15 @@ impl SeatFile {
             Some(other) => return Err(format!("seat.json: harness {other} is not a string")),
         };
         let text = |k: &str| m[k].as_str().ok_or_else(|| format!("seat.json: {k} is not a string"));
-        let table = |k: &str| match m.get(k) {
-            None => Ok(None),
-            Some(t @ Value::Object(_)) => Ok(Some(t.clone())),
-            Some(_) => Err(format!("seat.json: {k} is not an object")),
-        };
         let seat = SeatFile {
             run: text("run")?.to_string(),
             model: text("model")?.to_string(),
             thinking: text("thinking")?.to_string(),
             wall_seconds: m["wall_seconds"].as_u64().ok_or("seat.json: wall_seconds is not a whole number")?,
             harness,
-            server: table("server")?,
-            omp: table("omp")?,
+            server: table_of(m, "seat.json", "server")?,
+            omp: table_of(m, "seat.json", "omp")?,
+            plan: m.get("plan").map(PlanFile::parse).transpose()?,
         };
         seat.check()?;
         Ok(seat)
@@ -219,17 +298,15 @@ impl SeatFile {
         if !is_model_name(&self.model) {
             return Err(format!("seat.json: model {:?} fails its pattern", self.model));
         }
-        if !THINKING.contains(&self.thinking.as_str()) {
-            return Err(format!("seat.json: thinking {:?} is not one of {THINKING:?}", self.thinking));
+        check_unit("seat.json", &self.thinking, self.wall_seconds)?;
+        match &self.plan {
+            Some(p) => check_unit("seat.json: plan", &p.thinking, p.wall_seconds),
+            None => Ok(()),
         }
-        if !(1..=MAX_WALL_SECONDS).contains(&self.wall_seconds) {
-            return Err(format!("seat.json: wall_seconds {} is out of range", self.wall_seconds));
-        }
-        Ok(())
     }
 
     /// The JSON text, once the four fields have passed their patterns, with the harness unless it
-    /// is omp, and the tables as they are.
+    /// is omp, the tables as they are, and the plan unit's object when there is one.
     pub fn render(&self) -> Result<String, String> {
         self.check()?;
         let mut v = json!({ "run": self.run, "model": self.model, "thinking": self.thinking, "wall_seconds": self.wall_seconds });
@@ -240,6 +317,9 @@ impl SeatFile {
             if let Some(t) = t {
                 v[k] = t.clone();
             }
+        }
+        if let Some(p) = &self.plan {
+            v["plan"] = p.to_json();
         }
         Ok(v.to_string())
     }
@@ -517,6 +597,39 @@ fn wait_until(child: &mut Child, deadline: Instant) -> Result<(Option<ExitStatus
     }
 }
 
+/// One unit's start and end, in seconds since the epoch, from `times.json`'s `units` list (B-71).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnitTime {
+    pub name: String,
+    pub started_at: f64,
+    pub ended_at: f64,
+}
+
+impl UnitTime {
+    pub fn wall_seconds(&self) -> f64 {
+        self.ended_at - self.started_at
+    }
+
+    /// The entry as the record row holds it: the name, both times and the wall seconds.
+    pub fn to_json(&self) -> Value {
+        json!({ "name": self.name, "started_at": self.started_at, "ended_at": self.ended_at, "wall_seconds": self.wall_seconds() })
+    }
+}
+
+/// The `units` list of a `times.json` or a [`REMOTE_FILE`] (B-71): each entry named `plan` or
+/// `build` with both times, the end not before the start. Any other entry is left out, and a
+/// one-unit seat has none.
+pub fn unit_times(v: &Value) -> Vec<UnitTime> {
+    let Some(list) = v["units"].as_array() else { return Vec::new() };
+    list.iter()
+        .filter_map(|u| {
+            let name = u["name"].as_str().filter(|n| [PLAN_UNIT, BUILD_UNIT].contains(n))?;
+            let (s, e) = (u["started_at"].as_f64()?, u["ended_at"].as_f64()?);
+            (e >= s).then(|| UnitTime { name: name.to_string(), started_at: s, ended_at: e })
+        })
+        .collect()
+}
+
 /// What a remote seat reported, kept in its run directory as [`REMOTE_FILE`] for its row.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RemoteFacts {
@@ -524,6 +637,8 @@ pub struct RemoteFacts {
     /// The container's own end less its start.
     pub container_wall_seconds: Option<f64>,
     pub dropout: Option<Dropout>,
+    /// Each unit's start and end, for a two-unit seat (B-71).
+    pub units: Vec<UnitTime>,
 }
 
 impl RemoteFacts {
@@ -539,7 +654,15 @@ impl RemoteFacts {
             "server": v.and_then(|v| v.server.clone()),
             "container_wall_seconds": self.container_wall_seconds,
             "dropout": self.dropout.map(Dropout::reason),
+            "units": self.units.iter().map(UnitTime::to_json).collect::<Vec<_>>(),
         })
+    }
+
+    /// Whether a two-unit seat's plan unit ran and its build unit did not, since the plan unit
+    /// wrote no `PLAN.md` (B-71).
+    pub fn no_plan(&self) -> bool {
+        let ran = |unit: &str| self.units.iter().any(|u| u.name == unit);
+        ran(PLAN_UNIT) && !ran(BUILD_UNIT)
     }
 
     /// Reads [`RemoteFacts::to_json`]: `None` when the file is absent or unreadable.
@@ -558,7 +681,7 @@ impl RemoteFacts {
             _ => None,
         };
         let dropout = s("dropout").and_then(|r| Dropout::from_reason(&r));
-        Some(RemoteFacts { versions, container_wall_seconds: v["container_wall_seconds"].as_f64(), dropout })
+        Some(RemoteFacts { versions, container_wall_seconds: v["container_wall_seconds"].as_f64(), dropout, units: unit_times(&v) })
     }
 
     fn write(&self, run_dir: &Path) -> Result<(), Error> {
@@ -575,6 +698,16 @@ pub fn container_wall(times: &str) -> Option<f64> {
     (s.is_finite() && e.is_finite() && e >= s).then_some(e - s)
 }
 
+/// What a two-unit seat sends besides a one-unit seat's bundle (B-71): the plan unit's prompt and
+/// settings, and the recipe's halves, the plan unit's and the build unit's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanUnit {
+    pub prompt: String,
+    pub plan_recipe: String,
+    pub build_recipe: String,
+    pub settings: PlanFile,
+}
+
 /// Starts line G's seats on the laptop over `ssh` (module docs). Like the Docker runner, it
 /// reads the prompt from its run directory and writes the stream and the harness's standard
 /// error there, and it also writes [`REMOTE_FILE`].
@@ -589,11 +722,27 @@ pub struct RemoteRunner {
     /// The model's `[server]` table and its `[omp]` keys for the laptop, sent in `seat.json`.
     server: Option<Value>,
     omp: Option<Value>,
+    /// A two-unit seat's plan unit (B-71).
+    plan: Option<PlanUnit>,
 }
 
 impl RemoteRunner {
     pub fn for_run(run_dir: impl Into<PathBuf>, target: RemoteTarget) -> Self {
-        RemoteRunner { run_dir: run_dir.into(), target, appended: None, thinking: THINKING_DEFAULT.into(), server: None, omp: None }
+        RemoteRunner {
+            run_dir: run_dir.into(),
+            target,
+            appended: None,
+            thinking: THINKING_DEFAULT.into(),
+            server: None,
+            omp: None,
+            plan: None,
+        }
+    }
+
+    /// The same runner for a two-unit seat, with its plan unit (B-71); `None` keeps one unit.
+    pub fn with_plan(mut self, plan: Option<PlanUnit>) -> Self {
+        self.plan = plan;
+        self
     }
 
     /// The same runner with the seat's adapters and thinking setting.
@@ -611,7 +760,8 @@ impl RemoteRunner {
     }
 
     /// The seat's bundle: `seat.json`, `prompt.md`, `work/` (the workspace), `puzzle/` and
-    /// `layers/`, holding the adapters when there are any.
+    /// `layers/`, holding the adapters when there are any. A two-unit seat's `layers/` holds the
+    /// build unit's half of the recipe too, and its `plan/` the plan unit's prompt and layers.
     pub fn bundle(&self, spec: &RunSpec, limits: &Limits) -> Result<Vec<u8>, Error> {
         let harness = Harness::parse(&spec.rig.harness)
             .ok_or_else(|| Error::Executor(format!("the harness {} does not run on {HOST}", spec.rig.harness)))?;
@@ -623,6 +773,7 @@ impl RemoteRunner {
             harness,
             server: self.server.clone(),
             omp: self.omp.clone(),
+            plan: self.plan.as_ref().map(|p| p.settings.clone()),
         };
         let seat = seat.render().map_err(Error::Executor)?;
         let prompt_path = self.run_dir.join(PROMPT_FILE);
@@ -635,11 +786,28 @@ impl RemoteRunner {
             Some(p) => w.tree("puzzle", p).map_err(Error::Executor)?,
             None => w.dir("puzzle").map_err(Error::Executor)?,
         }
-        w.dir("layers").map_err(Error::Executor)?;
-        if let Some(text) = &self.appended {
-            w.file(&format!("layers/{}", crate::prompts::APPEND_FILE), text.as_bytes(), false).map_err(Error::Executor)?;
+        self.layers(&mut w, "layers", self.plan.as_ref().map(|p| p.build_recipe.as_str()))?;
+        if let Some(plan) = &self.plan {
+            w.dir(PLAN_MEMBER).map_err(Error::Executor)?;
+            w.file(&format!("{PLAN_MEMBER}/prompt.md"), plan.prompt.as_bytes(), false).map_err(Error::Executor)?;
+            self.layers(&mut w, &format!("{PLAN_MEMBER}/layers"), Some(&plan.plan_recipe))?;
         }
         Ok(w.finish())
+    }
+
+    /// One unit's layers at `at`: the adapters when there are any, and the unit's half of the
+    /// recipe when it has one.
+    fn layers(&self, w: &mut tar::Writer, at: &str, recipe: Option<&str>) -> Result<(), Error> {
+        w.dir(at).map_err(Error::Executor)?;
+        if let Some(text) = &self.appended {
+            w.file(&format!("{at}/{}", crate::prompts::APPEND_FILE), text.as_bytes(), false).map_err(Error::Executor)?;
+        }
+        if let Some(recipe) = recipe {
+            for f in RECIPE_FILES {
+                w.file(&format!("{at}/{f}"), recipe.as_bytes(), false).map_err(Error::Executor)?;
+            }
+        }
+        Ok(())
     }
 
     fn stderr(&self) -> Result<fs::File, Error> {
@@ -678,7 +846,7 @@ impl RemoteRunner {
             return Err(self.drop_out(&mut facts, d));
         }
         match self.collect(spec) {
-            Ok(wall) => facts.container_wall_seconds = wall,
+            Ok((wall, units)) => (facts.container_wall_seconds, facts.units) = (wall, units),
             Err(_) => return Err(self.drop_out(&mut facts, Dropout::CollectFailed)),
         }
         facts.write(&self.run_dir)?;
@@ -769,8 +937,8 @@ impl RemoteRunner {
     }
 
     /// Asks for the run's workspace and puts it in place of the seat's, and gives the
-    /// container's own wall time.
-    fn collect(&self, spec: &RunSpec) -> Result<Option<f64>, String> {
+    /// container's own wall time and, for a two-unit seat, each unit's times.
+    fn collect(&self, spec: &RunSpec) -> Result<(Option<f64>, Vec<UnitTime>), String> {
         let c = self
             .target
             .call(&Request::Collect(spec.name.clone()), COLLECT_TIMEOUT, Stdio::from(self.stderr().map_err(|e| e.to_string())?))
@@ -785,7 +953,8 @@ impl RemoteRunner {
         }
         fs::create_dir_all(ws).map_err(|e| format!("{}: {e}", ws.display()))?;
         tar::extract(&work, ws)?;
-        Ok(container_wall(&times))
+        let units = serde_json::from_str(&times).map(|v| unit_times(&v)).unwrap_or_default();
+        Ok((container_wall(&times), units))
     }
 }
 
@@ -865,6 +1034,7 @@ mod tests {
             harness: Harness::Omp,
             server: None,
             omp: None,
+            plan: None,
         }
     }
 
@@ -1218,6 +1388,7 @@ mod tests {
             }),
             container_wall_seconds: Some(42.5),
             dropout: Some(Dropout::GpuBusy),
+            units: Vec::new(),
         };
         f.write(&d).unwrap();
         assert_eq!(RemoteFacts::read(&d), Some(f));

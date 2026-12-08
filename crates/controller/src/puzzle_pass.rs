@@ -50,8 +50,8 @@ use std::time::{Duration, Instant};
 
 use acceptance::Suite;
 use controller::github::GhCli;
-use controller::prompts::{self, Fallbacks, Hashes, Layers, Role};
-use controller::remote::{self, Dropout, RemoteFacts, RemoteRunner, RemoteTarget};
+use controller::prompts::{self, Fallbacks, Hashes, Layers, Role, Units};
+use controller::remote::{self, Dropout, PlanFile, PlanUnit, RemoteFacts, RemoteRunner, RemoteTarget, UnitTime};
 use controller::usage::{
     HarnessVersions, Prices, RunContext, Usage, harness_version, lines_of_rust, unpriced_row, utc_rfc3339, version_line,
 };
@@ -77,6 +77,8 @@ const BACKFILL_LABEL: &str = "backfill";
 const RERUN_LABEL: &str = "rerun";
 /// A solution's time limit on one case, and its memory.
 const SOLUTION_LIMIT: Duration = Duration::from_secs(60);
+/// The verdict of a two-unit seat whose plan unit wrote no `PLAN.md` (B-71).
+const NO_PLAN: &str = "no plan";
 const SOLUTION_MEMORY_MB: u64 = 4096;
 /// The most a suite file may hold.
 const SUITE_FILE_CAP: u64 = 1024 * 1024;
@@ -493,6 +495,8 @@ struct Seat {
     /// The model's `[server]` table and `[omp]` keys, which the remote runner sends in `seat.json`.
     server: Option<Value>,
     omp: Option<Value>,
+    /// A two-unit seat's plan unit (B-71), which the remote runner sends in the bundle.
+    plan: Option<PlanUnit>,
 }
 
 /// One round's directories, the data repo cloned at main with its base
@@ -576,6 +580,11 @@ impl Part<'_> {
     /// Whether `rig` runs on BladeRunner14, through the remote runner.
     fn hosted(&self, rig: &str) -> bool {
         placement(self.rigs.host(rig)) == Placement::Remote
+    }
+
+    /// Whether a seat of line G ran as two units and its plan unit wrote no `PLAN.md` (B-71).
+    fn no_plan(&self, seat: &Seat) -> bool {
+        self.hosted(&seat.rig.name) && RemoteFacts::read(&seat.run_dir).is_some_and(|f| f.no_plan())
     }
 
     /// The dropout a seat of line G ended with, from its run directory.
@@ -988,6 +997,7 @@ impl Part<'_> {
                             let r = RemoteRunner::for_run(&seat.run_dir, target.clone())
                                 .with_layers(seat.appended.clone(), seat.thinking.clone())
                                 .with_settings(seat.server.clone(), seat.omp.clone())
+                                .with_plan(seat.plan.clone())
                                 .run_observed(&spec, &limits, &mut |line| {
                                     let mut t = lock();
                                     if std::mem::take(&mut first) {
@@ -1149,6 +1159,10 @@ impl Part<'_> {
             return checked;
         }
         let outcome = match r {
+            // A two-unit seat whose plan unit wrote no PLAN.md ran no build unit: no answer (B-71).
+            Ok(run @ RunResult { status: RunStatus::Finished, .. }) if self.no_plan(seat) => {
+                Ok(Checked { verdict: NO_PLAN.into(), run: Some(run.clone()), ..Checked::default() })
+            }
             Ok(run @ RunResult { status: RunStatus::Finished, .. }) => self.check(seat, Some(run), ctx, gh),
             Ok(run) => Ok(Checked::stopped(run)),
             Err(e) => Ok(Checked { verdict: format!("run failed: {e}"), ..Checked::default() }),
@@ -1272,6 +1286,7 @@ impl Part<'_> {
                 thinking: None,
                 server: None,
                 omp: None,
+                plan: None,
             };
             let failed = examples_failed(&state.rigs.get(&name).map(|s| s.failed.clone()).unwrap_or_default());
             let verdict = match self.comment_consensus(&seat, None, ctx, gh, &answer, &failed) {
@@ -1495,6 +1510,19 @@ impl Part<'_> {
                 return Ok(None);
             }
         };
+        // A two-unit rig (B-71) needs each unit's user prompt and its model's [plan] settings.
+        let units = match self.rigs.units(name) {
+            None => None,
+            Some(_) => match Units::load(&prompts::roots(&cfg.home), &rig.harness, &rig.model)
+                .and_then(|u| PlanFile::parse(&u.plan).map(|p| (u, p)).map_err(|e| format!("the model's [plan] settings: {e}")))
+            {
+                Ok(u) => Some(u),
+                Err(e) => {
+                    log(cfg, &format!("{}: {name} not started: {e}", self.item()));
+                    return Ok(None);
+                }
+            },
+        };
         let ws = ctx.work.join(name);
         fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
         // A part 1 workspace starts empty. Part 2 is a change request against
@@ -1508,9 +1536,16 @@ impl Part<'_> {
             copy_crate(earlier, &ws)?;
         }
         let layers = self.layers(Role::Solver, rig);
-        for f in ["CLAUDE.md", "AGENTS.md"] {
-            fs::write(ws.join(f), &layers.recipe).map_err(|e| e.to_string())?;
-        }
+        // A two-unit seat's units find their halves of the recipe in their layers.
+        let layers = match &units {
+            Some((u, _)) => u.build_layers(&layers),
+            None => {
+                for f in ["CLAUDE.md", "AGENTS.md"] {
+                    fs::write(ws.join(f), &layers.recipe).map_err(|e| e.to_string())?;
+                }
+                layers
+            }
+        };
         if !cases.is_empty() {
             let dir = ws.join("feedback");
             fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -1530,7 +1565,13 @@ impl Part<'_> {
         let prompt = layers.user_prompt(self.year(), day, part, feedback.trim());
         let run = state.rigs.get(name).map_or(1, |s| s.runs);
         let seat = self.seat(rig.clone(), false, run, ws, &ctx.puzzle, &ctx.records, key, cfg.solver_tokens, &prompt, ctx.ts, &layers, &base)?;
-        Ok(Some(Seat { remote, ..seat }))
+        let plan = units.map(|(u, settings)| PlanUnit {
+            prompt: prompts::render_user(&u.plan_template, self.year(), day, part, feedback.trim()),
+            plan_recipe: u.plan_recipe,
+            build_recipe: u.build_recipe,
+            settings,
+        });
+        Ok(Some(Seat { remote, plan, ..seat }))
     }
 
 
@@ -1649,6 +1690,7 @@ impl Part<'_> {
                 .map(str::to_string),
             server: layers.server.clone(),
             omp: layers.omp.clone(),
+            plan: None,
         })
     }
 
@@ -1960,6 +2002,9 @@ impl Part<'_> {
         if let Some(f) = &facts {
             remote_fields(&mut row, f);
         }
+        if let Some(units) = self.rigs.units(&rig.name) {
+            row["units"] = json!(units.join(","));
+        }
         row
     }
 
@@ -1993,6 +2038,9 @@ fn remote_fields(row: &mut Value, f: &RemoteFacts) {
     row["llama_image"] = json!(v.map(|v| v.llama_image.as_str()));
     row["model_sha256"] = json!(v.map(|v| v.model_sha256.as_str()));
     row["container_wall_seconds"] = json!(f.container_wall_seconds);
+    if !f.units.is_empty() {
+        row["unit_times"] = json!(f.units.iter().map(UnitTime::to_json).collect::<Vec<_>>());
+    }
     if let Some(d) = f.dropout {
         row["dropout"] = json!(d.reason());
         for k in [
@@ -2599,7 +2647,7 @@ mod tests {
             claude_code: None,
         };
         let mut row = json!({ "tokens_input": 9, "tool_calls": 2, "model_seconds": 1.5, "answer": "42", "wall_seconds": 3.0 });
-        let ran = RemoteFacts { versions: Some(versions.clone()), container_wall_seconds: Some(42.5), dropout: None };
+        let ran = RemoteFacts { versions: Some(versions.clone()), container_wall_seconds: Some(42.5), dropout: None, units: Vec::new() };
         remote_fields(&mut row, &ran);
         assert_eq!(row["host"], "bladerunner");
         assert_eq!(row["llama_image"], remote::LLAMA_IMAGE);
@@ -2607,7 +2655,7 @@ mod tests {
         assert_eq!(row["container_wall_seconds"], 42.5);
         assert_eq!((row["tokens_input"].clone(), row["answer"].clone()), (json!(9), json!("42")), "a run keeps its measures");
         assert!(row.get("dropout").is_none());
-        let dropped = RemoteFacts { versions: Some(versions), container_wall_seconds: Some(1.0), dropout: Some(Dropout::CollectFailed) };
+        let dropped = RemoteFacts { versions: Some(versions), container_wall_seconds: Some(1.0), dropout: Some(Dropout::CollectFailed), units: Vec::new() };
         remote_fields(&mut row, &dropped);
         assert_eq!(row["dropout"], "collect failed");
         for k in ["tokens_input", "tokens_cached", "tokens_output", "tokens_reasoning", "tokens_cache_write", "tool_calls", "test_runs", "failed_builds"] {

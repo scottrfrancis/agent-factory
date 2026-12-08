@@ -29,6 +29,14 @@
 //! settings. The model container carries the hash of its settings as a label, and a running one
 //! whose settings differ from the seat's is removed and started again with the seat's.
 //!
+//! A seat whose `seat.json` holds a `plan` object runs as two units in series (B-71,
+//! [`two_units`]): the plan unit with its own server, omp settings, prompt, layers and wall limit;
+//! then, once the workspace is put back as it was but for `PLAN.md` and `TESTS.md` and an
+//! `af_unit` line is printed, the build unit with the seat's own, on what is left of the seat's
+//! wall. A plan unit that writes no `PLAN.md` ends the seat. Each unit finds its half of the
+//! recipe in the workspace as `AGENTS.md` and `CLAUDE.md`, and `collect` returns each unit's
+//! start and end in `times.json`'s `units` list.
+//!
 //! Each run and the model's life are wrapped in `systemd-inhibit`, so the laptop stays awake.
 //! Exit status: [`DONE`], [`FAILED`], [`REFUSED`], [`MODEL_FAILED`], [`GPU_BUSY`] or
 //! [`NOT_STARTED`]; a refusal or a failure prints nothing on standard output, and every note
@@ -50,8 +58,8 @@ use serde_json::{Value, json};
 
 use crate::prompts::{APPEND_FILE, OMP_REMOTE_KEYS, Sha256};
 use crate::remote::{
-    Harness, LLAMA_IMAGE, MODEL_ALIAS, MODEL_CONTAINER, MODEL_PORT, NETWORK, PROVIDER, RIG_IMAGE, RIG_OMP_HOME, Request,
-    SeatFile, THINKING_DEFAULT, Versions, is_version_word,
+    BUILD_UNIT, Harness, LLAMA_IMAGE, MODEL_ALIAS, MODEL_CONTAINER, MODEL_PORT, NETWORK, PLAN_MEMBER, PLAN_UNIT, PROVIDER,
+    RECIPE_FILES, RIG_IMAGE, RIG_OMP_HOME, Request, SeatFile, THINKING_DEFAULT, Versions, is_version_word,
 };
 use crate::runner::{OMP_TOOLS, RIG_PUZZLE, RIG_WORKSPACE, harness_args};
 use crate::tar;
@@ -115,6 +123,10 @@ const PI_MODELS: &str = "pi-models.json";
 const RIG_PI_MODELS: &str = "/home/rig/.pi/agent/models.json";
 /// The key a harness sends to the model server, which checks none and must never get a real one.
 const PLACEHOLDER_KEY: &str = "none";
+/// The paths of `work` the plan unit hands to the build unit as it left them (B-71).
+pub const HAND_OFF: [&str; 2] = ["PLAN.md", "TESTS.md"];
+/// Where `run` keeps a two-unit seat's units' times in its run directory, for `collect`.
+const UNITS_FILE: &str = "units.json";
 
 /// What the helper reads from its environment, and nothing else.
 #[derive(Debug, Clone, Default)]
@@ -376,6 +388,11 @@ pub fn health_argv() -> Vec<String> {
 /// differs: omp's writable `.omp`, pi's models file read-only over the image's, or Claude Code's
 /// environment ([`claude_env`]); then the command of [`harness_command`].
 pub fn rig_argv(dir: &Path, seat: &Seat, appended: bool) -> Vec<String> {
+    unit_argv(dir, &dir.join("layers"), seat, appended)
+}
+
+/// [`rig_argv`] with the layers from `layers`, for a unit of a two-unit seat (B-71).
+pub fn unit_argv(dir: &Path, layers: &Path, seat: &Seat, appended: bool) -> Vec<String> {
     let (file, d) = (&seat.file, dir.display());
     let mut argv: Vec<String> = [
         "run", "-i", "--name", &file.run, "--network", NETWORK, "--memory", "8g", "--cpus", "4", "--cap-drop", "ALL",
@@ -387,7 +404,7 @@ pub fn rig_argv(dir: &Path, seat: &Seat, appended: bool) -> Vec<String> {
     let mut mounts = vec![
         format!("type=bind,src={d}/work,dst={RIG_WORKSPACE}"),
         format!("type=bind,src={d}/puzzle,dst={RIG_PUZZLE},readonly"),
-        format!("type=bind,src={d}/layers,dst={},readonly", crate::prompts::RIG_LAYERS),
+        format!("type=bind,src={},dst={},readonly", layers.display(), crate::prompts::RIG_LAYERS),
     ];
     match file.harness {
         Harness::Omp => mounts.push(format!("type=bind,src={d}/omp,dst={RIG_OMP_HOME}")),
@@ -729,22 +746,39 @@ fn plain_keys(map: &serde_json::Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// A seat as the helper runs it: its `seat.json`, and the server's and omp's settings checked
-/// from it.
+/// A seat as the helper runs it: its `seat.json`, the server's and omp's settings checked from
+/// it, and a two-unit seat's plan unit (B-71).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Seat {
     pub file: SeatFile,
     pub server: Option<Server>,
     pub omp: OmpSettings,
+    /// The plan unit, as a seat of its own: the seat with the `plan` object's thinking, wall
+    /// limit, server and omp settings.
+    pub plan: Option<Box<Seat>>,
 }
 
 impl Seat {
-    /// Checks the seat's `server` and `omp`; absent, the seat gets the fixed settings and omp's
-    /// defaults.
+    /// Checks the seat's `server` and `omp`, and the plan unit's; absent, a unit gets the fixed
+    /// settings and omp's defaults.
     pub fn from_file(file: SeatFile) -> Result<Seat, String> {
         let server = file.server.as_ref().map(Server::parse).transpose()?;
         let omp = file.omp.as_ref().map(OmpSettings::parse).transpose()?.unwrap_or_default();
-        Ok(Seat { file, server, omp })
+        let plan = match &file.plan {
+            Some(p) => {
+                let unit = SeatFile {
+                    thinking: p.thinking.clone(),
+                    wall_seconds: p.wall_seconds,
+                    server: p.server.clone(),
+                    omp: p.omp.clone(),
+                    plan: None,
+                    ..file.clone()
+                };
+                Some(Box::new(Seat::from_file(unit).map_err(|e| format!("plan: {e}"))?))
+            }
+            None => None,
+        };
+        Ok(Seat { file, server, omp, plan })
     }
 }
 
@@ -752,12 +786,19 @@ impl Seat {
 
 /// Checks a bundle's members and reads its `seat.json`: only the five members at the top, with
 /// `seat.json` and `prompt.md` as files and the other three as directories, and the seat's
-/// settings ([`Seat::from_file`]).
+/// settings ([`Seat::from_file`]). A `plan` member ([`check_plan_entry`]) comes with a `plan`
+/// object in `seat.json`, and neither comes alone (B-71).
 pub fn check_bundle(entries: &[tar::Entry]) -> Result<Seat, String> {
     let mut seat = None;
     let mut seen = [false; 5];
+    let (mut plan_member, mut plan_prompt) = (false, false);
     for e in entries {
         let top = e.path.split('/').next().unwrap_or_default();
+        if top == PLAN_MEMBER {
+            plan_member = true;
+            plan_prompt |= check_plan_entry(e)?;
+            continue;
+        }
         let at = MEMBERS.iter().position(|m| *m == top).ok_or_else(|| format!("{:?} is not a bundle member", e.path))?;
         seen[at] = true;
         let file = matches!(e.kind, tar::Kind::File(..));
@@ -773,17 +814,45 @@ pub fn check_bundle(entries: &[tar::Entry]) -> Result<Seat, String> {
     if let Some(i) = seen.iter().position(|s| !s) {
         return Err(format!("the bundle has no {}", MEMBERS[i]));
     }
-    SeatFile::parse(&seat.unwrap_or_default()).and_then(Seat::from_file)
+    let seat = SeatFile::parse(&seat.unwrap_or_default()).and_then(Seat::from_file)?;
+    match (plan_member, seat.plan.is_some()) {
+        (true, false) => Err("the bundle has a plan member and seat.json no plan object".into()),
+        (false, true) => Err("seat.json has a plan object and the bundle no plan member".into()),
+        (true, true) if !plan_prompt => Err("the plan member has no prompt.md".into()),
+        _ => Ok(seat),
+    }
 }
 
-/// Writes the run's directory from the bundle: the members, and the harness's own files: for
-/// omp, `omp/` holding `agent/models.yml` and the overlay; for pi, its models file.
+/// Checks an entry of the `plan` member: the member and its `layers` are directories,
+/// `prompt.md` is a file, and nothing else is there but under `layers`. Gives whether the entry
+/// is `prompt.md`.
+pub fn check_plan_entry(e: &tar::Entry) -> Result<bool, String> {
+    let file = matches!(e.kind, tar::Kind::File(..));
+    let rest = e.path.strip_prefix(PLAN_MEMBER).unwrap_or_default();
+    match rest {
+        "" | "/layers" if file => Err(format!("{} must be a directory", e.path)),
+        "/prompt.md" if !file => Err("plan/prompt.md must be a file".into()),
+        "/prompt.md" => Ok(true),
+        "" | "/layers" => Ok(false),
+        r if r.starts_with("/layers/") => Ok(false),
+        _ => Err(format!("{:?} is not a member of plan", e.path)),
+    }
+}
+
+/// Writes the run's directory from the bundle: the members, and the harness's own files for the
+/// seat's first unit ([`harness_files`]).
 fn lay_out(dir: &Path, entries: &[tar::Entry], seat: &Seat) -> Result<(), String> {
     fs::create_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     tar::extract(entries, dir)?;
     for d in ["work", "puzzle", "layers"] {
         fs::create_dir_all(dir.join(d)).map_err(|e| format!("{d}: {e}"))?;
     }
+    harness_files(dir, seat.plan.as_deref().unwrap_or(seat))
+}
+
+/// The harness's own files in the run's directory, from a unit's settings: for omp, `omp/`
+/// holding `agent/models.yml` and the overlay; for pi, its models file.
+fn harness_files(dir: &Path, seat: &Seat) -> Result<(), String> {
     match seat.file.harness {
         Harness::Omp => {
             fs::create_dir_all(dir.join("omp/agent")).map_err(|e| format!("omp/agent: {e}"))?;
@@ -843,15 +912,229 @@ fn run(env: &Env, home: &Path) -> u8 {
         note(&format!("the network {NETWORK} could not be created"));
         return FAILED;
     }
+    if let Some(plan) = seat.plan.as_deref() {
+        return two_units(env, home, &dir, &seat, plan, &entries);
+    }
     if let Err(code) = model_up(env, home, seat.server.as_ref()) {
         return code;
     }
-    rig(&dir, &seat, has_adapters(&entries))
+    rig(&dir, &dir, &seat, has_adapters(&entries))
 }
 
 /// Whether the bundle holds the adapters, `layers/append-system-prompt.md`.
 pub fn has_adapters(entries: &[tar::Entry]) -> bool {
-    entries.iter().any(|e| e.path == format!("layers/{APPEND_FILE}"))
+    has_adapters_in(entries, "layers")
+}
+
+/// Whether the bundle holds the adapters in `layers`, a unit's layers member.
+fn has_adapters_in(entries: &[tar::Entry], layers: &str) -> bool {
+    entries.iter().any(|e| e.path == format!("{layers}/{APPEND_FILE}"))
+}
+
+/// Runs a two-unit seat (B-71): the model server with the plan unit's settings, the plan unit on
+/// `work` with its recipe there, and, once `work` is put back as it was but for [`HAND_OFF`] and
+/// the `af_unit` line is printed, the build unit with the seat's own settings, its recipe in
+/// `work` and the seat's wall less the time since the plan unit started. Without a `PLAN.md` the
+/// seat ends there. Each unit's start and end go to the run's [`UNITS_FILE`].
+fn two_units(env: &Env, home: &Path, dir: &Path, seat: &Seat, plan: &Seat, entries: &[tar::Entry]) -> u8 {
+    let (work, plan_dir) = (dir.join("work"), dir.join(PLAN_MEMBER));
+    if let Err(code) = model_up(env, home, plan.server.as_ref()) {
+        return code;
+    }
+    let before = match recipe_into(&plan_dir.join("layers"), &work).and_then(|()| snapshot(&work).map_err(|e| e.to_string())) {
+        Ok(b) => b,
+        Err(e) => {
+            note(&format!("the plan unit's workspace could not be laid out: {e}"));
+            return FAILED;
+        }
+    };
+    let mut units = Vec::new();
+    let started = Instant::now();
+    let status = unit(dir, &plan_dir, plan, has_adapters_in(entries, &format!("{PLAN_MEMBER}/layers")), PLAN_UNIT, &mut units);
+    if status != DONE {
+        return status;
+    }
+    let plan_md = work.join(HAND_OFF[0]).is_file();
+    let restored = match restore(&work, &before, &HAND_OFF) {
+        Ok(n) => n,
+        Err(e) => {
+            note(&format!("the workspace could not be put back after the plan unit: {e}"));
+            return FAILED;
+        }
+    };
+    let line = format!("{{\"type\":\"af_unit\",\"unit\":\"{BUILD_UNIT}\",\"plan_md\":{plan_md},\"restored\":{restored}}}\n");
+    let mut o = std::io::stdout().lock();
+    if o.write_all(line.as_bytes()).and_then(|()| o.flush()).is_err() {
+        return FAILED;
+    }
+    drop(o);
+    if !plan_md {
+        note("the plan unit wrote no PLAN.md: the build unit does not run");
+        return DONE;
+    }
+    // The build unit's container takes the seat's name, which the plan unit's holds.
+    let _ = docker(&["rm", "-f", &seat.file.run]);
+    if let Err(code) = model_up(env, home, seat.server.as_ref()) {
+        return code;
+    }
+    if let Err(e) = harness_files(dir, seat).and_then(|()| recipe_into(&dir.join("layers"), &work)) {
+        note(&format!("the build unit's workspace could not be laid out: {e}"));
+        return FAILED;
+    }
+    let wall = build_wall(seat.file.wall_seconds, started.elapsed());
+    let build = Seat { file: SeatFile { wall_seconds: wall, ..seat.file.clone() }, ..seat.clone() };
+    unit(dir, dir, &build, has_adapters(entries), BUILD_UNIT, &mut units)
+}
+
+/// Runs one unit of a two-unit seat from `member`, its prompt and layers, and keeps its start
+/// and end, as the helper's clock has them, in the run's [`UNITS_FILE`].
+fn unit(dir: &Path, member: &Path, seat: &Seat, appended: bool, name: &str, units: &mut Vec<Value>) -> u8 {
+    let started_at = epoch_now();
+    let status = rig(dir, member, seat, appended);
+    units.push(json!({ "name": name, "started_at": started_at, "ended_at": epoch_now() }));
+    if let Err(e) = fs::write(dir.join(UNITS_FILE), Value::Array(units.clone()).to_string()) {
+        note(&format!("{UNITS_FILE}: {e}"));
+    }
+    status
+}
+
+fn epoch_now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// The build unit's wall limit: the seat's less the whole seconds, rounded up, since the plan
+/// unit started, so the seat's total stays inside its wall; at least a second.
+pub fn build_wall(seat_wall: u64, since_plan: Duration) -> u64 {
+    let spent = since_plan.as_secs() + u64::from(since_plan.subsec_nanos() > 0);
+    seat_wall.saturating_sub(spent).max(1)
+}
+
+/// Copies a unit's half of the recipe from its layers into `work`, where the harness reads its
+/// context files.
+fn recipe_into(layers: &Path, work: &Path) -> Result<(), String> {
+    for f in RECIPE_FILES {
+        let from = layers.join(f);
+        if from.is_file() {
+            fs::copy(&from, work.join(f)).map_err(|e| format!("{f}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// What a path in `work` is, for putting the workspace back after the plan unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathKind {
+    Dir,
+    File,
+    Link,
+}
+
+/// What a path in `work` holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Node {
+    Dir,
+    /// A file's bytes and permission bits.
+    File(Vec<u8>, u32),
+    Link(PathBuf),
+}
+
+impl Node {
+    fn kind(&self) -> PathKind {
+        match self {
+            Node::Dir => PathKind::Dir,
+            Node::File(..) => PathKind::File,
+            Node::Link(_) => PathKind::Link,
+        }
+    }
+
+    /// What `path`, of kind `kind`, holds.
+    fn read(path: &Path, kind: PathKind) -> std::io::Result<Node> {
+        use std::os::unix::fs::PermissionsExt;
+        Ok(match kind {
+            PathKind::Dir => Node::Dir,
+            PathKind::File => Node::File(fs::read(path)?, fs::symlink_metadata(path)?.permissions().mode() & 0o7777),
+            PathKind::Link => Node::Link(fs::read_link(path)?),
+        })
+    }
+}
+
+/// Every path under `root`, relative to it, with its kind; links are not followed.
+fn kinds(root: &Path) -> std::io::Result<BTreeMap<PathBuf, PathKind>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        for entry in fs::read_dir(root.join(&rel))? {
+            let entry = entry?;
+            let path = rel.join(entry.file_name());
+            let t = entry.file_type()?;
+            let kind = if t.is_symlink() {
+                PathKind::Link
+            } else if t.is_dir() {
+                stack.push(path.clone());
+                PathKind::Dir
+            } else {
+                PathKind::File
+            };
+            out.insert(path, kind);
+        }
+    }
+    Ok(out)
+}
+
+/// Every path under `root`, relative to it, with what it holds: the workspace before the plan
+/// unit runs.
+pub fn snapshot(root: &Path) -> std::io::Result<BTreeMap<PathBuf, Node>> {
+    kinds(root)?.into_iter().map(|(p, k)| Node::read(&root.join(&p), k).map(|n| (p, n))).collect()
+}
+
+/// Puts `root` back as `before` holds it, but for the paths `keep` names: deletes what was
+/// added, and writes back what was changed or deleted. Gives the number of files and links
+/// deleted or put back; directories are not counted.
+pub fn restore(root: &Path, before: &BTreeMap<PathBuf, Node>, keep: &[&str]) -> std::io::Result<u64> {
+    use std::os::unix::fs::PermissionsExt;
+    let kept = |p: &Path| keep.iter().any(|k| p == Path::new(k));
+    let now = kinds(root)?;
+    let mut n = 0;
+    // What was added, or is now another kind of path, deepest first.
+    for (path, kind) in now.iter().rev() {
+        if kept(path) || before.get(path).map(Node::kind) == Some(*kind) {
+            continue;
+        }
+        let full = root.join(path);
+        if *kind == PathKind::Dir {
+            fs::remove_dir_all(&full)?;
+        } else {
+            fs::remove_file(&full)?;
+            n += 1;
+        }
+    }
+    // What was changed or deleted, each directory before what it holds.
+    for (path, node) in before {
+        if kept(path) {
+            continue;
+        }
+        let full = root.join(path);
+        let there = now.get(path) == Some(&node.kind());
+        match node {
+            Node::Dir => {
+                fs::create_dir_all(&full)?;
+                continue;
+            }
+            _ if there && Node::read(&full, node.kind())? == *node => continue,
+            _ if there => fs::remove_file(&full)?,
+            _ => {}
+        }
+        match node {
+            Node::File(data, mode) => {
+                fs::write(&full, data)?;
+                fs::set_permissions(&full, fs::Permissions::from_mode(*mode))?;
+            }
+            Node::Link(target) => std::os::unix::fs::symlink(target, &full)?,
+            Node::Dir => {}
+        }
+        n += 1;
+    }
+    Ok(n)
 }
 
 /// The model container's labelled argv for a seat's server: the relay, or llama.cpp with the
@@ -1030,9 +1313,10 @@ pub fn rig_deadline(start: Instant, wall_seconds: u64) -> Instant {
     start + Duration::from_secs(wall_seconds) + WALL_GRACE
 }
 
-/// Runs the rig's container, held awake, copying its events to standard output as they come.
-fn rig(dir: &Path, seat: &Seat, appended: bool) -> u8 {
-    let prompt = match fs::read(dir.join("prompt.md")) {
+/// Runs the rig's container, held awake, copying its events to standard output as they come:
+/// the prompt and the layers from `member`, the run's directory or a unit's member in it.
+fn rig(dir: &Path, member: &Path, seat: &Seat, appended: bool) -> u8 {
+    let prompt = match fs::read(member.join("prompt.md")) {
         Ok(p) => p,
         Err(e) => {
             note(&format!("prompt.md: {e}"));
@@ -1041,7 +1325,7 @@ fn rig(dir: &Path, seat: &Seat, appended: bool) -> u8 {
     };
     let mut argv = inhibit("line G's seat");
     argv.push("docker".into());
-    argv.extend(rig_argv(dir, seat, appended));
+    argv.extend(unit_argv(dir, &member.join("layers"), seat, appended));
     let parent = std::os::unix::process::parent_id();
     let seat = &seat.file;
     let deadline = rig_deadline(Instant::now(), seat.wall_seconds);
@@ -1166,6 +1450,20 @@ pub fn container_times(inspect: &str) -> Value {
     json!({ "started_at": started, "ended_at": ended })
 }
 
+/// A two-unit seat's `times.json` (B-71): the `units` list, and the seat's own start and end as
+/// the first unit's start and the last unit's end, which span both containers. A list without
+/// them leaves the container's times as they are.
+pub fn with_units(mut times: Value, units: Value) -> Value {
+    let list = units.as_array().cloned().unwrap_or_default();
+    let at = |u: Option<&Value>, k: &str| u.and_then(|u| u[k].as_f64());
+    if let (Some(s), Some(e)) = (at(list.first(), "started_at"), at(list.last(), "ended_at")) {
+        times["started_at"] = json!(s);
+        times["ended_at"] = json!(e);
+    }
+    times["units"] = units;
+    times
+}
+
 fn collect(home: &Path, name: &str) -> u8 {
     let dir = home.join("runs").join(name);
     let work = dir.join("work");
@@ -1183,7 +1481,10 @@ fn collect(home: &Path, name: &str) -> u8 {
         let _ = docker(&["kill", name]);
         info = inspect(name).unwrap_or_default();
     }
-    let times = container_times(&info);
+    let mut times = container_times(&info);
+    if let Some(units) = fs::read_to_string(dir.join(UNITS_FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()) {
+        times = with_units(times, units);
+    }
     let mut w = tar::Writer::new();
     let built = w.tree("work", &work).and_then(|()| w.file("times.json", times.to_string().as_bytes(), false));
     if let Err(e) = built {
@@ -1331,6 +1632,7 @@ mod tests {
             harness: Harness::Omp,
             server: None,
             omp: None,
+            plan: None,
         }
     }
 

@@ -17,6 +17,11 @@
 //! harness's channel, and the settings become its flags or overrides
 //! ([`harness_flags`]). Each record row holds the SHA-256 of the four layers
 //! ([`Hashes`]).
+//!
+//! A two-unit seat on BladeRunner14 (B-71) splits the recipe: its plan unit gets
+//! `recipe/plan.md` and `user/<harness>-plan.md`, its build unit `recipe/build.md` and
+//! `user/<harness>-build.md`, and the plan unit's settings come from the model's `[plan]`
+//! table ([`Units`]).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -153,10 +158,83 @@ pub fn server_table(toml_text: &str) -> Option<serde_json::Value> {
 /// none of them.
 pub fn omp_table(toml_text: &str) -> Option<serde_json::Value> {
     let table = toml_text.parse::<toml::Table>().ok()?;
-    let omp = table.get("omp")?.as_table()?;
+    omp_keys(table.get("omp")?.as_table()?)
+}
+
+/// The [`OMP_REMOTE_KEYS`] an `[omp]` table sets, as [`omp_table`] gives them.
+fn omp_keys(omp: &toml::Table) -> Option<serde_json::Value> {
     let keys: serde_json::Map<String, serde_json::Value> =
         omp.iter().filter(|(k, _)| OMP_REMOTE_KEYS.contains(&k.as_str())).map(|(k, v)| (k.clone(), toml_to_json(v))).collect();
     (!keys.is_empty()).then_some(serde_json::Value::Object(keys))
+}
+
+/// A two-unit seat's plan unit settings from a model's TOML (B-71): `seat.json`'s `plan` object,
+/// with `[plan]`'s `wall_seconds`, the `thinking` of `[plan.<harness>]` (`default` when it sets
+/// none), and `[plan.server]` and `[plan.omp]` read as [`server_table`] and [`omp_table`] read
+/// `[server]` and `[omp]`. A model without `[plan]`, or without a whole `wall_seconds` in it, is
+/// an error that names what is missing.
+pub fn plan_table(toml_text: &str, harness: &str) -> Result<serde_json::Value, String> {
+    let table = toml_text.parse::<toml::Table>().map_err(|e| format!("the model's settings do not parse: {e}"))?;
+    let plan = table.get("plan").and_then(toml::Value::as_table).ok_or("the model has no [plan] table")?;
+    let wall = plan.get("wall_seconds").ok_or("the model's [plan] table has no wall_seconds")?;
+    let wall = wall.as_integer().filter(|n| *n > 0).ok_or("the model's [plan] wall_seconds is not a whole number of seconds")?;
+    let thinking = plan
+        .get(harness)
+        .and_then(toml::Value::as_table)
+        .and_then(|t| t.get("thinking"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or(crate::remote::THINKING_DEFAULT);
+    let mut v = serde_json::json!({ "thinking": thinking, "wall_seconds": wall });
+    if let Some(server) = plan.get("server") {
+        v["server"] = toml_to_json(server);
+    }
+    if let Some(omp) = plan.get("omp").and_then(toml::Value::as_table).and_then(omp_keys) {
+        v["omp"] = omp;
+    }
+    Ok(v)
+}
+
+/// A two-unit seat's own layers (B-71): the recipe's halves, each unit's user template, and the
+/// plan unit's settings ([`plan_table`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Units {
+    pub plan_recipe: String,
+    pub build_recipe: String,
+    pub plan_template: String,
+    pub build_template: String,
+    pub plan: serde_json::Value,
+}
+
+impl Units {
+    /// Reads them from the first of `roots` that holds each file. A missing user template, or a
+    /// model without its `[plan]` settings, is an error that names it.
+    pub fn load(roots: &[PathBuf], harness: &str, model: &str) -> Result<Units, String> {
+        let template = |unit: &str| {
+            let rel = format!("user/{harness}-{unit}.md");
+            read_layer(roots, &rel).map(|b| text(&b)).ok_or_else(|| format!("a two-unit seat needs prompts/{rel}, which is missing"))
+        };
+        let model_toml = read_layer(roots, &format!("model/{model}.toml")).unwrap_or_default();
+        Ok(Units {
+            plan_template: template("plan")?,
+            build_template: template("build")?,
+            plan: plan_table(&text(&model_toml), harness)?,
+            plan_recipe: text(&read_layer(roots, "recipe/plan.md").unwrap_or_default()),
+            build_recipe: text(&read_layer(roots, "recipe/build.md").unwrap_or_default()),
+        })
+    }
+
+    /// The build unit's layers from the seat's `layers`: its user template, and only the model
+    /// adapter appended, the bytes both units' layers hold. Its hashes say so: the user template's
+    /// is that of the plan unit's then the build unit's, and the harness adapter's that of
+    /// nothing. The recipe's stays that of both halves, which the seat runs in turn.
+    pub fn build_layers(&self, layers: &Layers) -> Layers {
+        let mut l = layers.clone();
+        l.harness_adapter.clear();
+        l.user_template = self.build_template.clone();
+        l.hashes.harness_adapter = sha256_hex(b"");
+        l.hashes.user_template = sha256_hex(format!("{}{}", self.plan_template, self.build_template).as_bytes());
+        l
+    }
 }
 
 impl Layers {
