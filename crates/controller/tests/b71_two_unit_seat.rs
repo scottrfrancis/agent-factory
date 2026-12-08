@@ -816,13 +816,19 @@ fn a_pass_with_a_two_unit_rig_sends_a_bundle_with_the_plan_member_and_the_plan_o
     assert_eq!(plan_prompt, render_user(OMP_PLAN_USER, year, 5, 1, ""), "the plan user prompt, filled");
     assert_eq!(member(&b, "plan/layers/AGENTS.md").as_deref(), Some(PLAN_RECIPE), "AGENTS.md is recipe/plan.md");
     assert_eq!(member(&b, "plan/layers/CLAUDE.md").as_deref(), Some(PLAN_RECIPE), "CLAUDE.md is recipe/plan.md");
+    // Both units append the harness adapter, then the model's, as a one-unit seat does (B-71).
+    let mut both = fs::read_to_string(repo_root().join("prompts/harness/omp.md")).unwrap();
+    if !both.ends_with('\n') {
+        both.push('\n');
+    }
+    both.push_str(ADAPTER);
     let adapters = member(&b, "plan/layers/append-system-prompt.md").expect("the plan unit's adapters");
-    assert_eq!(adapters, ADAPTER, "the model's adapter, as for the build unit");
+    assert_eq!(adapters, both, "the harness and model adapters, as for the build unit");
     // The build unit: the bundle's own prompt and layers, from the second half.
     assert_eq!(member(&b, "prompt.md"), Some(render_user(OMP_BUILD_USER, year, 5, 1, "")), "the build user prompt, filled");
     assert_eq!(member(&b, "layers/AGENTS.md").as_deref(), Some(BUILD_RECIPE), "AGENTS.md is recipe/build.md");
     assert_eq!(member(&b, "layers/CLAUDE.md").as_deref(), Some(BUILD_RECIPE), "CLAUDE.md is recipe/build.md");
-    assert_eq!(member(&b, "layers/append-system-prompt.md").as_deref(), Some(ADAPTER));
+    assert_eq!(member(&b, "layers/append-system-prompt.md").as_deref(), Some(both.as_str()));
     for top in ["work", "puzzle"] {
         assert!(b.iter().any(|(p, _, _)| p == top || p.starts_with(&format!("{top}/"))), "{top} is still a member");
     }
@@ -886,8 +892,8 @@ fn unit_lists(v: &Value) -> Vec<Vec<Value>> {
 #[test]
 fn a_two_unit_seats_row_says_plan_build_and_copies_the_units_with_their_wall_seconds() {
     let w = two_world("row");
-    let b = w.seated();
-    assert_eq!(b.len(), 1, "one bundle: one seat of the line");
+    w.seated();
+    assert_eq!(w.bundles().len(), 1, "one bundle: one seat of the line");
     let row = w.row("rig-g", 12);
     assert!(row.get("dropout").is_none_or(Value::is_null), "the seat ran: {row}");
     assert_eq!((row["harness"].as_str(), row["model"].as_str()), (Some("omp"), Some(MODEL_ALIAS)), "as for a one-unit seat: {row}");
@@ -907,8 +913,8 @@ fn a_two_unit_seats_row_says_plan_build_and_copies_the_units_with_their_wall_sec
 fn a_seat_whose_plan_unit_writes_no_plan_md_is_recorded_as_no_plan_with_no_build_unit() {
     let w = two_world("row-no-plan");
     fs::write(w.fake.join("unit1.sh"), "echo scratch > \"$WS/SCRATCH.txt\"\n").unwrap();
-    let b = w.seated();
-    assert_eq!(b.len(), 1, "one bundle");
+    w.seated();
+    assert_eq!(w.bundles().len(), 1, "one bundle");
     assert_eq!(rig_runs(&w.lap).len(), 1, "no build unit ran: {:?}", w.lap.calls());
     let row = w.row("rig-g", 12);
     assert!(holds_string(&row, "no plan"), "the record says no plan: {row}");
