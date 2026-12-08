@@ -2099,3 +2099,44 @@ fn a_line_held_while_it_runs_finishes_and_a_rejection_restarts_only_the_others()
     let m = metrics(&w);
     assert!(stage_seconds(&m, "solve").is_some() && stage_seconds(&m, "check").is_some(), "{m}");
 }
+
+#[test]
+fn once_the_validator_ends_with_lines_still_running_the_part_shows_the_solving_stage() {
+    let mut w = World::new("tower-solving");
+    live_issue(&mut w);
+    for rig in RIGS {
+        delay_run(&w, &format!("key-{rig}"), 1, 8);
+    }
+    let (events_file, metrics_file) = (w.fake.join("events"), w.af.join("status/metrics"));
+    let sampler = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline {
+            if fs::read_to_string(&events_file).unwrap_or_default().contains("END key-validator") {
+                std::thread::sleep(Duration::from_secs(2));
+                let ev = fs::read_to_string(&events_file).unwrap_or_default();
+                return Some((ev.contains("END key-rig-"), fs::read_to_string(&metrics_file).unwrap_or_default()));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        None
+    });
+    w.run_ok(&[]);
+    let (a_line_ended, m) = sampler.join().unwrap().expect("the validator ended");
+    assert!(!a_line_ended, "sampled while every line still ran");
+    assert!(m.contains("af_item_state{kind=\"part\",item=\"day-05-part-1\",state=\"solving\"} 1"), "the part shows the solving stage: {m}");
+}
+
+#[test]
+fn each_run_of_a_line_in_one_pass_starts_in_a_workspace_of_its_own() {
+    let w = hold().ok();
+    let rounds: Vec<PathBuf> = fs::read_dir(w.af.join("work"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("day-05-part-1-i12-")))
+        .map(|e| e.path())
+        .collect();
+    for rig in RIGS {
+        let workspaces = rounds.iter().filter(|d| d.join(rig).is_dir()).count();
+        assert_eq!(workspaces, 2, "{rig} ran twice, each time in a fresh workspace: {rounds:?}");
+    }
+}
