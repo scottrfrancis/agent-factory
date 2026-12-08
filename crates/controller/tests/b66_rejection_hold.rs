@@ -138,6 +138,13 @@ post() {
   printf '{"id":%s,"author":{"login":"%s"},"user":{"login":"%s"},"body":"%s"}\n' "$id" "$author" "$author" "$esc" >> $d/nest
   rmdir $F/lock.d
 }
+# With $F/lag-feedback the comment list leaves out the newest feedback comment, as GitHub's list
+# can lag behind a comment just posted.
+lagged() {
+  k=
+  [ -f $F/lag-feedback ] && k=$(grep -n '"body":"factory-feedback v1' "$1" | tail -1 | cut -d: -f1)
+  if [ -n "$k" ]; then awk -v k="$k" 'NR != k' "$1"; else cat "$1"; fi
+}
 read_body() {
   if [ "$hasbody" = 1 ]; then printf '%s' "$body"
   elif [ "$bodyfile" = "-" ]; then cat
@@ -156,8 +163,8 @@ case "$sub" in
     num=$(printf '%s' "$path" | sed -n 's|^repos/[^/]*/\([^/]*\)/issues/\([0-9]*\)/comments.*|\2|p')
     r=$(printf '%s' "$path" | sed -n 's|^repos/[^/]*/\([^/]*\)/issues/[0-9]*/comments.*|\1|p')
     if [ -n "$num" ]; then
-      if [ "$jq" = 1 ]; then cat $G/$r/$num/flat
-      else printf '[%s]\n' "$(paste -sd, $G/$r/$num/nest)"; fi
+      if [ "$jq" = 1 ]; then lagged $G/$r/$num/flat
+      else printf '[%s]\n' "$(lagged $G/$r/$num/nest | paste -sd, -)"; fi
     else echo "$*" >> $F/gh-unknown.log; exit 1; fi;;
   pr)
     case "$verb" in
@@ -1822,4 +1829,273 @@ fn a_line_the_hold_file_names_gets_no_seat_from_a_rejection_in_the_round_or_at_t
     }
     assert_eq!(starts_of(w, "rig-d"), 0, "a held line gets no seat: {:?}\n{}", rig_starts(w), w.log("controller.log"));
     assert!(puzzle_rows(w).iter().all(|r| r["rig"] != "rig-d"), "and no row");
+}
+
+// ---- the edges mutation testing found unchecked -------------------------------------------------
+
+/// The Control Tower's metrics file after the passes so far.
+fn metrics(w: &World) -> String {
+    fs::read_to_string(w.af.join("status/metrics")).unwrap_or_default()
+}
+
+/// The seconds `af_stage_seconds` holds for day 5 part 1's `stage`, if any.
+fn stage_seconds(m: &str, stage: &str) -> Option<f64> {
+    let prefix = format!("af_stage_seconds{{item=\"day-05-part-1\",stage=\"{stage}\"}} ");
+    m.lines().find_map(|l| l.strip_prefix(prefix.as_str())).and_then(|v| v.trim().parse().ok())
+}
+
+/// The round directories the controller prepared for issue 12, `work/day-05-part-1-i12-<ts>`.
+fn round_dirs(w: &World) -> usize {
+    fs::read_dir(w.af.join("work"))
+        .map(|d| {
+            d.filter_map(Result::ok)
+                .filter(|e| e.file_name().to_str().and_then(|n| n.strip_prefix("day-05-part-1-i12-")).is_some_and(|ts| ts.bytes().all(|b| b.is_ascii_digit())))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_rerun_is_never_held_so_a_rejection_writes_no_feedback_and_each_line_is_commented_on_its_own() {
+    let mut w = rerun_world("rerun-not-held", &["rig-a", "rig-b"]);
+    seed_rejection(&mut w, "42", "too-high");
+    // Each binary sleeps two seconds per case, so checking the two lines on the suite's two cases
+    // takes at least eight seconds.
+    for rig in ["rig-a", "rig-b"] {
+        behave(&w, rig, &format!("sleep 2; {}", right_on_examples("30")));
+    }
+    w.run_ok(&[]);
+    assert!(feedbacks(&w).is_empty(), "a rerun writes no feedback: {:?}\n{}", feedbacks(&w), w.log("controller.log"));
+    let r = results(&w);
+    assert_eq!(r.len(), 2, "each line is commented on its own: {:?}", posted(&w));
+    assert!(r.iter().all(|x| !x.has_rigs_field && x.answer == "30"), "{r:?}");
+    assert_eq!(sorted(&r.iter().map(|x| x.rig.clone()).collect::<Vec<_>>()), ["rig-a", "rig-b"]);
+    for rig in ["rig-a", "rig-b"] {
+        let p = prompt(&w, rig, 1);
+        assert!(!p.contains("feedback round"), "{rig}'s prompt carries no hold feedback: {p}");
+    }
+    // A rerun seats no validator; its round still shows the solve and check stages, and the check
+    // stage holds the time the checks took.
+    let m = metrics(&w);
+    assert!(stage_seconds(&m, "solve").is_some(), "{m}");
+    let check = stage_seconds(&m, "check").unwrap_or_else(|| panic!("no check stage: {m}"));
+    assert!(check >= 6.0, "the checks ran each binary on the suite's cases, two seconds each: check {check}\n{m}");
+}
+
+#[test]
+fn the_validator_recheck_reads_the_rejected_answer() {
+    let w = hold().ok();
+    let recheck = prompt(w, "validator", 2);
+    assert!(recheck.contains("42") && recheck.contains("too-high"), "the recheck names the rejected answer: {recheck}");
+    assert!(!prompt(w, "validator", 1).contains("too-high"), "the first check came before any rejection");
+}
+
+#[test]
+fn every_solver_seat_of_the_part_records_its_recipe_on_the_part() {
+    let w = seeded().ok();
+    let state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(w.af.join("state/puzzle-day-05-part-1-i12.json")).unwrap()).unwrap();
+    let recipes: BTreeSet<String> =
+        state["recipes"].as_array().expect("recipes").iter().map(|r| r.as_str().unwrap().to_string()).collect();
+    let solvers: BTreeSet<String> = puzzle_rows(w)
+        .iter()
+        .filter(|r| r["role"] == "solver")
+        .filter_map(|r| r["recipe_sha256"].as_str().map(str::to_string))
+        .collect();
+    assert!(!solvers.is_empty(), "the solver rows carry their recipe");
+    assert_eq!(recipes, solvers, "the part holds the solver seats' recipes and only theirs: {state}");
+    assert_eq!(state["recipe_mismatch"], false, "{state}");
+}
+
+#[test]
+fn a_rejection_between_passes_starts_every_idle_line_and_the_recheck_at_once_at_the_next_pass() {
+    let mut w = World::new("between-passes");
+    live_issue(&mut w);
+    say(&w, "rig-a", 1, "42");
+    say(&w, "rig-b", 1, "42");
+    say(&w, "rig-c", 1, "9");
+    say(&w, "rig-d", 1, "8");
+    for (rig, answer) in [("rig-a", "30"), ("rig-b", "31"), ("rig-c", "32"), ("rig-d", "33")] {
+        say(&w, rig, 2, answer);
+        delay_run(&w, &format!("key-{rig}"), 2, 3);
+    }
+    delay_run(&w, "key-validator", 2, 3);
+    w.run_ok(&[]);
+    let r = results(&w);
+    assert_eq!(r.len(), 1, "{:?}", posted(&w));
+    let commit = field(&r[0].raw, "commit").expect("a commit").to_string();
+    // hasami rejects 42 after the pass has ended.
+    let v = Verdict { commit, answer: Some("42".into()), result: "too-high".into(), wait_seconds: None };
+    w.add_comment(DATA, 12, HASAMI, &v.render());
+    let before = events(&w).len();
+    next_second();
+    // A long poll: a line the pass does not start at once waits for a seat to end.
+    w.run_ok(&[("AF_HOLD_POLL_SECONDS", "30")]);
+    let ev: Vec<String> = events(&w)[before..].to_vec();
+    let first_end = ev.iter().position(|e| e.starts_with("END ")).unwrap_or_else(|| panic!("no seat ended: {ev:?}"));
+    for key in ["validator", "rig-a", "rig-b", "rig-c", "rig-d"] {
+        let start = ev.iter().position(|e| *e == format!("START key-{key}"));
+        assert!(start.is_some_and(|s| s < first_end), "{key} starts at once with the feedback: {ev:?}\n{}", w.log("controller.log"));
+    }
+}
+
+#[test]
+fn once_the_part_is_accepted_a_line_that_finished_blind_is_not_started_again_and_an_idle_pass_prepares_nothing() {
+    let mut w = World::new("accepted-stops");
+    live_issue(&mut w);
+    say(&w, "rig-a", 1, "42");
+    say(&w, "rig-b", 1, "42");
+    delay_run(&w, "key-rig-b", 1, 2);
+    say(&w, "rig-c", 1, "9");
+    say(&w, "rig-d", 1, "19");
+    delay_run(&w, "key-rig-d", 1, 12);
+    say(&w, "rig-a", 2, "30");
+    say(&w, "rig-b", 2, "30");
+    say(&w, "rig-c", 2, "31");
+    let mut ran = run_scenario(w, &[("42", "too-high"), ("30", "accepted")]);
+    let dirs = round_dirs(&ran.w);
+    if ran.ok {
+        next_second();
+        ran.ok = ran.w.run(&[]).status.success();
+    }
+    let w = ran.ok();
+    assert_eq!(results(w).iter().map(|x| x.answer.as_str()).collect::<Vec<_>>(), ["42", "30"], "{}", w.log("controller.log"));
+    assert!(events(w).iter().any(|e| e == "VERDICT accepted"), "{:?}", events(w));
+    assert_eq!(starts_of(w, "rig-d"), 1, "rig-d's blind run ended after the part was accepted: {:?}", rig_starts(w));
+    assert_eq!(round_dirs(w), dirs, "the pass after acceptance starts no round and retries nothing");
+}
+
+#[test]
+fn an_agreed_answer_no_push_could_carry_is_commented_at_the_next_pass() {
+    let mut w = World::new("retry-next-pass");
+    live_issue(&mut w);
+    // Every line passes the suite, so none reruns: rig-a and rig-b agree on 30.
+    for (rig, answer) in [("rig-a", "30"), ("rig-b", "30"), ("rig-c", "31"), ("rig-d", "32")] {
+        behave(&w, rig, &right_on_examples(answer));
+    }
+    let hook = w.data_bare().join("hooks/pre-receive");
+    fs::write(&hook, "#!/bin/sh\necho 'refused by the test' >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    w.run_ok(&[]);
+    assert!(results(&w).is_empty(), "no push succeeded, so nothing is commented: {:?}", posted(&w));
+    fs::remove_file(&hook).unwrap();
+    next_second();
+    w.run_ok(&[]);
+    let r = results(&w);
+    assert_eq!(r.len(), 1, "the next pass comments it: {:?}\n{}", posted(&w), w.log("controller.log"));
+    assert_eq!((r[0].answer.as_str(), sorted(&r[0].lines)), ("30", strs(&["rig-a", "rig-b"])), "{}", r[0].raw);
+    assert!(stuck_comments(&w).is_empty(), "{:?}", posted(&w));
+}
+
+#[test]
+fn a_round_reads_the_feedback_it_wrote_while_the_comment_list_still_lags_behind_it() {
+    let mut w = World::new("feedback-lag");
+    live_issue(&mut w);
+    fs::write(w.fake.join("lag-feedback"), "").unwrap();
+    say(&w, "rig-a", 1, "42");
+    say(&w, "rig-b", 1, "42");
+    delay_run(&w, "key-rig-b", 1, 2);
+    say(&w, "rig-c", 1, "9");
+    say(&w, "rig-d", 1, "8");
+    say(&w, "rig-a", 2, "30");
+    say(&w, "rig-b", 2, "30");
+    delay_run(&w, "key-rig-b", 2, 2);
+    say(&w, "rig-c", 2, "7");
+    say(&w, "rig-d", 2, "6");
+    for (rig, answer) in [("rig-a", "35"), ("rig-b", "36"), ("rig-c", "37"), ("rig-d", "38")] {
+        say(&w, rig, 3, answer);
+    }
+    let ran = run_scenario(w, &[("42", "too-high"), ("30", "too-low")]);
+    let w = ran.ok();
+    assert_eq!(feedbacks(w).len(), 2, "{:?}\n{}", feedbacks(w), w.log("controller.log"));
+    for rig in RIGS {
+        let p = prompt(w, rig, 3);
+        assert!(p.contains("30") && p.contains("too-low"), "{rig}'s round-2 prompt carries the round-2 feedback: {p}");
+    }
+}
+
+#[test]
+fn a_line_that_ends_while_the_validator_runs_leaves_the_part_showing_the_suite_stage() {
+    let mut w = World::new("tower-suite");
+    live_issue(&mut w);
+    delay_run(&w, "key-validator", 1, 8);
+    let (events_file, metrics_file) = (w.fake.join("events"), w.af.join("status/metrics"));
+    let sampler = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline {
+            let ev = fs::read_to_string(&events_file).unwrap_or_default();
+            if ev.lines().filter(|l| l.starts_with("END key-rig-")).count() == RIGS.len() {
+                std::thread::sleep(Duration::from_secs(2));
+                let ev = fs::read_to_string(&events_file).unwrap_or_default();
+                return Some((ev.contains("END key-validator"), fs::read_to_string(&metrics_file).unwrap_or_default()));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        None
+    });
+    w.run_ok(&[]);
+    let (validator_ended, m) = sampler.join().unwrap().expect("every line ended");
+    assert!(!validator_ended, "sampled while the validator still ran");
+    assert!(m.contains("af_item_state{kind=\"part\",item=\"day-05-part-1\",state=\"suite\"} 1"), "the part shows the suite stage: {m}");
+}
+
+#[test]
+fn a_line_held_while_it_runs_finishes_and_a_rejection_restarts_only_the_others() {
+    let mut w = World::new("held-mid-part");
+    live_issue(&mut w);
+    say(&w, "rig-a", 1, "42");
+    say(&w, "rig-b", 1, "42");
+    delay_run(&w, "key-rig-b", 1, 2);
+    say(&w, "rig-c", 1, "9");
+    delay_run(&w, "key-rig-c", 1, 8);
+    say(&w, "rig-d", 1, "8");
+    delay_run(&w, "key-rig-d", 1, 8);
+    say(&w, "rig-c", 2, "30");
+    say(&w, "rig-d", 2, "30");
+    // hasami: once 42 is commented, the hold file names rig-a and rig-b, then 42 is rejected. Both
+    // have ended and rig-c and rig-d still run, so the rejection starts the recheck alone.
+    let dir = w.issue_dir(DATA, 12);
+    let (gh, hold_file) = (w.fake.join("bin/gh"), w.af.join("HOLD"));
+    let gate = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline {
+            let n = fs::read_to_string(dir.join("flat")).unwrap_or_default().lines().count();
+            for i in 1..=n {
+                let raw = fs::read_to_string(dir.join(format!("raw.{i}"))).unwrap_or_default();
+                if raw.starts_with("factory-result v1\n") && field(&raw, "answer") == Some("42") {
+                    fs::write(&hold_file, "rig-a\nrig-b\n").unwrap();
+                    let commit = field(&raw, "commit").unwrap().to_string();
+                    let v = Verdict { commit, answer: Some("42".into()), result: "too-high".into(), wait_seconds: None };
+                    let mut child = Command::new(&gh)
+                        .env("FAKE_AUTHOR", HASAMI)
+                        .args(["issue", "comment", "12", "--repo", DATA, "--body-file", "-"])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .expect("the fake gh runs");
+                    child.stdin.take().unwrap().write_all(v.render().as_bytes()).unwrap();
+                    let _ = child.wait();
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    w.run_ok(&[]);
+    gate.join().unwrap();
+    assert_eq!(feedbacks(&w).len(), 1, "{}", w.log("controller.log"));
+    let ev = events(&w);
+    for rig in ["rig-a", "rig-b"] {
+        assert_eq!(starts_of(&w, rig), 1, "{rig} is held, so the rejection does not restart it: {ev:?}");
+    }
+    for rig in ["rig-c", "rig-d"] {
+        assert_eq!(starts_of(&w, rig), 2, "{rig} finishes blind and then starts with the feedback: {ev:?}");
+    }
+    assert!(nth(&ev, "START key-validator", 1) < nth(&ev, "END key-rig-c", 0), "the recheck starts alone at the rejection: {ev:?}");
+    let r = results(&w);
+    assert_eq!(r.iter().map(|x| x.answer.as_str()).collect::<Vec<_>>(), ["42", "30"], "{:?}", posted(&w));
+    // The round started lines, so it shows the solve and check stages.
+    let m = metrics(&w);
+    assert!(stage_seconds(&m, "solve").is_some() && stage_seconds(&m, "check").is_some(), "{m}");
 }
