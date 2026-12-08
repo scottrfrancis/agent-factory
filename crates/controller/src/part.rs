@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use acceptance::Bounds;
+use acceptance::{Bounds, Rejection};
 use factory_core::{ResultComment, Verdict};
 
 use crate::puzzle::apply_verdict;
@@ -75,11 +75,36 @@ impl PartThread {
     /// True when hasami's `accepted` verdict names a result on the part: the
     /// gate has accepted the part, so every rig's crate may go to `main`.
     pub fn accepted(&self) -> bool {
-        self.results.iter().any(|(_, r)| {
-            self.verdicts
-                .iter()
-                .any(|(_, v)| v.result == "accepted" && v.commit == r.commit && (v.answer.is_none() || v.answer == r.answer))
-        })
+        self.results.iter().any(|(_, r)| self.is_accepted(r))
+    }
+
+    /// Whether hasami's `accepted` verdict names `r`: its commit, and its answer or none.
+    fn is_accepted(&self, r: &ResultComment) -> bool {
+        self.verdicts
+            .iter()
+            .any(|(_, v)| v.result == "accepted" && v.commit == r.commit && (v.answer.is_none() || v.answer == r.answer))
+    }
+
+    /// The answers of the part's results that hasami's `accepted` verdict names, each once, in
+    /// the thread's order (B-72). A verdict on no result of the part accepts nothing.
+    pub fn accepted_answers(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for (_, r) in self.results.iter().filter(|(_, r)| self.is_accepted(r)) {
+            if let Some(a) = r.answer.as_ref().filter(|a| !out.contains(a)) {
+                out.push(a.clone());
+            }
+        }
+        out
+    }
+
+    /// [`PartThread::bounds`] with each of `wrong` rejected as `wrong` too: on a part 2, the
+    /// day's accepted part 1 answers, which a part 2 answer never repeats (B-72).
+    pub fn bounds_with(&self, wrong: &[String]) -> Bounds {
+        let mut b = self.bounds();
+        for a in wrong {
+            b.record(Rejection::Wrong, a);
+        }
+        b
     }
 
     fn bound_verdict_ids(&self) -> Vec<u64> {
@@ -765,6 +790,45 @@ mod plan_tests {
             &[c(1, SCOTT_ACCOUNT, result("rig-a", H2, "42")), c(2, HASAMI, verdict(H2, "42", "accepted"))],
         );
         assert!(accepted.accepted());
+    }
+
+    #[test]
+    fn the_accepted_answers_are_those_of_results_an_accepted_verdict_names_each_once() {
+        let none = PartThread::read(1, &[c(1, SCOTT_ACCOUNT, result("rig-a", H2, "42")), c(2, HASAMI, verdict(H2, "42", "wrong"))]);
+        assert!(none.accepted_answers().is_empty(), "a rejection accepts nothing");
+        let stray = PartThread::read(1, &[c(1, SCOTT_ACCOUNT, result("rig-a", H2, "42")), c(2, HASAMI, verdict(H1, "42", "accepted"))]);
+        assert!(stray.accepted_answers().is_empty(), "a verdict on no result of the part accepts nothing");
+        let other = PartThread::read(1, &[c(1, SCOTT_ACCOUNT, result("rig-a", H2, "42")), c(2, HASAMI, verdict(H2, "41", "accepted"))]);
+        assert!(other.accepted_answers().is_empty(), "a verdict for another answer accepts nothing");
+        // The gate submits the first of two agreeing lines and answers the second from its ledger.
+        let two = PartThread::read(
+            1,
+            &[
+                c(1, SCOTT_ACCOUNT, result("rig-a", H2, "42")),
+                c(2, SCOTT_ACCOUNT, result("rig-b", H1, "42")),
+                c(3, HASAMI, verdict(H2, "42", "accepted")),
+                c(4, HASAMI, verdict(H1, "42", "accepted")),
+            ],
+        );
+        assert_eq!(two.accepted_answers(), ["42"]);
+        // A verdict that names no answer accepts its result's.
+        let bare = Verdict { commit: H2.into(), answer: None, result: "accepted".into(), wait_seconds: None }.render();
+        let unnamed = PartThread::read(1, &[c(1, SCOTT_ACCOUNT, result("rig-a", H2, "42")), c(2, HASAMI, bare)]);
+        assert_eq!(unnamed.accepted_answers(), ["42"]);
+        // Only hasami's verdict counts.
+        let forged = PartThread::read(1, &[c(1, SCOTT_ACCOUNT, result("rig-a", H2, "42")), c(2, SCOTT_ACCOUNT, verdict(H2, "42", "accepted"))]);
+        assert!(forged.accepted_answers().is_empty());
+    }
+
+    #[test]
+    fn the_bounds_with_an_answer_reject_it_as_wrong_beside_the_threads_rejections() {
+        let t = PartThread::read(1, &[c(1, SCOTT_ACCOUNT, result("rig-a", H2, "50")), c(2, HASAMI, verdict(H2, "50", "too-high"))]);
+        let b = t.bounds_with(&["42".to_string()]);
+        assert!(b.check("42").is_err(), "the added answer is rejected");
+        assert!(b.check("50").is_err() && b.check("60").is_err(), "the thread's rejection stands");
+        assert!(b.check("41").is_ok());
+        assert_eq!(b.render(), "too_high = [\"50\"]\nwrong = [\"42\"]\n");
+        assert_eq!(t.bounds_with(&[]), t.bounds(), "with none added, the thread's bounds");
     }
 
     #[test]
