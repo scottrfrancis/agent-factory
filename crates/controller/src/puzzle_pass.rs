@@ -84,6 +84,9 @@ const SOLUTION_LIMIT: Duration = Duration::from_secs(60);
 const SOLUTION_MEMORY_MB: u64 = 4096;
 /// The verdict of a two-unit seat whose plan unit wrote no `PLAN.md` (B-71).
 const NO_PLAN: &str = "no plan";
+/// What the verdict of a solver seat stopped at its wall limit adds, since it was built and
+/// checked all the same (B-74).
+const AFTER_WALL: &str = "checked after the wall limit, WallClock";
 /// The most a suite file may hold.
 const SUITE_FILE_CAP: u64 = 1024 * 1024;
 
@@ -1306,7 +1309,9 @@ impl Part<'_> {
             Ok(run @ RunResult { status: RunStatus::Finished, .. }) if self.no_plan(seat) => {
                 Ok(Checked { verdict: NO_PLAN.into(), run: Some(run.clone()), ..Checked::default() })
             }
-            Ok(run @ RunResult { status: RunStatus::Finished, .. }) => self.check(seat, Some(run), ctx, gh),
+            // A seat stopped at the wall clock may have left a correct crate, so it is checked as a
+            // finished one is, and its row says so (B-74); one stopped by its tokens is not.
+            Ok(run @ RunResult { status: RunStatus::Finished | RunStatus::WallClock, .. }) => self.check(seat, Some(run), ctx, gh),
             Ok(run) => Ok(Checked::stopped(run)),
             Err(e) => Ok(Checked { verdict: format!("run failed: {e}"), ..Checked::default() }),
         };
@@ -2038,6 +2043,9 @@ impl Part<'_> {
             .map(|c| (c.red_first, c.plan_first))
             .or_else(|| run.map(|r| (r.counters.red_first, r.counters.plan_first)))
             .unwrap_or((false, false));
+        // A solver seat stopped at its wall limit was built and checked all the same (B-74).
+        let after_wall = !seat.validator && run.is_some_and(|r| r.status == RunStatus::WallClock);
+        let verdict = if after_wall { format!("{verdict} ({AFTER_WALL})") } else { verdict.to_string() };
         let mut row = self.run_record(seat, answer);
         let puzzle = json!({
             "kind": "puzzle", "issue": self.number, "day": self.issue.day, "part": self.issue.part,
@@ -2047,6 +2055,7 @@ impl Part<'_> {
             m.extend(p);
         }
         if !seat.validator {
+            row["after_wall"] = json!(after_wall);
             row["red_first"] = json!(red_first);
             row["gate_path"] = json!(gate_path);
             row["failed_examples"] = json!(failed_examples);
