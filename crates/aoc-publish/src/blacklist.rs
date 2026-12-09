@@ -14,6 +14,16 @@
 //! when it contains it, so a line in quotes, ending in a `\n\` continuation
 //! or behind a comment marker still counts.
 //!
+//! Since B-77, a text line that holds the two characters `\n` is also read
+//! as the pieces it splits into at each such escape, each trimmed, so an
+//! example or input written in one string literal is found. The reading is
+//! the redactor's [`escaped_run`], the one the markdown's scrub and gate use.
+//! A text line whose pieces hold an example run, two or more pieces holding
+//! consecutive lines of one block with eight characters or more of them
+//! together, fails `example-block`; one whose pieces hold three consecutive
+//! non-blank input lines fails `input-run`. A text line with no `\n` is
+//! compared whole, as above.
+//!
 //! Since B-67, [`Check`] names the check a line's code failed, so the line
 //! can be withheld and named on the scoreboard, and [`Cache`] hands the same
 //! pages and input to the [`Redactor`] that scrubs the markdown.
@@ -24,7 +34,7 @@ use std::path::Path;
 
 use crate::Error;
 use crate::filter::contains_answer;
-use crate::redact::Redactor;
+use crate::redact::{Marker, Redactor, escaped_run};
 
 /// What published code must not hold. [`Blacklist::answers`] holds only the
 /// accepted answers, as the filter checked before B-62.
@@ -62,18 +72,20 @@ impl Blacklist {
     }
 
     /// The first check `bytes` fail: an accepted answer anywhere, an example
-    /// block or a run of the input.
+    /// block or a text line whose pieces hold an example run, then a run of
+    /// the input on consecutive lines or in a text line's pieces.
     pub(crate) fn find(&self, bytes: &[u8]) -> Option<Check> {
         if contains_answer(bytes, &self.answers) {
             return Some(Check::Answer);
         }
         let text = String::from_utf8_lossy(bytes);
         let lines: Vec<&str> = text.lines().collect();
-        if self.examples.iter().any(|block| holds(&lines, block)) {
+        let escaped: Vec<Marker> = lines.iter().filter_map(|l| escaped_run(l, &self.examples, &self.input)).collect();
+        if self.examples.iter().any(|block| holds(&lines, block)) || escaped.contains(&Marker::Example) {
             return Some(Check::ExampleBlock);
         }
         let mut runs = self.input.windows(INPUT_RUN).filter(|run| run.iter().all(|l| !l.is_empty()));
-        runs.any(|run| holds(&lines, run)).then_some(Check::InputRun)
+        (runs.any(|run| holds(&lines, run)) || escaped.contains(&Marker::Input)).then_some(Check::InputRun)
     }
 
     /// Fails with [`Error::Leak`] when `bytes` hold an accepted answer, an
