@@ -253,8 +253,9 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-72 | A part 2 answer equal to the day's accepted part 1 answer is treated as rejected | [Controller](#controller) | B-70 | |
 | B-73 | `puzzle.md` without the input link, and without emphasis around inline code | [Controller](#controller) | B-72 | |
 | B-74 | A seat stopped at its wall limit is built, run and checked, its row marked `after_wall` | [Controller](#controller) | B-73 | |
-| B-78 | A line on dev can hold positions in series, plan, build and an optional review, each a rig of its own, with hand-offs through the workspace | [Lines with several positions](#lines-with-several-positions) | B-74 | |
-| B-79 | omp runs on dev in the Docker runner, with the proxy as its only provider | [Lines with several positions](#lines-with-several-positions) | B-78 | |
+| B-78 | A line's shape is a graph in `config/graphs/`: sessions, kept files, conditions and bounds, run by the controller and checked when read and by `controller check-graphs`; a rerun's part 2 starts only from the same rerun | [Lines as graphs](#lines-as-graphs) | B-74 | |
+| B-79 | omp runs on dev in the Docker runner, with the proxy as its only provider | [Lines as graphs](#lines-as-graphs) | B-78 | |
+| B-80 | `controller diagram` prints the floor and each line's graph as Mermaid in the floor's notation | [Lines as graphs](#lines-as-graphs) | B-78 | |
 
 B-10 is configuration, so its tests are smoke checks on hasami.
 
@@ -854,48 +855,74 @@ Every rig that joins late also runs the earlier days, so each rig ends with the 
 
 Three additions bring in the coordination work single puzzles lack: the shared `common` crate that rigs reuse and extend across the days, part 2 handled as a change request against the rig's part 1 code, and the team-versus-solo comparison in week 2.
 
-### Lines with several positions
+### Lines as graphs
 
-B-78 lets a line on dev hold several positions in series, each a rig of its own (Scott, 2026-12-09), for experiments with hand-offs between rigs: "id rather start building some graph variations and handoffs between rigs as an experiment than repeat the flow we have with new puzzles... we'll learn more this way". The live floor is paused from day 10 while the experiments run, and they run as reruns of days 1 to 9 (B-56), so nothing reaches AoC. The first two lines plan, build and review. Scott chose the planners and builders, and asked for reviewers from rig classes the factory has not run before:
+B-78 makes a line's shape data (Scott, 2026-12-09: "i want to be able to change the factory graph and have it run", [ADR-0020](decisions/ADR-0020-lines-are-graphs-in-configuration.md)). A line's graph names the sessions it runs, what crosses between them and when the work loops back, and the controller runs any graph built from the parts below. A change to a line's shape is a reviewed change to its graph file, which reaches dev with a pull and takes effect at the next pass, with no build. A new part, such as a new kind of condition or a node that fans out to two builders and joins them, still needs one. The first graphs are the experiments with hand-offs between rigs that Scott asked for the same day: "id rather start building some graph variations and handoffs between rigs as an experiment than repeat the flow we have with new puzzles... we'll learn more this way". The live floor is paused from day 10 while they run as reruns of days 1 to 9 (B-56), so nothing reaches AoC.
 
-| Position | Operation | Line B | Line C |
-| --- | --- | --- | --- |
-| 1 | plan | omp, Opus 5.5 | pi, `coder` |
-| 2 | build | omp, Haiku 5.5 | pi, `workhorse` |
-| 3 | review | Codex, Kimi K3 | Claude Code, GLM-5.4 |
-
-A rig on dev may set `positions` in `config/rigs.toml`, a list of tables in routing order, each with `op`, `harness`, `model` and `provider`:
+A rig in `config/rigs.toml` may set `graph`, the name of a file in `config/graphs/`, in place of `harness`, `model` and `provider`:
 
 ```toml
-rig-b = { positions = [
-  { op = "plan",   harness = "omp",         model = "claude-opus-5-5",  provider = "anthropic" },
-  { op = "build",  harness = "omp",         model = "claude-haiku-5-5", provider = "anthropic" },
-  { op = "review", harness = "codex",       model = "kimi-k3",          provider = "litellm" },
-] }
-rig-c = { positions = [
-  { op = "plan",   harness = "pi",          model = "coder",            provider = "litellm" },
-  { op = "build",  harness = "pi",          model = "workhorse",        provider = "litellm" },
-  { op = "review", harness = "claude-code", model = "glm-5.4",          provider = "litellm" },
-] }
+rig-b = { graph = "b" }   # config/graphs/b.toml
 ```
 
-The ops run in the order `plan`, `build`, `review`, with exactly one plan and one build and an optional review. A rig with `positions` sets no `harness` or `model` of its own. Another op, a repeated or missing plan or build, positions out of order, `positions` on a rig with a `host`, or `positions` beside `units` (B-71) make the file invalid. A position's name is its line's letter and its place in the list, B1 to B3. Each position needs its model's adapter, its harness's adapter, the recipe's part for its op as `prompts/recipe/<op>.md`, and its harness's user prompt for its op as `prompts/user/<harness>-<op>.md`. A missing file makes the configuration invalid. Every position uses the line's proxy key, so the line's budget covers all of its positions.
+On dev, `~/af/config/graphs` is a link to the checkout's `config/graphs`, as `~/af/prompts` is to its `prompts`, so a pull brings a merged graph in. A rig with `harness` and `model` and no `graph` runs as now, one session with the whole recipe. `graph` on a rig with a `host`, or beside `harness`, `model`, `provider` or `units`, makes the configuration invalid; line G keeps B-71's units.
 
-A seat of such a line runs its positions in order, each as its own session in a fresh container on the seat's workspace, with its own harness, model, adapters and user prompt, and the recipe's part for its op as `AGENTS.md` and `CLAUDE.md`. The hand-offs follow B-71:
+A graph file lists nodes and edges:
 
-- When the plan position ends, the controller keeps `PLAN.md` and `TESTS.md` and puts every other path in the workspace back as it was, so the plan is the only thing that crosses. Without `PLAN.md` the seat ends with no answer and its record says `no plan`.
-- The build position builds from `PLAN.md` as a one-position seat builds.
-- The review position gets the workspace as the build left it. When it ends, the controller keeps `REVIEW.md` and puts every other path back, so a reviewer cannot change the crate. If the first line of `REVIEW.md` is `verdict: changes`, the build position runs once more on the same workspace, with its build user prompt and a `{feedback}` of `A reviewer read your build against PLAN.md and wrote REVIEW.md in /work. Address each finding there, then stop.` Any other first line, or no `REVIEW.md`, runs no second build. The review loop runs at most once a run.
+```toml
+# config/graphs/b.toml: plan, build, review
+nodes = [
+  { id = "B1", op = "plan",   harness = "omp",   model = "claude-opus-5-5",  provider = "litellm" },
+  { id = "B2", op = "build",  harness = "omp",   model = "claude-haiku-5-5", provider = "litellm" },
+  { id = "B3", op = "review", harness = "codex", model = "kimi-k3",          provider = "litellm" },
+]
+edges = [
+  { from = "B1", to = "B2", keep = ["PLAN.md", "TESTS.md"] },
+  { from = "B2", to = "B3", keep = "all" },
+  { from = "B3", to = "B2", keep = ["REVIEW.md"], max = 1,
+    when = { file = "REVIEW.md", first_line = "verdict: changes" },
+    feedback = "A reviewer read your build against PLAN.md and wrote REVIEW.md in /work. Address each finding there, then stop." },
+  { from = "B3", to = "inspect", keep = ["REVIEW.md"] },
+]
+rework_from = "B2"
+rework_keep = ["PLAN.md", "TESTS.md"]
+```
 
-The seat is then checked as any seat is: its crate built, the binary run on the suite and the input, and the answer checked against the bounds. A rework run with failing cases, or a round after a rejection, starts at the build position with `PLAN.md` and `TESTS.md` from the seat's first run, and runs the review after it. The plan position runs once a seat. The positions share the seat's wall limit and token budget: each position starts with whatever the seat has left, and a position that reaches the limit ends the seat as a one-position seat would.
+Each node is a session: one rig in its own fresh container on the seat's workspace, with the node's `harness`, `model` and `provider`, the model's and the harness's adapters, the recipe's part for its op, `prompts/recipe/<op>.md`, as `AGENTS.md` and `CLAUDE.md`, and the user prompt `prompts/user/<harness>-<op>.md`, filled as the other templates are. A node's `id` is its position, the line's letter and a number, such as B1. The first node listed starts the seat, and every node uses the line's proxy key. `inspect` is the one built-in node: the controller builds the crate, runs the binary on the suite and the input, and checks the answer against the bounds, as it checks a seat now, and the seat's run ends there.
 
-The seat keeps one row in the run record. Its `harness` and `model` are the build position's, and it gains `positions`, a list with each position's name, op, harness, model, start, end, wall seconds, tokens, tool calls and cost, and `review`, one of `pass`, `changes` or `none`, with `rebuilt` true when the build ran a second time. The seat's counters are the sums over its positions. For the vote's rule that an empty suite needs two models (B-70), a line with positions counts as its build position's model. The dashboard shows the line as one rig, as now.
+When a node ends, the controller takes the first of its edges, in the file's order, whose `when` holds and whose `max` is not spent. An edge without `when` always holds. `keep` is `"all"` or a list of paths: the listed paths stay as the node left them, and every other path goes back to how it was before the node ran, as B-71 restores the plan unit's workspace. `feedback` fills the next node's `{feedback}`. `max` counts the times the edge is taken in one run. A `when` is one of:
 
-B-79 runs omp on dev. The Docker runner gains omp as a third harness beside Claude Code, pi and Codex, in the `af-puzzle:omp` image that B-55 builds on dev, with the proxy as its only provider. The runner writes omp's `agent/models.yml` into the mounted `/home/rig/.omp` declaring one OpenAI-compatible provider at the proxy, with the line's key and the position's model, and starts omp headless with the arguments the remote runner uses (B-55). The stream reader that counts omp's turns, tool calls and tokens on the laptop counts them on dev.
+- `{ file = F, first_line = S }`: the first line of the file F in the workspace, trimmed, equals S.
+- `{ file = F, exists = true }`, or `false`.
+- `{ tool_calls = 0 }`: the node's session sent no tool call, so a graph can repeat a session that did nothing, B-75's `no-action`.
 
-Before the first experiment run, the run record and the run directories on dev are copied to `~/af/archive/baseline-2026-12-09/`, and the data repo's `main` is tagged `baseline-2026-12-09`, so the single-rig results stay as they were for comparison (Scott, 2026-12-09: "save the previous data for comparison later"). The experiment reruns each part of days 1 to 9 on lines B and C, three runs a line and part, with `aoc-intake rerun DD P rig-b rig-c`. A rerun's part 2 seat starts only from its line's part 1 branch in the same rerun. When the line left no part 1 crate there, the part 2 seat does not run and its record says `no part 1`. The fallback to the line's crate on the data repo's `main`, which holds the line's finished crate from a live night, applies to live parts only, since a rerun seeded from it would start from a solved crate (agent-factory-29, closing the line G campaign, 2026-12-09).
+A node whose session reaches the seat's wall limit or token budget takes no edge, and the seat ends as a one-session seat does. A node with no edge to take ends the seat with no answer, and its record says `no route`.
 
-Tests for B-78 cover `config/rigs.toml` accepting lines B and C as above, and refusing an unknown op, a missing or repeated plan or build, positions out of order, `positions` with a `host` or with `units`, `harness` or `model` beside `positions`, and a position whose recipe part, user prompt or adapters are missing; a seat running its positions in order, each container with its own harness, model, adapters, `AGENTS.md` from its op's recipe part and its op's user prompt, and the line's key; a plan position's added file deleted and changed file put back with `PLAN.md` and `TESTS.md` kept, and a seat with no `PLAN.md` ending `no plan` with no build run; a reviewer's change to the crate put back with `REVIEW.md` kept; `verdict: changes` running the build once more with the feedback above, and `verdict: pass`, another first line and no `REVIEW.md` running it no more; a rework run starting at the build position with the first run's `PLAN.md` and running the review after it; positions sharing the seat's wall limit and token budget; the row's `positions`, `review`, `rebuilt` and summed counters, with the build position's harness and model; the vote counting such a line as its build position's model; and a rerun's part 2 seat started from the same rerun's part 1 branch, and not run, recorded `no part 1`, when that branch is missing, with no fallback to `main`, while a live part 2 keeps the fallback. Tests for B-79 cover the omp argv, environment and `models.yml` for a dev seat with the proxy as its only provider and no other secret, and a recorded omp stream counted for turns, tool calls and tokens.
+The controller checks each graph when it reads the configuration, and `controller check-graphs` runs the same check, so a pull request can run it. A graph is invalid, and the check names the rule it broke, when:
+
+- two nodes share an id, or an id is not the line's letter and a number;
+- a node's adapters, recipe part or user prompt is missing;
+- a node can't be reached from the first node, or can't reach `inspect`;
+- a cycle has no edge with a `max`;
+- every edge out of a node has a `when`, so none is sure to hold;
+- a `keep` path is absolute or leaves the workspace;
+- an edge, `rework_from` or `record_as` names a node that doesn't exist.
+
+An invalid graph refuses its line on the pass, as an unknown rig is refused now.
+
+A rework run with failing cases, or a round after a rejection, starts at `rework_from`, by default the first node, on a workspace that holds only the `rework_keep` paths from the seat's last run, by default none, with the failing cases or the bounds in its `{feedback}`.
+
+The seat keeps one row in the run record. The row gains `graph`, the graph file's name and hash, and `nodes`, one entry for each node the seat ran, in order, with its id, op, harness, model, start, end, wall seconds, tokens by type, tool calls, cost and the edge it took. The row's `harness` and `model` are those of the graph's `record_as` node, by default its first `build` node and otherwise its first node, and the vote's rule that an empty suite needs two models (B-70) counts the line as that node's model. The seat's counters are sums over its nodes. The nodes share the seat's wall limit and token budget, each starting with what the seat has left.
+
+A rerun's part 2 seat starts only from its line's part 1 branch in the same rerun. When the line left no part 1 crate there, the part 2 seat does not run and its record says `no part 1`. The fallback to the line's crate on the data repo's `main`, its finished crate from a live night, applies to live parts only, since a rerun seeded from it would start from a solved crate (agent-factory-29, closing the line G campaign, 2026-12-09).
+
+B-80 draws the graphs. `controller diagram` prints a Mermaid flowchart of the floor and of each line with a graph, in the notation of [the factory floor](floor.md): each session node a rectangle with its position first, `inspect` a hexagon, the kept files on an edge's label, and the condition and bound on a loop's label. `docs/floor.md` takes its diagrams from that output, so the drawing and the configuration can't drift.
+
+B-79 runs omp on dev. The Docker runner gains omp as a third harness beside Claude Code, pi and Codex, in the `af-puzzle:omp` image that B-55 builds on dev, with the proxy as its only provider, declared as `litellm` so it never shadows omp's own Anthropic provider. The runner writes omp's `agent/models.yml` into the mounted `/home/rig/.omp` declaring one OpenAI-compatible provider at the proxy, with the line's key and the node's model, and starts omp headless with the arguments the remote runner uses (B-55). The stream reader that counts omp's turns, tool calls and tokens on the laptop counts them on dev.
+
+The single-rig results were archived before any graph ran: on 2026-12-09 the run record, controller state, logs and suites on dev were copied read-only to `~/af/archive/baseline-2026-12-09/`, 217 run rows, and the data repo's `main` was tagged `baseline-2026-12-09` (Scott: "save the previous data for comparison later"). Lines B and C get their graphs in a config pull request once B-78 merges. Line B plans on omp and Opus 5.5, builds on omp and Haiku 5.5 and reviews on Codex and Kimi K3. Line C plans on pi and `coder`, builds on pi and `workhorse` and reviews on Claude Code and GLM-5.4. The reviewers are rig classes the factory had not run before (Scott). Each part of days 1 to 9 reruns on both lines, three runs a line and part, with `aoc-intake rerun DD P rig-b rig-c`.
+
+Tests for B-78 cover `config/rigs.toml` accepting `graph` and refusing it with a `host`, `harness`, `model`, `provider` or `units`, and a rig without `graph` running as now; the graph check refusing a graph for each rule above and naming it, accepting the graph above, and `controller check-graphs` exiting non-zero on an invalid graph; a seat running its nodes in order, each container with its node's harness, model, adapters, `AGENTS.md` from its op's recipe part and its op's user prompt, and the line's key; a kept path kept, an added path deleted and a changed path put back, and `keep = "all"` keeping every path; the first edge in order whose `when` holds taken, for `first_line`, `exists` and `tool_calls = 0`; an edge's `max` spent after its takes; `feedback` reaching the next node's prompt; `no route`; a node at the wall limit or budget ending the seat; `inspect` checking the seat as now; a rework run starting at `rework_from` with only the `rework_keep` paths; the row's `graph`, `nodes`, the `record_as` node's harness and model, and the summed counters; the vote counting the line as the `record_as` model; and a rerun's part 2 seat started from the same rerun's part 1 branch, and not run, recorded `no part 1`, when that branch is missing, while a live part 2 keeps the fallback. Tests for B-80 cover `controller diagram`'s Mermaid for the graph above and for a one-session line: node shapes, positions, kept files, conditions and bounds. Tests for B-79 cover the omp argv, environment and `models.yml` for a dev seat with the proxy as its only provider and no other secret, and a recorded omp stream counted for turns, tool calls and tokens.
 
 ## Containment
 
