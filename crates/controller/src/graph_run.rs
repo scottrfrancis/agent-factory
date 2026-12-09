@@ -21,13 +21,13 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use factory_core::RigConfig;
+use factory_core::{Rig, RigConfig};
 use factory_core::graph::{Graph, INSPECT, Keep, Node, When, workspace_path};
 use serde_json::{Value, json};
 
 use crate::af_remote;
-use crate::prompts::sha256_hex;
-use crate::runner::{Limits, RunResult, RunStatus, STDERR_FILE, STREAM_FILE, check_limits};
+use crate::prompts::{Layers, sha256_hex};
+use crate::runner::{Limits, RunResult, RunSpec, RunStatus, STDERR_FILE, STREAM_FILE, check_limits};
 use crate::stream::Counters;
 use crate::usage::{Prices, model_seconds_reported, usage_of, utc_rfc3339};
 
@@ -92,6 +92,24 @@ pub fn check_config(dir: &Path) -> Result<Vec<Result<String, String>>, String> {
         .collect())
 }
 
+/// A graph seat's layers for its record (B-78): those of the node its row is recorded as, from
+/// `roots`, with the recipe's hash `recipe_sha256`, the whole recipe's that every line shares, so
+/// the part's check that its solver seats ran one recipe compares a graph line with a one-session
+/// line alike.
+pub fn record_layers(roots: &[PathBuf], line: &LineGraph, recipe_sha256: &str) -> Result<Layers, String> {
+    let n = line.graph.record_as();
+    let mut layers = Layers::for_op(roots, &n.op, &n.harness, &n.model)?;
+    layers.hashes.recipe = recipe_sha256.to_string();
+    Ok(layers)
+}
+
+/// The user prompt of the graph's node `id` for a puzzle's `(year, day, part)`, with `feedback`:
+/// its `user/<harness>-<op>.md` filled as every template is.
+pub fn node_prompt(roots: &[PathBuf], graph: &Graph, id: &str, (year, day, part): (u16, u8, u8), feedback: &str) -> Result<String, String> {
+    let n = graph.node(id).ok_or_else(|| format!("the graph has no node {id}"))?;
+    Ok(Layers::for_op(roots, &n.op, &n.harness, &n.model)?.user_prompt(year, day, part, feedback))
+}
+
 /// One node's session, the Command the walk executes: the node, its place among the seat's
 /// visits, its `{feedback}` and the limits the seat has left for it.
 #[derive(Debug, Clone)]
@@ -100,6 +118,15 @@ pub struct NodeRun<'g> {
     pub node: &'g Node,
     pub feedback: String,
     pub limits: Limits,
+}
+
+/// The container of a node's session: the seat's, on its workspace, puzzle, network and the line's
+/// key, with the node's harness, model and provider on the line's rig, and a name of its own,
+/// `<seat>-<visit + 1><id>`, so each node's container is started and stopped alone.
+pub fn node_spec(seat: &RunSpec, run: &NodeRun<'_>) -> RunSpec {
+    let n = run.node;
+    let rig = Rig { name: seat.rig.name.clone(), harness: n.harness.clone(), model: n.model.clone(), provider: n.provider.clone(), effort: None };
+    RunSpec { name: format!("{}-{}{}", seat.name, run.visit + 1, n.id.to_lowercase()), rig, ..seat.clone() }
 }
 
 /// What executes a [`NodeRun`]: on dev a container on the seat's workspace; in a test, a script.
@@ -575,7 +602,8 @@ edges = [
         assert_eq!(edges(&w), [Some("B2"), Some("B3"), Some(INSPECT)]);
         assert_eq!(w.end, End::Inspect);
         assert_eq!(s.seen.iter().map(|(_, f, _)| f.as_str()).collect::<Vec<_>>(), ["first", "", ""], "only the first node gets the seat's feedback");
-        assert!(w.visits.iter().all(|v| v.ended_at >= v.started_at && v.started_at > 0.0));
+        // Times are seconds since the Unix epoch, now: after 2026-01-01.
+        assert!(w.visits.iter().all(|v| v.ended_at >= v.started_at && v.started_at > 1_767_225_600.0), "{:?}", w.visits);
     }
 
     #[test]
@@ -919,6 +947,56 @@ edges = [
         assert!(e.contains("node-ids") && e.contains("b.toml"), "{e}");
         write(&a, "graphs/bad.toml", "nodes = 1\n");
         assert!(LineGraph::load(&[a], &[p], "rig-b", "bad").unwrap_err().contains("bad.toml"));
+    }
+
+    #[test]
+    fn a_graph_seat_records_its_record_as_nodes_layers_with_the_whole_recipes_hash() {
+        let p = tmp("record-layers");
+        prompts(&p);
+        write(&p, "user/pi-build.md", "build {day}\n");
+        write(&p, "model/workhorse.md", "WORKHORSE\n");
+        let line = LineGraph { name: "b".into(), sha256: "cd".into(), graph: graph(PBR) };
+        let l = record_layers(&[p.clone()], &line, "whole").unwrap();
+        assert_eq!((l.harness.as_str(), l.user_template.as_str()), ("pi", "build {day}\n"), "B2, the first build node");
+        assert_eq!(l.hashes.recipe, "whole");
+        assert_eq!(l.hashes.user_template, sha256_hex(b"build {day}\n"));
+        assert_eq!(l.hashes.harness_adapter, sha256_hex(b"x\n"));
+        assert_eq!(l.model_adapter, "WORKHORSE\n");
+        fs::remove_file(p.join("recipe/build.md")).unwrap();
+        assert!(record_layers(&[p], &line, "whole").unwrap_err().contains("recipe/build.md"));
+    }
+
+    #[test]
+    fn a_nodes_prompt_is_its_harness_and_ops_user_template_filled() {
+        let p = tmp("node-prompt");
+        prompts(&p);
+        write(&p, "user/pi-review.md", "review {year} {day} {part} <{feedback}>\n");
+        let g = graph(PBR);
+        assert_eq!(node_prompt(&[p.clone()], &g, "B3", (2026, 5, 2), "Fix it.").unwrap(), "review 2026 5 2 <Fix it.>\n");
+        assert!(node_prompt(&[p.clone()], &g, "B9", (2026, 5, 2), "").unwrap_err().contains("B9"));
+        fs::remove_file(p.join("user/pi-review.md")).unwrap();
+        assert!(node_prompt(&[p], &g, "B3", (2026, 5, 2), "").unwrap_err().contains("user/pi-review.md"));
+    }
+
+    #[test]
+    fn a_nodes_container_is_the_seats_with_its_own_harness_model_and_name() {
+        let g = graph(PBR);
+        let seat = RunSpec {
+            name: "af-day-05-part-1-i12-rig-b-r1-7".into(),
+            image: "af-puzzle:stage0".into(),
+            rig: Rig { name: "rig-b".into(), harness: "codex".into(), model: "kimi-k3".into(), provider: "anthropic".into(), effort: Some("high".into()) },
+            workspace: "/w".into(),
+            puzzle_dir: Some("/p".into()),
+            network: "af-rigs".into(),
+            proxy_key: "key-rig-b".into(),
+            proxy_base_url: "http://litellm:4000".into(),
+        };
+        let run = NodeRun { visit: 2, node: &g.nodes[1], feedback: String::new(), limits: LIMITS };
+        let spec = node_spec(&seat, &run);
+        assert_eq!(spec.name, "af-day-05-part-1-i12-rig-b-r1-7-3b2");
+        assert_eq!(spec.rig, Rig { name: "rig-b".into(), harness: "pi".into(), model: "workhorse".into(), provider: "litellm".into(), effort: None });
+        assert_eq!((spec.image, spec.workspace, spec.puzzle_dir), (seat.image, seat.workspace, seat.puzzle_dir));
+        assert_eq!((spec.network, spec.proxy_key, spec.proxy_base_url), (seat.network, seat.proxy_key, seat.proxy_base_url));
     }
 
     #[test]

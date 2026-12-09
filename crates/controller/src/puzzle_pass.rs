@@ -630,6 +630,19 @@ fn solver_rejected(thread: &PartThread, part1: &[String]) -> Vec<String> {
     out
 }
 
+/// What a solver's `{feedback}` opens with, on where its workspace starts: its own code from its
+/// last run on the part (`prior`), or for a graph line the `rework_keep` paths copied from it, when
+/// any was (`kept`, B-78); or its own part 1 crate (`earlier`); or nothing, for an empty one.
+fn start_note(prior: bool, rework_keep: Option<&[String]>, kept: usize, earlier: bool) -> String {
+    match (prior, rework_keep) {
+        (true, Some(keep)) if kept > 0 => format!(" This workspace holds {} from your line's last run on this part.", keep.join(", ")),
+        (true, Some(_)) => String::new(),
+        (true, None) => " This workspace holds your code from your last run on this part.".into(),
+        (false, _) if earlier => " This workspace holds your own code for the earlier part; add the part 2 front matter and section to PLAN.md, then extend the code for this part, and make the binary print this part's answer.".into(),
+        (false, _) => String::new(),
+    }
+}
+
 /// The sentence of a solver's prompt that names the answers rejected on the part, or nothing when
 /// none is.
 fn rejected_note(rejected: &[String]) -> String {
@@ -1803,8 +1816,9 @@ impl Part<'_> {
         }
         // A graph seat's nodes each write their own op's recipe part; its layers are those its row
         // is recorded as (B-78).
+        let roots = prompts::roots(&cfg.home);
         let layers = match line {
-            Some(l) => match self.graph_layers(rig, l) {
+            Some(l) => match graph_run::record_layers(&roots, l, &self.layers(Role::Solver, rig).hashes.recipe) {
                 Ok(layers) => layers,
                 Err(e) => {
                     log(cfg, &format!("{}: {name} not started: {e}", self.item()));
@@ -1833,17 +1847,8 @@ impl Part<'_> {
         }
         // `{feedback}`: where the workspace starts, a rejection's answers and
         // a rerun's failing cases; empty on a fresh part 1.
-        let mut feedback = String::new();
-        match (prior, line) {
-            (Some(_), Some(l)) if kept > 0 => feedback.push_str(&format!(
-                " This workspace holds {} from your line's last run on this part.",
-                l.graph.rework_keep.join(", ")
-            )),
-            (Some(_), Some(_)) => {}
-            (Some(_), None) => feedback.push_str(" This workspace holds your code from your last run on this part."),
-            (None, _) if earlier.is_some() => feedback.push_str(" This workspace holds your own code for the earlier part; add the part 2 front matter and section to PLAN.md, then extend the code for this part, and make the binary print this part's answer."),
-            (None, _) => {}
-        }
+        let rework_keep = line.map(|l| l.graph.rework_keep.as_slice());
+        let mut feedback = start_note(prior.is_some(), rework_keep, kept, earlier.is_some());
         feedback.push_str(extra);
         let graph = line.map(|l| GraphSeat {
             start: if rework { l.graph.rework_start() } else { l.graph.first() }.id.clone(),
@@ -1851,7 +1856,7 @@ impl Part<'_> {
             feedback: feedback.trim().to_string(),
         });
         let prompt = match &graph {
-            Some(g) => match self.node_prompt(&g.line, &g.start, &g.feedback) {
+            Some(g) => match graph_run::node_prompt(&roots, &g.line.graph, &g.start, (self.year(), day, part), &g.feedback) {
                 Ok(p) => p,
                 Err(e) => {
                     log(cfg, &format!("{}: {name} not started: {e}", self.item()));
@@ -1876,22 +1881,6 @@ impl Part<'_> {
         Ok(Some(Seat { remote, plan, graph, not_run, ..seat }))
     }
 
-    /// A graph seat's layers for its record (B-78): those of the node its row is recorded as,
-    /// with the recipe's hash that of the whole recipe every line shares, so the part's check
-    /// that its solver seats ran one recipe compares a graph line with a one-session line alike.
-    fn graph_layers(&self, rig: &Rig, line: &LineGraph) -> Result<Layers, String> {
-        let n = line.graph.record_as();
-        let mut layers = Layers::for_op(&prompts::roots(&self.cfg.home), &n.op, &n.harness, &n.model)?;
-        layers.hashes.recipe = self.layers(Role::Solver, rig).hashes.recipe;
-        Ok(layers)
-    }
-
-    /// The prompt of the graph's node `id` on this part, with `feedback`.
-    fn node_prompt(&self, line: &LineGraph, id: &str, feedback: &str) -> Result<String, String> {
-        let n = line.graph.node(id).ok_or_else(|| format!("the graph has no node {id}"))?;
-        let layers = Layers::for_op(&prompts::roots(&self.cfg.home), &n.op, &n.harness, &n.model)?;
-        Ok(layers.user_prompt(self.year(), self.issue.day, self.issue.part, feedback))
-    }
 
 
     /// The rig's own part 1 crate for this day, extracted into the round's
@@ -2392,18 +2381,9 @@ impl Session for NodeSessions<'_, '_> {
         fs::write(dir.join(controller::runner::PROMPT_FILE), layers.user_prompt(year, day, part, run.feedback.trim()))
             .map_err(|e| e.to_string())?;
         let (flags, layers_dir) = layer_files(&dir, &layers)?;
-        let rig = Rig {
-            name: self.seat.rig.name.clone(),
-            harness: node.harness.clone(),
-            model: node.model.clone(),
-            provider: node.provider.clone(),
-            effort: None,
-        };
-        let name = format!("{}-{}{}", self.spec.name, run.visit + 1, node.id.to_lowercase());
-        let spec = RunSpec { name, rig, ..self.spec.clone() };
         DockerRunner::for_run(&dir)
             .with_layers(flags, layers_dir)
-            .run_observed(&spec, &run.limits, &mut *self.on_line)
+            .run_observed(&graph_run::node_spec(self.spec, run), &run.limits, &mut *self.on_line)
             .map_err(|e| e.to_string())
     }
 }
@@ -3197,6 +3177,34 @@ mod vote_tests {
         assert_eq!(solver_rejected(&again, &p1("42")), ["42 (wrong)"]);
         // The validator's own list is hasami's alone: AoC has rejected nothing it should recheck.
         assert_eq!(rejected(&thread), ["50 (too-high)"]);
+    }
+
+    #[test]
+    fn only_a_claude_code_seat_with_adapters_gets_a_layers_directory() {
+        let d = std::env::temp_dir().join(format!("pp-layer-files-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let layers = |harness: &str, adapter: &str| Layers { harness: harness.into(), harness_adapter: adapter.into(), ..Layers::default() };
+        let (flags, dir) = layer_files(&d.join("claude"), &layers("claude-code", "H\n")).unwrap();
+        let dir = dir.expect("Claude Code reads its adapters from a file");
+        assert_eq!(fs::read_to_string(dir.join(prompts::APPEND_FILE)).unwrap(), "H\n");
+        assert_eq!(flags, ["--append-system-prompt-file", "/layers/append-system-prompt.md"]);
+        let (flags, dir) = layer_files(&d.join("pi"), &layers("pi", "H\n")).unwrap();
+        assert_eq!((flags, dir), (vec!["--append-system-prompt".to_string(), "H\n".to_string()], None), "pi takes them as an argument");
+        assert!(!d.join("pi").exists());
+        assert_eq!(layer_files(&d.join("empty"), &layers("claude-code", "")).unwrap(), (vec![], None), "nothing to append");
+    }
+
+    #[test]
+    fn a_solvers_feedback_opens_with_where_its_workspace_starts() {
+        let keep = ["PLAN.md".to_string(), "TESTS.md".to_string()];
+        assert_eq!(start_note(true, Some(&keep), 2, false), " This workspace holds PLAN.md, TESTS.md from your line's last run on this part.");
+        assert_eq!(start_note(true, Some(&keep), 0, true), "", "a rework that found none of its paths says nothing");
+        assert_eq!(start_note(true, Some(&[]), 0, false), "");
+        assert_eq!(start_note(true, None, 0, true), " This workspace holds your code from your last run on this part.");
+        assert!(start_note(false, None, 0, true).starts_with(" This workspace holds your own code for the earlier part;"));
+        assert!(start_note(false, Some(&keep), 3, true).contains("earlier part"), "a graph line's part 2 starts from its part 1 crate");
+        assert_eq!(start_note(false, None, 0, false), "");
+        assert_eq!(start_note(false, Some(&keep), 2, false), "", "kept counts only on a rework");
     }
 
     #[test]

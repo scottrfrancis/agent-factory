@@ -568,6 +568,13 @@ edges = [
             let text = TWO.replace(r#"keep = ["PLAN.md"] }"#, &format!(r#"keep = ["PLAN.md"], when = {when} }}"#));
             assert!(Graph::parse(&text).is_err(), "{when} is refused");
         }
+        let said = |when: &str| {
+            let text = TWO.replace(r#"keep = ["PLAN.md"] }"#, &format!(r#"keep = ["PLAN.md"], when = {when} }}"#));
+            Graph::parse(&text).unwrap_err().to_string()
+        };
+        assert!(said(r#"{ tool_calls = 2 }"#).contains("tool_calls = 2"), "a count other than 0 is named");
+        assert!(said(r#"{ file = "R.md", tool_calls = 0 }"#).contains("no other kind"), "a mixed shape is not a count");
+        assert!(said(r#"{ file = "../R.md", exists = true }"#).contains("inside the workspace"));
     }
 
     #[test]
@@ -736,6 +743,22 @@ edges = [
         assert_eq!(reach(&TWO.replace(r#"to = "inspect""#, r#"to = "B2", max = 1"#)), Some(Rule::Reach));
         // B2 is reached from nothing.
         assert_eq!(reach(&TWO.replace(r#"from = "B1", to = "B2""#, r#"from = "B1", to = "inspect""#)), Some(Rule::Reach));
+        // A loop that only points at itself is still out of reach of the first node.
+        let island = r#"
+nodes = [
+  { id = "B1", op = "plan",  harness = "pi", model = "coder", provider = "litellm" },
+  { id = "B2", op = "build", harness = "pi", model = "coder", provider = "litellm" },
+  { id = "B3", op = "build", harness = "pi", model = "coder", provider = "litellm" },
+]
+edges = [
+  { from = "B1", to = "inspect", keep = "all" },
+  { from = "B2", to = "B3", keep = "all" },
+  { from = "B3", to = "B2", keep = "all", max = 1 },
+  { from = "B2", to = "inspect", keep = "all" },
+]
+"#;
+        let e = graph(island).check_reach().unwrap_err();
+        assert!(e.detail.contains("B2") && e.detail.contains("reached from B1"), "{e}");
         // A conditional or bounded edge still reaches.
         assert_eq!(reach(&TWO.replace(r#"keep = "all" }"#, r#"keep = "all", max = 1, when = { tool_calls = 0 } }"#)), None);
     }
