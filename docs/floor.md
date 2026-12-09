@@ -22,7 +22,7 @@ flowchart LR
   scott(["Scott<br/>operator"]):::control
   factory["Agent factory<br/>several lines solve each part,<br/>two must agree before it ships"]
   gh[("GitHub<br/>issue thread, data repo, public repo")]
-  models["Model servers<br/>Anthropic, Ollama cloud,<br/>Studio, BladeRunner14"]
+  models("Model servers<br/>Anthropic, Ollama cloud,<br/>Studio, BladeRunner14")
   readers(["Readers<br/>public repo, blog"])
 
   aoc ==>|"puzzle, input"| factory
@@ -44,19 +44,19 @@ Advent of Code is the customer: it releases each night's puzzle and input and ju
 
 ```mermaid
 flowchart TB
-  %% Thick arrows carry the part. Dotted arrows carry control and information.
-  %% A dotted arrow back up a line is rework. Dashed boxes are hosts.
+  %% Level 2, the floor. Thick arrows carry the part; dotted arrows carry control and information;
+  %% an undirected dotted line is use of a common resource. Dashed boxes are hosts.
 
   unlock(["Advent of Code<br/>puzzle unlocks 21:00 PT"]):::external
-  intake["Intake · hasami<br/>fetch once, cache"]
+  intake[["Intake · hasami<br/>fetch once, cache"]]
 
   subgraph DEV["dev.local"]
-    scott(["Scott · operator"]):::control
-    hold["HOLD file<br/>allocation"]:::control
-    stop["STOP file<br/>andon"]:::control
+    scott(["Scott · operator"]):::operator
+    hold[/"HOLD file<br/>allocation"/]:::operator
+    stop[/"STOP file<br/>andon"/]:::operator
     recipe[("Master recipe<br/>prompts/recipe")]
     parser{{"Parser<br/>receiving inspection"}}:::inspect
-    ctl["Controller · batch manager<br/>binds control recipes"]
+    ctl[["Controller · batch manager<br/>binds control recipes"]]
 
     subgraph LV["Validator line"]
       v1["V1<br/>Claude Code · Sonnet 5.5"] ==> suite[("Example suite")]
@@ -85,28 +85,28 @@ flowchart TB
 
     vote{"Vote<br/>two lines agree in bounds;<br/>two models if the suite is empty"}
     stuck(["Stuck · asks Scott"]):::exception
-    explain["Explainer · Fable 5.2<br/>process audit"]
+    explain["X1 · Explainer<br/>Claude Code · Fable 5.2"]
   end
 
   gate{{"Gate · hasami<br/>rebuild, final inspection"}}:::inspect
-  answer{{"Advent of Code<br/>answer check"}}:::external
+  answer{{"Advent of Code<br/>customer acceptance"}}:::external
   data[("Data repo · GitHub<br/>crates, run records")]
-  publish["Publish · hasami 21:40<br/>black list, redaction"]
+  publish[["Publish · hasami 21:40<br/>black list, redaction"]]
   public[("Public repo · GitHub")]
-  alarms["Alarms · hasami<br/>7 rules, post to Scott"]:::control
+  alarms[["Alarms · hasami<br/>7 rules, post to Scott"]]:::operator
 
-  subgraph SRV["Model servers · shared, can be busy or down"]
-    proxy["LiteLLM proxy · dev.local<br/>the only exit"]
-    anth["Anthropic<br/>A1, B1, V1, explainer"]
-    omlx["Studio oMLX · coder<br/>C1 or D1"]
-    oll["Ollama cloud via dev-ai<br/>E1, F1"]
+  subgraph SRV["Common resources"]
+    proxy("LiteLLM proxy · dev.local<br/>the only exit")
+    anth("Anthropic<br/>A1, B1, V1, X1")
+    omlx("Studio oMLX · coder<br/>C1 or D1")
+    oll("Ollama cloud via dev-ai<br/>E1, F1")
   end
 
   subgraph BR["BladeRunner14"]
     subgraph LG["Line G · make-ups and evals"]
       g1["G1<br/>omp · Qwen3.6<br/>plan, then build"] ==> gq{{"suite, bounds"}}:::inspect
     end
-    llama["llama.cpp · Qwen3.6"]
+    llama("llama.cpp · Qwen3.6")
   end
 
   %% The part's path; GitHub issues carry it between hosts
@@ -119,7 +119,7 @@ flowchart TB
   data ==> publish ==> public
 
   %% Rework inside each line, up to three runs a seat
-  aq -.-> a1
+  aq -.->|"≤3 runs"| a1
   bq -.-> b1
   cq -.-> c1
   dq -.-> d1
@@ -141,7 +141,7 @@ flowchart TB
   ctl -.->|"make-ups after the floor"| LG
   gq ==>|"run records"| data
 
-  %% Model calls
+  %% Use of common resources
   LINES -.- proxy
   v1 -.- proxy
   explain -.- proxy
@@ -150,19 +150,19 @@ flowchart TB
 
   classDef inspect fill:#e3edf5,stroke:#33658a,color:#111
   classDef exception fill:#fdecea,stroke:#c41c11,color:#8a1208
-  classDef control fill:#fff4d6,stroke:#a77b00,color:#111
+  classDef operator fill:#fff4d6,stroke:#a77b00,color:#111
   classDef external fill:#e8f3e8,stroke:#2e7d32,color:#111
   style DEV fill:none,stroke:#777,stroke-dasharray:6 4
-  style SRV fill:none,stroke:#777,stroke-dasharray:6 4
   style BR fill:none,stroke:#777,stroke-dasharray:6 4
+  style SRV fill:none,stroke:#999,stroke-dasharray:2 3
 ```
 
 How to read the diagrams:
 
-- Thick arrows carry the part: its job order, the crates and the answer.
-- Dotted arrows carry control and information: recipes, the suite, feedback, metrics and model calls. A dotted arrow back up a line is rework.
-- Hexagons are inspections and the diamond is the vote. Amber boxes are Scott's controls, red boxes are exceptions, and dashed boxes are hosts.
-- Grey dashed boxes, in the line diagram, are proposed in B-75 (PR #237).
+- Thick arrows carry the part: its job order, the crates and the answer. Dotted arrows carry control and information: recipes, the suite, feedback, limits and metrics. A dotted line with no arrow is a rig's use of a common resource, and a dotted arrow back up a line is a loop, labelled with its bound.
+- A plain rectangle is a rig at a position, named first by its position, such as C1. A rectangle with double sides is a step with no model in it.
+- Hexagons check the product, trapezoids check the equipment's condition, and the diamond is the decision rule among lines. Parallelograms are orders and documents, cylinders are stores, and rounded boxes are common resources.
+- Green marks outside parties, amber the operator and the operator's controls, and red the ends of exception paths. A solid box is a line, a dashed box is a host, and grey dashed elements, in the line diagram, are proposed in B-75 (PR #237).
 
 A part moves down the drawing:
 
@@ -180,17 +180,18 @@ Each night runs under Scott's go. A day driver on dev calls intake and the gate 
 
 ```mermaid
 flowchart TB
-  %% One line, one part. Line C is the example; every line on the floor has this shape.
-  %% Grey dashed boxes are proposed in B-75 (PR #237).
+  %% Level 3, one line. Line C is the example; every line on the floor has this form.
+  %% Grey dashed elements are proposed in build B-75.
 
   job[/"Part issue<br/>job order"/]
   recipe[("Master recipe<br/>prompts/recipe")]
   klass[("Rig class pi-coder<br/>pi, coder, adapters, image")]
   fb[/"Feedback<br/>failing cases, bounds"/]
-  ctl["Controller<br/>binds the control recipe"]
-  ready{{"Readiness check"}}:::proposed
-  limits["Wall and token limits"]:::control
-  srv["Studio oMLX · coder<br/>shared, can be busy or down"]
+  ctl[["Controller<br/>binds the control recipe"]]
+  limits[/"Wall and token limits"/]:::operator
+  srv("Studio oMLX · coder<br/>common resource")
+
+  ready[/"Readiness check<br/>server and rig"\]:::proposed
 
   subgraph LC["Line C · odd days"]
     subgraph C1["Position C1 · one session in a fresh container"]
@@ -198,18 +199,20 @@ flowchart TB
     end
   end
 
-  run["Controller builds and runs<br/>the binary on suite and input"]
+  plandoc[/"PLAN.md<br/>generated procedure"/]
+  watch[/"Condition<br/>did the session send a tool call?"\]:::proposed
+  run[["Controller builds and runs<br/>the binary on suite and input"]]
   suite[("Example suite<br/>from V1")]
   check{{"Suite and bounds<br/>in-process inspection"}}:::inspect
   vote{"Vote with<br/>the other lines"}
-  gate["Gate, then<br/>Advent of Code"]
-  rep{{"Repeat once"}}:::proposed
-  fu{{"Follow-up session"}}:::proposed
+  gate{{"Gate, then<br/>Advent of Code"}}:::inspect
+  fu["Follow-up session<br/>once, same workspace"]:::proposed
   drop(["Dropout"]):::exception
   stuck(["Stuck · asks Scott"]):::exception
 
   %% The part's path
   job ==> ctl ==>|"control recipe"| ready ==> plan
+  plan ==> plandoc ==> build
   build ==> run ==> check ==>|"answer"| vote ==>|"agreed answer"| gate
 
   %% Control and information
@@ -218,23 +221,23 @@ flowchart TB
   fb -.-> ctl
   suite -.-> check
   limits -.-> C1
-  C1 -.-|"model calls via the proxy"| srv
+  C1 -.- srv
+  C1 -.-> watch
 
-  %% Exception handling
-  check -.->|"fails"| fu
-  fu -.->|"once, same workspace"| build
-  check -.->|"fails, no follow-up left: rework run, up to 3 a seat"| fb
-  gate -.->|"rejected: new bounds"| fb
+  %% Exception handling; every loop states its bound
   ready -.->|"server unavailable or not ready"| drop
-  C1 -.->|"no tool call"| rep
-  rep -.->|"same prompt, same workspace"| plan
-  rep -.->|"no tool call again: unit fault"| drop
+  watch -.->|"no tool call: repeat once"| plan
+  watch -.->|"no tool call again: unit fault"| drop
   C1 -.->|"no result"| drop
+  check -.->|"fails"| fu
+  fu -.-> build
+  check -.->|"fails, no follow-up left: rework, ≤3 runs a seat"| fb
+  gate -.->|"rejected: new bounds"| fb
   vote -.->|"no agreement, no runs left"| stuck
 
   classDef inspect fill:#e3edf5,stroke:#33658a,color:#111
   classDef exception fill:#fdecea,stroke:#c41c11,color:#8a1208
-  classDef control fill:#fff4d6,stroke:#a77b00,color:#111
+  classDef operator fill:#fff4d6,stroke:#a77b00,color:#111
   classDef proposed fill:#f2f2f2,stroke:#777,stroke-dasharray:5 4,color:#444
 ```
 
@@ -247,7 +250,7 @@ The exception handling on `main`:
 - With no runs left and no agreement, the part is commented stuck once, and Scott decides what happens next.
 - A rejection by Advent of Code becomes a new bound, and the lines rework the part.
 
-B-75 (PR #237) proposes the three grey steps: a readiness check of the rig and its model server before a seat starts, one repeat of a session that sent no tool call, and one follow-up session in the same workspace when the binary fails an example.
+B-75 (PR #237) proposes the three grey elements: a readiness check of the rig and its model server before a seat starts, a condition check that repeats a session once when it sent no tool call, and one follow-up session in the same workspace when the binary fails an example.
 
 A `STOP` file on dev or hasami stops the line. Seven alarm rules on hasami watch spend against each key's budget, slow runs, waiting model back ends, a stopped line and a part with no answer.
 
