@@ -38,7 +38,7 @@ flowchart LR
   classDef external fill:#e8f3e8,stroke:#2e7d32,color:#111
 ```
 
-Advent of Code is the customer: it releases each night's puzzle and input and judges each answer. Scott runs the floor. He gives each night's go, sets the HOLD and STOP files, and approves every change to the recipe. GitHub carries job orders, results and records between the hosts and publishes the code. The model servers are shared services that the factory calls and does not own.
+Advent of Code is the customer: it releases each night's puzzle and input and judges each answer. Scott runs the floor, giving each night's go, setting the HOLD and STOP files, and approving every change to the recipe. GitHub carries job orders, results and records between the hosts and publishes the code. The model servers are shared services that the factory calls and does not own.
 
 ## The floor
 
