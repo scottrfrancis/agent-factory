@@ -5,6 +5,7 @@
 //! - [`thread`]: the build and puzzle issue bodies and the result and verdict comments,
 //!   parsed as data-diode allow lists.
 //! - [`rigs`]: the rig config, `config/rigs.toml`.
+//! - [`graph`]: a line's graph, `config/graphs/<name>.toml`, and the check it must pass.
 //! - [`record`]: the run record's JSONL row, the run directory, the JSONL file
 //!   and the scoreboard.
 //! - [`status`]: the Control Tower's `metrics` and `status.json` writer.
@@ -14,6 +15,7 @@
 pub mod activity;
 pub mod error;
 pub mod floor;
+pub mod graph;
 pub mod mutants;
 pub mod record;
 pub mod rigs;

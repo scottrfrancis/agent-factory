@@ -13,6 +13,14 @@
 //! A rig on BladeRunner14 may also set `units = ["plan", "build"]` (B-71): its seat runs as a plan
 //! unit and then a build unit on the laptop. Any other value, or `units` on any other rig, is an
 //! error. The units are read with [`RigConfig::units`].
+//!
+//! A rig may instead set `graph`, the name of a file in `config/graphs/` (B-78, ADR-0020), in place
+//! of `harness`, `model` and `provider`: its seat runs the graph's sessions. `graph` beside any of
+//! those three, or beside `effort`, `host` or `units`, is an error, and its value is a plain name
+//! of lowercase letters, digits and dashes, so it names a file in that directory and no other.
+//! Such a rig is one of [`RigConfig::rigs`] with an empty harness, model and provider until the
+//! controller reads its graph and fills them from the node it is recorded as; the graph's name is
+//! read with [`RigConfig::graph`].
 
 use std::collections::BTreeMap;
 
@@ -44,6 +52,8 @@ pub struct RigConfig {
     pub hosts: BTreeMap<String, String>,
     /// The units of each rig that names them, by rig name (B-71).
     pub units: BTreeMap<String, Vec<String>>,
+    /// The graph of each rig that names one, by rig name (B-78).
+    pub graphs: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -55,9 +65,14 @@ struct File {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Table {
-    harness: String,
-    model: String,
-    provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    graph: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -86,6 +101,7 @@ impl RigConfig {
         }
         let mut hosts = BTreeMap::new();
         let mut units = BTreeMap::new();
+        let mut graphs = BTreeMap::new();
         let rigs = file
             .rigs
             .into_iter()
@@ -93,7 +109,16 @@ impl RigConfig {
                 if !is_rig_name(&name) {
                     return Err(Error::RigConfig(format!("rig name {name:?} does not match ^[a-z][a-z0-9-]{{0,31}}$")));
                 }
-                let values = [&name, &t.harness, &t.model, &t.provider];
+                if let Some(graph) = &t.graph {
+                    let rig = t.graph_rig(&name, graph)?;
+                    graphs.insert(name, graph.clone());
+                    return Ok(rig);
+                }
+                let session = |v: &Option<String>, key: &str| {
+                    v.clone().ok_or_else(|| Error::RigConfig(format!("rig {name:?} names neither a graph nor its {key}")))
+                };
+                let (harness, model, provider) = (session(&t.harness, "harness")?, session(&t.model, "model")?, session(&t.provider, "provider")?);
+                let values = [&name, &harness, &model, &provider];
                 if values.iter().chain(t.effort.as_ref().iter()).chain(t.host.as_ref().iter()).any(|v| v.trim().is_empty()) {
                     return Err(Error::RigConfig(format!("rig {name:?} has an empty value")));
                 }
@@ -109,10 +134,15 @@ impl RigConfig {
                 if let Some(host) = t.host {
                     hosts.insert(name.clone(), host);
                 }
-                Ok(Rig { name, harness: t.harness, model: t.model, provider: t.provider, effort: t.effort })
+                Ok(Rig { name, harness, model, provider, effort: t.effort })
             })
             .collect::<Result<_, _>>()?;
-        Ok(Self { rigs, hosts, units })
+        Ok(Self { rigs, hosts, units, graphs })
+    }
+
+    /// The graph `rig` runs, a file in `config/graphs/` (B-78); `None` for a one-session rig.
+    pub fn graph(&self, rig: &str) -> Option<&str> {
+        self.graphs.get(rig).map(String::as_str)
     }
 
     /// The host `rig` runs on, when the config names one; `None` for a rig on dev.
@@ -131,10 +161,13 @@ impl RigConfig {
             .rigs
             .iter()
             .map(|r| {
+                let graph = self.graphs.get(&r.name).cloned();
+                let session = |v: &String| graph.is_none().then(|| v.clone());
                 let t = Table {
-                    harness: r.harness.clone(),
-                    model: r.model.clone(),
-                    provider: r.provider.clone(),
+                    harness: session(&r.harness),
+                    model: session(&r.model),
+                    provider: session(&r.provider),
+                    graph,
                     effort: r.effort.clone(),
                     host: self.hosts.get(&r.name).cloned(),
                     units: self.units.get(&r.name).cloned(),
@@ -143,6 +176,41 @@ impl RigConfig {
             })
             .collect();
         toml::to_string(&File { rigs }).expect("a map of string tables always serializes")
+    }
+}
+
+/// Whether `s` may name a graph file: lowercase letters, digits and dashes, so `config/graphs/<s>.toml`
+/// is a file in that directory.
+pub fn is_graph_name(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+impl Table {
+    /// The [`Rig`] of a rig named `name` that runs `graph`, once nothing beside the graph names
+    /// what only a one-session rig may: its harness, model and provider stay empty until the
+    /// controller reads the graph.
+    fn graph_rig(&self, name: &str, graph: &str) -> Result<Rig, Error> {
+        let beside: Vec<&str> = [
+            ("harness", self.harness.is_some()),
+            ("model", self.model.is_some()),
+            ("provider", self.provider.is_some()),
+            ("effort", self.effort.is_some()),
+            ("host", self.host.is_some()),
+            ("units", self.units.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(k, set)| set.then_some(k))
+        .collect();
+        if !beside.is_empty() {
+            return Err(Error::RigConfig(format!(
+                "rig {name:?} sets graph beside {}: a graph names its sessions, on dev",
+                beside.join(", ")
+            )));
+        }
+        if !is_graph_name(graph) {
+            return Err(Error::RigConfig(format!("rig {name:?}: graph {graph:?} is not a name of lowercase letters, digits and dashes")));
+        }
+        Ok(Rig { name: name.to_string(), harness: String::new(), model: String::new(), provider: String::new(), effort: None })
     }
 }
 
@@ -214,5 +282,62 @@ mod tests {
         assert_eq!(text.matches("units").count(), 1, "{text}");
         assert_eq!(RigConfig::parse(&text).unwrap(), c);
         assert!(!RigConfig::parse(HOSTED).unwrap().render().contains("units"));
+    }
+
+    const GRAPHED: &str = "{ rigs = { rig-a = { harness = \"pi\", model = \"coder\", provider = \"litellm\" }, rig-b = { graph = \"b-review\" } } }";
+
+    #[test]
+    fn a_graph_rig_is_a_rig_with_no_session_of_its_own_and_its_graph_by_name() {
+        let c = RigConfig::parse(GRAPHED).unwrap();
+        let b = c.rigs.iter().find(|r| r.name == "rig-b").unwrap();
+        assert_eq!((b.harness.as_str(), b.model.as_str(), b.provider.as_str(), b.effort.as_ref()), ("", "", "", None));
+        assert_eq!(c.graph("rig-b"), Some("b-review"));
+        assert_eq!(c.graph("rig-a"), None);
+        assert_eq!(c.graphs.len(), 1);
+    }
+
+    #[test]
+    fn the_rendered_config_keeps_each_graph_and_no_session_beside_it() {
+        let c = RigConfig::parse(GRAPHED).unwrap();
+        let text = c.render();
+        assert_eq!(text.matches("graph").count(), 1, "{text}");
+        assert_eq!(text.matches("harness").count(), 1, "only rig-a's: {text}");
+        assert_eq!(RigConfig::parse(&text).unwrap(), c);
+        assert!(!RigConfig::parse(DOCUMENT).unwrap().render().contains("graph"));
+    }
+
+    #[test]
+    fn graph_beside_any_key_of_a_session_or_host_is_refused_and_named() {
+        for (extra, key) in [
+            ("harness = \"pi\"", "harness"),
+            ("model = \"m\"", "model"),
+            ("provider = \"p\"", "provider"),
+            ("effort = \"high\"", "effort"),
+            ("host = \"bladerunner\"", "host"),
+        ] {
+            let text = format!("{{ rigs = {{ rig-b = {{ graph = \"b\", {extra} }} }} }}");
+            let e = RigConfig::parse(&text).unwrap_err().to_string();
+            assert!(e.contains("graph") && e.contains(key), "{extra}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_graph_name_is_lowercase_letters_digits_and_dashes() {
+        for ok in ["b", "b-review", "c2", "0"] {
+            assert!(is_graph_name(ok), "{ok}");
+        }
+        for no in ["", " ", "B", "b.toml", "../b", "b/c", "b_c"] {
+            assert!(!is_graph_name(no), "{no}");
+            let text = format!("{{ rigs = {{ rig-b = {{ graph = \"{no}\" }} }} }}");
+            assert!(RigConfig::parse(&text).unwrap_err().to_string().contains("graph"), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn a_rig_without_a_graph_names_the_session_key_it_lacks() {
+        let e = RigConfig::parse("{ rigs = { rig-b = { harness = \"pi\", provider = \"p\" } } }").unwrap_err().to_string();
+        assert!(e.contains("model"), "{e}");
+        let e = RigConfig::parse("{ rigs = { rig-b = { model = \"m\", provider = \"p\" } } }").unwrap_err().to_string();
+        assert!(e.contains("harness"), "{e}");
     }
 }
