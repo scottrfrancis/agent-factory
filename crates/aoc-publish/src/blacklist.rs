@@ -304,6 +304,49 @@ mod tests {
         assert_eq!(r.redact("777\nx &lt; y\n\nz > 1\na1\nb2\nc3\n").0, "[answer]\n[puzzle example removed]\n[input removed]\n[input removed]\n[input removed]\n");
     }
 
+    // In the texts below `\\n` is the two characters backslash and n, as Rust source writes
+    // them in a string literal.
+
+    /// A three-line example block and four input lines.
+    const ESC_PAGE: &str = "<pre><code>left 1\nmid 22\nright 333\n</code></pre>";
+    const ESC_INPUT: &str = "in-1\nin-2\nin-3\nin-4\n";
+
+    #[test]
+    fn a_line_whose_escapes_join_two_example_lines_fails_example_block_without_the_whole_block() {
+        let b = Blacklist::new(&[], &[ESC_PAGE], ESC_INPUT);
+        assert_eq!(b.find(b"pub const E: &str = \"left 1\\nmid 22\";\n"), Some(Check::ExampleBlock));
+        assert_eq!(b.find(b"fn f() {}\n    \"mid 22\\nright 333\\n\",\n"), Some(Check::ExampleBlock));
+        assert!(leaks(&b, "f(\"left 1\\nmid 22\")"));
+        // Text lines with no escape are compared whole, as B-62 says: two of the three pass.
+        assert_eq!(b.find(b"left 1\nmid 22\n"), None);
+        for kept in ["\"left 1\\nright 333\"", "\"mid 22\\nleft 1\"", "\"left 1\\nnone\"", "\"left 1 mid 22\""] {
+            assert_eq!(b.find(kept.as_bytes()), None, "{kept}");
+        }
+    }
+
+    #[test]
+    fn a_line_whose_escapes_join_three_input_lines_fails_input_run_and_two_pass() {
+        let b = Blacklist::new(&[], &[ESC_PAGE], ESC_INPUT);
+        assert_eq!(b.find(b"pub const I: &str = \"in-2\\nin-3\\nin-4\\n\";\n"), Some(Check::InputRun));
+        assert!(leaks(&b, "f(\"in-1\\nin-2\\nin-3\")"));
+        assert_eq!(b.find(b"\"in-1\\nin-2\"\n\"in-4\"\n"), None);
+    }
+
+    #[test]
+    fn an_escaped_example_run_fails_before_an_input_run_and_after_an_answer() {
+        let b = Blacklist::new(&["4001111".into()], &[ESC_PAGE], ESC_INPUT);
+        assert_eq!(b.find(b"\"in-1\\nin-2\\nin-3\"\n\"left 1\\nmid 22\"\n"), Some(Check::ExampleBlock));
+        assert_eq!(b.find(b"\"left 1\\nmid 22\" 4001111\n"), Some(Check::Answer));
+    }
+
+    #[test]
+    fn the_cache_gives_the_black_list_and_the_redactor_the_same_escaped_reading() {
+        let cache = Cache { pages: vec![ESC_PAGE.to_string()], input: ESC_INPUT.into() };
+        let text = "f(\"left 1\\nmid 22\")\ng(\"in-1\\nin-2\\nin-3\")\n";
+        assert_eq!(cache.blacklist(&[]).find(text.as_bytes()), Some(Check::ExampleBlock));
+        assert_eq!(cache.redactor(&[]).redact(text).0, "[puzzle example removed]\n[input removed]\n");
+    }
+
     fn tmp(name: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("b62-blacklist-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
