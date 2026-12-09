@@ -410,6 +410,12 @@ pub(crate) fn key_name(rig: &str) -> String {
     format!("LITELLM_KEY_{}", rig.to_uppercase().replace('-', "_"))
 }
 
+/// The image a dev seat of `harness` runs in, and its version is read in: omp's own image, which
+/// B-55 builds on dev from `images/puzzle-omp` (B-79), and `puzzle_image` for every other harness.
+fn rig_image<'a>(puzzle_image: &'a str, harness: &str) -> &'a str {
+    if harness == "omp" { remote::RIG_IMAGE } else { puzzle_image }
+}
+
 /// The pass's harness versions (B-46): pi's, omp's and Codex's streams carry no version, so
 /// the pass reads `<harness> --version` in the rig's image once per harness, on the
 /// first row that needs it, and shares the answer with every seat's thread. pi prints
@@ -418,9 +424,9 @@ pub(crate) fn key_name(rig: &str) -> String {
 type PassVersions = Mutex<HarnessVersions<Box<dyn FnMut(&str) -> Result<String, String> + Send>>>;
 
 fn pass_versions(cfg: &Config) -> PassVersions {
-    let image = cfg.puzzle_image.clone();
+    let puzzle_image = cfg.puzzle_image.clone();
     Mutex::new(HarnessVersions::new(Box::new(move |harness: &str| {
-        let args = ["run", "--rm", "--network", "none", &image, harness, "--version"];
+        let args = ["run", "--rm", "--network", "none", rig_image(&puzzle_image, harness), harness, "--version"];
         let out = std::process::Command::new("docker")
             .args(args)
             .stdin(std::process::Stdio::null())
@@ -1203,7 +1209,7 @@ impl Part<'_> {
                 s.spawn(move || {
                     let spec = RunSpec {
                         name: seat.name.clone(),
-                        image: cfg.puzzle_image.clone(),
+                        image: rig_image(&cfg.puzzle_image, &seat.rig.harness).into(),
                         rig: seat.rig.clone(),
                         workspace: seat.ws.clone(),
                         puzzle_dir: Some(seat.puzzle.clone()),
