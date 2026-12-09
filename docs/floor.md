@@ -10,13 +10,161 @@ tags: [agent-factory, floor, lines, isa-88]
 
 # The factory floor
 
-This page describes how the factory runs a puzzle part: the hosts, the lines and their units, the path one part takes, and the rules that decide when an answer leaves the floor. [`plan.md`](plan.md) specifies each component, and the ADRs in [`decisions/`](decisions/) record why it is built that way. The terms follow ISA-88, the batch control standard, as the last section maps them.
+This page describes how the factory runs a puzzle part. It zooms in a level at a time, as a C4 model does: the factory in its context, the floor and its lines, one line, and the hosts the floor runs on. [`plan.md`](plan.md) specifies each component, and the ADRs in [`decisions/`](decisions/) record why it is built that way. The terms follow ISA-88, the batch control standard, as the last section maps them. The diagrams are Mermaid: edit their text in this file, and VS Code's Markdown preview and GitHub redraw them.
+
+## The factory in its context
+
+```mermaid
+flowchart LR
+  %% The factory in its context. Thick arrows carry the part; dotted arrows carry control and information.
+
+  aoc(["Advent of Code<br/>customer"]):::external
+  scott(["Scott<br/>operator"]):::control
+  factory["Agent factory<br/>several lines solve each part,<br/>two must agree before it ships"]
+  gh[("GitHub<br/>issue thread, data repo, public repo")]
+  models["Model servers<br/>Anthropic, Ollama cloud,<br/>Studio, BladeRunner14"]
+  readers(["Readers<br/>public repo, blog"])
+
+  aoc ==>|"puzzle, input"| factory
+  factory ==>|"answer"| aoc
+  aoc -.->|"verdict"| factory
+  scott -.->|"go, HOLD, STOP, recipe changes"| factory
+  factory -.->|"alarms, stuck parts"| scott
+  factory <-.->|"job orders, results, records"| gh
+  factory -.-|"model calls"| models
+  gh ==>|"code, plans, scoreboard"| readers
+
+  classDef control fill:#fff4d6,stroke:#a77b00,color:#111
+  classDef external fill:#e8f3e8,stroke:#2e7d32,color:#111
+```
+
+Advent of Code is the customer: it releases each night's puzzle and input and judges each answer. Scott runs the floor. He gives each night's go, sets the HOLD and STOP files, and approves every change to the recipe. GitHub carries job orders, results and records between the hosts and publishes the code. The model servers are shared services that the factory calls and does not own.
 
 ## The floor
 
-![The factory floor across five hosts. A part enters along the top, runs on the live units in dev's process cell, and leaves along the bottom through the vote, the gate and Advent of Code's answer check. A rejection comes back to the units as rework.](figures/floor.svg)
+```mermaid
+flowchart TB
+  %% Thick arrows carry the part. Dotted arrows carry control and information.
+  %% A dotted arrow back up a line is rework. Dashed boxes are hosts.
 
-A part goes out along the top of the drawing and comes back along the bottom:
+  unlock(["Advent of Code<br/>puzzle unlocks 21:00 PT"]):::external
+  intake["Intake · hasami<br/>fetch once, cache"]
+
+  subgraph DEV["dev.local"]
+    scott(["Scott · operator"]):::control
+    hold["HOLD file<br/>allocation"]:::control
+    stop["STOP file<br/>andon"]:::control
+    recipe[("Master recipe<br/>prompts/recipe")]
+    parser{{"Parser<br/>receiving inspection"}}:::inspect
+    ctl["Controller · batch manager<br/>binds control recipes"]
+
+    subgraph LV["Validator line"]
+      v1["V1<br/>Claude Code · Sonnet 5.5"] ==> suite[("Example suite")]
+    end
+
+    subgraph LINES["Lines on the floor"]
+      subgraph LA["Line A · nightly"]
+        a1["A1<br/>Claude Code · Opus 5.5"] ==> aq{{"suite, bounds"}}:::inspect
+      end
+      subgraph LB["Line B · nightly"]
+        b1["B1<br/>pi · Opus 5.5"] ==> bq{{"suite, bounds"}}:::inspect
+      end
+      subgraph LC["Line C · odd days"]
+        c1["C1<br/>pi · coder"] ==> cq{{"suite, bounds"}}:::inspect
+      end
+      subgraph LD["Line D · even days"]
+        d1["D1<br/>Claude Code · coder"] ==> dq{{"suite, bounds"}}:::inspect
+      end
+      subgraph LE["Line E · nightly"]
+        e1["E1<br/>pi · Kimi K3"] ==> eq{{"suite, bounds"}}:::inspect
+      end
+      subgraph LF["Line F · nightly"]
+        f1["F1<br/>Codex · GLM-5.4"] ==> fq{{"suite, bounds"}}:::inspect
+      end
+    end
+
+    vote{"Vote<br/>two lines agree in bounds;<br/>two models if the suite is empty"}
+    stuck(["Stuck · asks Scott"]):::exception
+    explain["Explainer · Fable 5.2<br/>process audit"]
+  end
+
+  gate{{"Gate · hasami<br/>rebuild, final inspection"}}:::inspect
+  answer{{"Advent of Code<br/>answer check"}}:::external
+  data[("Data repo · GitHub<br/>crates, run records")]
+  publish["Publish · hasami 21:40<br/>black list, redaction"]
+  public[("Public repo · GitHub")]
+  alarms["Alarms · hasami<br/>7 rules, post to Scott"]:::control
+
+  subgraph SRV["Model servers · shared, can be busy or down"]
+    proxy["LiteLLM proxy · dev.local<br/>the only exit"]
+    anth["Anthropic<br/>A1, B1, V1, explainer"]
+    omlx["Studio oMLX · coder<br/>C1 or D1"]
+    oll["Ollama cloud via dev-ai<br/>E1, F1"]
+  end
+
+  subgraph BR["BladeRunner14"]
+    subgraph LG["Line G · make-ups and evals"]
+      g1["G1<br/>omp · Qwen3.6<br/>plan, then build"] ==> gq{{"suite, bounds"}}:::inspect
+    end
+    llama["llama.cpp · Qwen3.6"]
+  end
+
+  %% The part's path; GitHub issues carry it between hosts
+  unlock ==> intake ==>|"part issue: job order"| parser ==> ctl
+  ctl ==> v1
+  ctl ==> a1 & b1 & c1 & d1 & e1 & f1
+  aq & bq & cq & dq & eq & fq ==> vote
+  vote ==>|"result comment"| gate ==>|"submit"| answer
+  answer ==>|"accepted: merge crates; part 1 opens part 2"| data
+  data ==> publish ==> public
+
+  %% Rework inside each line, up to three runs a seat
+  aq -.-> a1
+  bq -.-> b1
+  cq -.-> c1
+  dq -.-> d1
+  eq -.-> e1
+  fq -.-> f1
+
+  %% Control and information
+  scott -.->|"go"| ctl
+  scott -.-> hold & stop
+  hold -.-> ctl
+  stop -.-> ctl
+  recipe -.-> ctl
+  suite -.-> LINES
+  answer -.->|"rejected: bounds, rework round"| LINES
+  vote -.->|"no agreement, no runs left"| stuck
+  vote -.->|"every line ended: plans, crates"| explain
+  explain ==> data
+  ctl -.->|"metrics"| alarms
+  ctl -.->|"make-ups after the floor"| LG
+  gq ==>|"run records"| data
+
+  %% Model calls
+  LINES -.- proxy
+  v1 -.- proxy
+  explain -.- proxy
+  proxy -.- anth & omlx & oll
+  g1 -.- llama
+
+  classDef inspect fill:#e3edf5,stroke:#33658a,color:#111
+  classDef exception fill:#fdecea,stroke:#c41c11,color:#8a1208
+  classDef control fill:#fff4d6,stroke:#a77b00,color:#111
+  classDef external fill:#e8f3e8,stroke:#2e7d32,color:#111
+  style DEV fill:none,stroke:#777,stroke-dasharray:6 4
+  style SRV fill:none,stroke:#777,stroke-dasharray:6 4
+  style BR fill:none,stroke:#777,stroke-dasharray:6 4
+```
+
+How to read the diagrams:
+
+- Thick arrows carry the part: its job order, the crates and the answer.
+- Dotted arrows carry control and information: recipes, the suite, feedback, metrics and model calls. A dotted arrow back up a line is rework.
+- Hexagons are inspections and the diamond is the vote. Amber boxes are Scott's controls, red boxes are exceptions, and dashed boxes are hosts.
+- Grey dashed boxes, in the line diagram, are proposed in B-75 (PR #237).
+
+A part moves down the drawing:
 
 1. Advent of Code unlocks a puzzle at 21:00 Pacific. Intake on hasami fetches the page and the input once, caches them, and opens an issue for the part in the private data repo. That issue is the part's job order.
 2. The controller on dev polls the issue thread and parses each issue (receiving inspection). It starts a seat for the validator unit and one for each line that the HOLD file does not hold.
@@ -28,7 +176,84 @@ A part goes out along the top of the drawing and comes back along the bottom:
 
 Each night runs under Scott's go. A day driver on dev calls intake and the gate over ssh, and the controller's timer picks up the issues. After the floor, each held line reruns the day's parts on its own, so its results still reach the publish set. The explainer audits each line's plan against its code and writes the day's chapter. At 21:40 the next night, the publish job on hasami sends every line's code, its redacted design files, the run records without answers and the scoreboard through the publish filter, and opens a pull request in this repo, which is merged after an independent leak scan.
 
+## One line
+
+```mermaid
+flowchart TB
+  %% One line, one part. Line C is the example; every line on the floor has this shape.
+  %% Grey dashed boxes are proposed in B-75 (PR #237).
+
+  job[/"Part issue<br/>job order"/]
+  recipe[("Master recipe<br/>prompts/recipe")]
+  klass[("Rig class pi-coder<br/>pi, coder, adapters, image")]
+  fb[/"Feedback<br/>failing cases, bounds"/]
+  ctl["Controller<br/>binds the control recipe"]
+  ready{{"Readiness check"}}:::proposed
+  limits["Wall and token limits"]:::control
+  srv["Studio oMLX · coder<br/>shared, can be busy or down"]
+
+  subgraph LC["Line C · odd days"]
+    subgraph C1["Position C1 · one session in a fresh container"]
+      plan["Plan<br/>writes PLAN.md"] ==> build["Build<br/>tests first, then code"]
+    end
+  end
+
+  run["Controller builds and runs<br/>the binary on suite and input"]
+  suite[("Example suite<br/>from V1")]
+  check{{"Suite and bounds<br/>in-process inspection"}}:::inspect
+  vote{"Vote with<br/>the other lines"}
+  gate["Gate, then<br/>Advent of Code"]
+  rep{{"Repeat once"}}:::proposed
+  fu{{"Follow-up session"}}:::proposed
+  drop(["Dropout"]):::exception
+  stuck(["Stuck · asks Scott"]):::exception
+
+  %% The part's path
+  job ==> ctl ==>|"control recipe"| ready ==> plan
+  build ==> run ==> check ==>|"answer"| vote ==>|"agreed answer"| gate
+
+  %% Control and information
+  recipe -.-> ctl
+  klass -.-> ctl
+  fb -.-> ctl
+  suite -.-> check
+  limits -.-> C1
+  C1 -.-|"model calls via the proxy"| srv
+
+  %% Exception handling
+  check -.->|"fails"| fu
+  fu -.->|"once, same workspace"| build
+  check -.->|"fails, no follow-up left: rework run, up to 3 a seat"| fb
+  gate -.->|"rejected: new bounds"| fb
+  ready -.->|"server unavailable or not ready"| drop
+  C1 -.->|"no tool call"| rep
+  rep -.->|"same prompt, same workspace"| plan
+  rep -.->|"no tool call again: unit fault"| drop
+  C1 -.->|"no result"| drop
+  vote -.->|"no agreement, no runs left"| stuck
+
+  classDef inspect fill:#e3edf5,stroke:#33658a,color:#111
+  classDef exception fill:#fdecea,stroke:#c41c11,color:#8a1208
+  classDef control fill:#fff4d6,stroke:#a77b00,color:#111
+  classDef proposed fill:#f2f2f2,stroke:#777,stroke-dasharray:5 4,color:#444
+```
+
+Line C is the example, and every line has this shape. A run is one seat: one rig at one position carrying out one control recipe for one part. The plan and build operations happen inside one harness session, and the controller sees only what that session leaves in the workspace. Each seat has a wall limit, 45 minutes a part by default (`AF_PART_SECONDS`), and a token budget. A seat stopped at its wall limit is still built and checked (B-74).
+
+The exception handling on `main`:
+
+- A failed case sends the line back as rework with its failing cases in the prompt, up to three runs a seat.
+- A session that never started, or whose host went away, is a dropout.
+- With no runs left and no agreement, the part is commented stuck once, and Scott decides what happens next.
+- A rejection by Advent of Code becomes a new bound, and the lines rework the part.
+
+B-75 (PR #237) proposes the three grey steps: a readiness check of the rig and its model server before a seat starts, one repeat of a session that sent no tool call, and one follow-up session in the same workspace when the binary fails an example.
+
+A `STOP` file on dev or hasami stops the line. Seven alarm rules on hasami watch spend against each key's budget, slow runs, waiting model back ends, a stopped line and a part with no answer.
+
 ## Hosts
+
+![The deployment view: Advent of Code, hasami, GitHub, dev.local, the model back ends and BladeRunner14 drawn as zones, with the part's path across them.](figures/hosts.svg)
 
 | Host | Role | What runs there |
 | --- | --- | --- |
@@ -54,21 +279,6 @@ Each night runs under Scott's go. A day driver on dev calls intake and the gate 
 | Validator | Claude Code, Sonnet 5.5 | Anthropic | every part |
 
 The lines are set up as comparisons. Two harnesses share each of two models: Claude Code and pi on Opus 5.5 (A and B), and on `coder` (D and C). One harness, pi, runs on three models (B, C and E). C and D share Studio's `coder`, which serves one line at a time, so they alternate nights and the resting line makes up the day after the floor ([ADR-0018](decisions/ADR-0018-lines-c-and-d-alternate-on-coder.md)). `config/rigs.toml` names each line's unit, and `config/publish.toml` names the lines that are published. A line that drops out of a part keeps its row as a dropout, and nothing backfills it.
-
-## One run
-
-![One run on one unit: the control recipe, a harness session with the plan and build operations, the suite and bounds, the vote, and the gate. Red paths are the exceptions: dropout, rework, stuck, and a rejection that comes back as rework.](figures/run.svg)
-
-A run is one seat: one unit carrying out one control recipe for one part. The plan and build operations happen inside one harness session, and the controller sees only what that session leaves in the workspace. Each seat has a wall limit, 45 minutes a part by default (`AF_PART_SECONDS`), and a token budget. A seat stopped at its wall limit is still built and checked (B-74).
-
-The red paths are the exception handling:
-
-- A failed case sends the line back as rework with its failing cases in the prompt, up to three runs a seat.
-- A session that never started, or whose host went away, is a dropout.
-- With no runs left and no agreement, the part is commented stuck once, and Scott decides what happens next.
-- A rejection by Advent of Code becomes a new bound, and the lines rework the part.
-
-A `STOP` file on dev or hasami stops the line. Seven alarm rules on hasami watch spend against each key's budget, slow runs, waiting model back ends, a stopped line and a part with no answer.
 
 ## The approach
 
