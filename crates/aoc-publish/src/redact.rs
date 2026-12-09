@@ -29,6 +29,17 @@
 //! leave. B-62's check of a whole example block is the example rule applied
 //! to the whole block, so the gate repeats it, except for a block of under
 //! eight characters, which the rule lets through.
+//!
+//! Since B-77, a line that holds the two characters `\n` is also read as the
+//! pieces it splits into at each such escape, each trimmed, by
+//! [`escaped_run`], so an example or input written in one string is found.
+//! Pieces holding an example run, by the example rule above, or three
+//! consecutive non-blank input lines make the whole line
+//! `[puzzle example removed]` or `[input removed]`, in the same order of
+//! markers, and an example line found this way joins the example runs it
+//! touches. The scrub and the gate read every line through the same rules,
+//! and the black list's check of code reads it through [`escaped_run`] too.
+//! A line with no `\n` is one piece, and the pieces add nothing to it.
 
 use std::collections::HashSet;
 
@@ -180,20 +191,39 @@ impl Redactor {
         self.line_marks(&lines).into_iter().flatten().next()
     }
 
-    /// The marker each line takes from the line rules, if any.
+    /// The marker each line takes from the line rules, if any: the first
+    /// marker that a rule finds in the lines, or that [`escaped_run`] finds
+    /// in the line's pieces.
     fn line_marks(&self, lines: &[&str]) -> Vec<Option<Marker>> {
         let lines: Vec<&str> = lines.iter().map(|l| l.trim()).collect();
-        let example = example_lines(&lines, &self.examples);
-        let input = input_lines(&lines, &self.input, &self.input_spans);
-        let prose = prose_lines(&lines, &self.prose);
+        let rules = [
+            (example_lines(&lines, &self.examples), Marker::Example),
+            (input_lines(&lines, &self.input, &self.input_spans), Marker::Input),
+            (prose_lines(&lines, &self.prose), Marker::Prose),
+        ];
         (0..lines.len())
             .map(|i| {
-                [(example[i], Marker::Example), (input[i], Marker::Input), (prose[i], Marker::Prose)]
-                    .into_iter()
-                    .find_map(|(hit, m)| hit.then_some(m))
+                let escaped = escaped_run(lines[i], &self.examples, &self.input);
+                rules.iter().find_map(|(hits, m)| (hits[i] || escaped == Some(*m)).then_some(*m))
             })
             .collect()
     }
+}
+
+/// The run `line` holds when it is read as the pieces it splits into at
+/// each `\n` escape, the two characters backslash and n, each piece trimmed
+/// and compared as a text line is: [`Marker::Example`] for an example run
+/// in the pieces, as [`example_lines`] finds one, else [`Marker::Input`] for
+/// [`INPUT_RUN`] consecutive pieces holding consecutive non-blank lines of
+/// `input`. A line with no escape is one piece and holds no run. The
+/// redactor's scrub and gate and the black list's check of code all read a
+/// line through this one function.
+pub(crate) fn escaped_run(line: &str, examples: &[Vec<String>], input: &[String]) -> Option<Marker> {
+    let pieces: Vec<&str> = line.split("\\n").map(str::trim).collect();
+    if example_lines(&pieces, examples).contains(&true) {
+        return Some(Marker::Example);
+    }
+    input_run_lines(&pieces, input).contains(&true).then_some(Marker::Input)
 }
 
 /// A line without its terminator, `\n` or `\r\n`.
@@ -271,7 +301,14 @@ fn example_lines(lines: &[&str], blocks: &[Vec<String>]) -> Vec<bool> {
 /// Which `lines` hold [`INPUT_CHARS`] characters of an input line, or lie
 /// in a run holding [`INPUT_RUN`] consecutive non-blank input lines.
 fn input_lines(lines: &[&str], input: &[String], spans_: &HashSet<String>) -> Vec<bool> {
-    let mut hit: Vec<bool> = lines.iter().map(|l| spans(l, INPUT_CHARS).any(|s| spans_.contains(s))).collect();
+    let runs = input_run_lines(lines, input);
+    lines.iter().zip(runs).map(|(l, run)| run || spans(l, INPUT_CHARS).any(|s| spans_.contains(s))).collect()
+}
+
+/// Which `lines` lie in a run holding [`INPUT_RUN`] consecutive non-blank
+/// input lines.
+fn input_run_lines(lines: &[&str], input: &[String]) -> Vec<bool> {
+    let mut hit = vec![false; lines.len()];
     let runs: Vec<&[String]> = input.windows(INPUT_RUN).filter(|run| run.iter().all(|l| !l.is_empty())).collect();
     for start in 0..lines.len().saturating_sub(INPUT_RUN - 1) {
         let here = &lines[start..start + INPUT_RUN];
@@ -562,6 +599,79 @@ mod tests {
         // A marker that a rule would find again fails the gate.
         let odd = Redactor::new(&["answer".into()], &[], "");
         assert_eq!(odd.find(&odd.redact("an answer\n").0), Some(Marker::Answer));
+    }
+
+    // In the texts below `\\n` is the two characters backslash and n, as a string literal in
+    // a design file writes them.
+
+    #[test]
+    fn a_line_whose_escapes_join_example_lines_is_replaced_whole_by_one_marker() {
+        assert_eq!(red("Start\n- `f(\"ex-one 11\\nex-two 22\")`\nEnd\n"), "Start\n[puzzle example removed]\nEnd\n");
+        assert_eq!(counts("f(\"ex-one 11\\nex-two 22\\nex-three 33\")\n"), [0, 1, 0, 0]);
+        // abcd and efgh are eight characters; the answer in the replaced line is not counted.
+        assert_eq!(red("x(\"abcd\\nefgh\") 7001234\r\nEnd"), "[puzzle example removed]\r\nEnd");
+        assert_eq!(counts("x(\"abcd\\nefgh\") 7001234\n"), [0, 1, 0, 0]);
+    }
+
+    #[test]
+    fn a_line_whose_escapes_join_three_input_lines_is_replaced_whole_by_one_marker() {
+        assert_eq!(red("a\nrun(\"qzx 4401\\nwvu 7720\\nrtp 1183\")\nb\n"), "a\n[input removed]\nb\n");
+        assert_eq!(counts("run(\"qzx 4401\\nwvu 7720\\nrtp 1183\")\n"), [0, 0, 1, 0]);
+    }
+
+    #[test]
+    fn a_line_whose_pieces_hold_no_run_is_kept_and_a_line_with_no_escape_is_one_piece() {
+        for text in [
+            "f(\"ex-one 11\\nnothing\")\n",
+            "f(\"ex-two 22\\nex-one 11\")\n",
+            "f(\"ex-one 11\\nother\\nex-two 22\")\n",
+            // efgh and ijk are seven characters.
+            "f(\"efgh\\nijk\")\n",
+            "f(\"qzx 4401\\nwvu 7720\")\n",
+            // The input's blank line ends every run.
+            "f(\"wvu 7720\\nrtp 1183\\n\\nmnb 9056\")\n",
+            "ex-one 11 ex-two 22\n",
+            "qzx 4401 wvu 7720 rtp 1183\n",
+        ] {
+            assert_eq!(red(text), text, "{text:?}");
+            assert_eq!(r().find(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn each_piece_is_trimmed_so_a_piece_of_spaces_matches_a_blank_example_line() {
+        let r = Redactor::new(&[], &["<article><pre><code>left 1\n\nright 2\n</code></pre></article>"], "");
+        assert_eq!(r.redact("f(\"left 1\\n   \\nright 2\")\n").0, "[puzzle example removed]\n");
+        assert_eq!(r.redact("f(\"left 1\\n  x  \\nright 2\")\n").0, "f(\"left 1\\n  x  \\nright 2\")\n");
+    }
+
+    #[test]
+    fn a_line_whose_pieces_hold_a_run_takes_the_first_marker_of_example_input_and_prose() {
+        // The line holds 24 characters of an input line; its pieces hold an example run.
+        assert_eq!(counts("kjhgfdsa-long-input-row-0123456789-zyx ex-one 11\\nex-two 22\n"), [0, 1, 0, 0]);
+        // The pieces hold an example run and an input run.
+        assert_eq!(counts("f(\"ex-one 11\\nex-two 22\\nqzx 4401\\nwvu 7720\\nrtp 1183\")\n"), [0, 1, 0, 0]);
+        // The line holds twelve words of prose; its pieces hold an input run.
+        let prose = "the quick brown fox jumps over the lazy dog while the cat qzx 4401\\nwvu 7720\\nrtp 1183\n";
+        assert_eq!(red(prose), "[input removed]\n");
+    }
+
+    #[test]
+    fn example_runs_in_pieces_and_across_lines_that_touch_become_one_marker() {
+        assert_eq!(red("ex-one 11\nex-two 22\nf(\"abcd\\nefgh\")\nEnd\n"), "[puzzle example removed]\nEnd\n");
+        assert_eq!(counts("ex-one 11\nex-two 22\nf(\"abcd\\nefgh\")\n"), [0, 1, 0, 0]);
+    }
+
+    #[test]
+    fn the_gate_reads_a_line_at_its_escapes_as_the_scrub_does() {
+        let raw = [
+            ("f(\"ex-one 11\\nex-two 22\")\n", Marker::Example),
+            ("f(\"qzx 4401\\nwvu 7720\\nrtp 1183\")\n", Marker::Input),
+        ];
+        for (text, marker) in raw {
+            assert_eq!(r().find(text), Some(marker), "{text:?}");
+            assert_eq!(r().find(&r().redact(text).0), None, "{text:?}");
+        }
     }
 
     #[test]
