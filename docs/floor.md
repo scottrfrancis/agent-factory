@@ -88,7 +88,7 @@ The factory's parts carry ISA-88 and ISA-95 names, with inspection terms from 21
 
 | Term | Source | On this floor |
 | --- | --- | --- |
-| Unit | ISA-88 | A rig: an agent (harness, model and environment) with its harness and model adapters. |
+| Unit, work unit, machine | ISA-88, ISA-95, plain usage | A rig: an agent (harness, model and environment) with its harness and model adapters. The four words name one thing (Scott, 2026-12-09). |
 | Process cell, line | ISA-88, ISA-95 | The units a run passes through. Every line is one unit. |
 | Master recipe | ISA-88 | `prompts/recipe/`, the same bytes for every line on a part. |
 | Control recipe | ISA-88 | The recipe bound to one unit's adapters and the part's user prompt. |
@@ -103,4 +103,4 @@ The factory's parts carry ISA-88 and ISA-95 names, with inspection terms from 21
 | Process audit | quality auditing | The explainer. |
 | Andon | lean | The `STOP` file. |
 
-`plan.md`'s glossary still treats rig and line as one term. Aligning it with this table is an open proposal.
+`plan.md`'s glossary still treats rig and line as one term, and defines a machine as a harness and a model. Aligning it with this table is an open proposal.
