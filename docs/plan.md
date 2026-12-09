@@ -253,6 +253,8 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-72 | A part 2 answer equal to the day's accepted part 1 answer is treated as rejected | [Controller](#controller) | B-70 | |
 | B-73 | `puzzle.md` without the input link, and without emphasis around inline code | [Controller](#controller) | B-72 | |
 | B-74 | A seat stopped at its wall limit is built, run and checked, its row marked `after_wall` | [Controller](#controller) | B-73 | |
+| B-78 | A line on dev can hold positions in series, plan, build and an optional review, each a rig of its own, with hand-offs through the workspace | [Lines with several positions](#lines-with-several-positions) | B-74 | |
+| B-79 | omp runs on dev in the Docker runner, with the proxy as its only provider | [Lines with several positions](#lines-with-several-positions) | B-78 | |
 
 B-10 is configuration, so its tests are smoke checks on hasami.
 
@@ -852,16 +854,48 @@ Every rig that joins late also runs the earlier days, so each rig ends with the 
 
 Three additions bring in the coordination work single puzzles lack: the shared `common` crate that rigs reuse and extend across the days, part 2 handled as a change request against the rig's part 1 code, and the team-versus-solo comparison in week 2.
 
-A line can grow into several cells, each with its own machine and setup (Scott, 2026-12-05). In `config/rigs.toml` such a line lists its cells in routing order:
+### Lines with several positions
+
+B-78 lets a line on dev hold several positions in series, each a rig of its own (Scott, 2026-12-09), for experiments with hand-offs between rigs: "id rather start building some graph variations and handoffs between rigs as an experiment than repeat the flow we have with new puzzles... we'll learn more this way". The live floor is paused from day 10 while the experiments run, and they run as reruns of days 1 to 9 (B-56), so nothing reaches AoC. The first two lines plan, build and review. Scott chose the planners and builders, and asked for reviewers from rig classes the factory has not run before:
+
+| Position | Operation | Line B | Line C |
+| --- | --- | --- | --- |
+| 1 | plan | omp, Opus 5.5 | pi, `coder` |
+| 2 | build | omp, Haiku 5.5 | pi, `workhorse` |
+| 3 | review | Codex, Kimi K3 | Claude Code, GLM-5.4 |
+
+A rig on dev may set `positions` in `config/rigs.toml`, a list of tables in routing order, each with `op`, `harness`, `model` and `provider`:
 
 ```toml
-rig-g = { cells = [
-  { op = "plan",  harness = "claude-code", model = "claude-opus-5-5", provider = "anthropic" },
-  { op = "build", harness = "pi",          model = "coder",           provider = "litellm" },
+rig-b = { positions = [
+  { op = "plan",   harness = "omp",         model = "claude-opus-5-5",  provider = "anthropic" },
+  { op = "build",  harness = "omp",         model = "claude-haiku-5-5", provider = "anthropic" },
+  { op = "review", harness = "codex",       model = "kimi-k3",          provider = "litellm" },
+] }
+rig-c = { positions = [
+  { op = "plan",   harness = "pi",          model = "coder",            provider = "litellm" },
+  { op = "build",  harness = "pi",          model = "workhorse",        provider = "litellm" },
+  { op = "review", harness = "claude-code", model = "glm-5.4",          provider = "litellm" },
 ] }
 ```
 
-The plan cell receives the recipe's plan half and writes `PLAN.md`. The build cell receives the build half with that `PLAN.md` and builds from it. The record keeps each cell's cycle time and cost, and the explainer's plan check measures the hand-off: how often the builder departed from the plan and which gaps it had to fill. The comparison can then ask whether a premium planner feeding a cheap builder beats a single premium cell on yield per dollar. Multi-cell lines are proposed, not specified.
+The ops run in the order `plan`, `build`, `review`, with exactly one plan and one build and an optional review. A rig with `positions` sets no `harness` or `model` of its own. Another op, a repeated or missing plan or build, positions out of order, `positions` on a rig with a `host`, or `positions` beside `units` (B-71) make the file invalid. A position's name is its line's letter and its place in the list, B1 to B3. Each position needs its model's adapter, its harness's adapter, the recipe's part for its op as `prompts/recipe/<op>.md`, and its harness's user prompt for its op as `prompts/user/<harness>-<op>.md`. A missing file makes the configuration invalid. Every position uses the line's proxy key, so the line's budget covers all of its positions.
+
+A seat of such a line runs its positions in order, each as its own session in a fresh container on the seat's workspace, with its own harness, model, adapters and user prompt, and the recipe's part for its op as `AGENTS.md` and `CLAUDE.md`. The hand-offs follow B-71:
+
+- When the plan position ends, the controller keeps `PLAN.md` and `TESTS.md` and puts every other path in the workspace back as it was, so the plan is the only thing that crosses. Without `PLAN.md` the seat ends with no answer and its record says `no plan`.
+- The build position builds from `PLAN.md` as a one-position seat builds.
+- The review position gets the workspace as the build left it. When it ends, the controller keeps `REVIEW.md` and puts every other path back, so a reviewer cannot change the crate. If the first line of `REVIEW.md` is `verdict: changes`, the build position runs once more on the same workspace, with its build user prompt and a `{feedback}` of `A reviewer read your build against PLAN.md and wrote REVIEW.md in /work. Address each finding there, then stop.` Any other first line, or no `REVIEW.md`, runs no second build. The review loop runs at most once a run.
+
+The seat is then checked as any seat is: its crate built, the binary run on the suite and the input, and the answer checked against the bounds. A rework run with failing cases, or a round after a rejection, starts at the build position with `PLAN.md` and `TESTS.md` from the seat's first run, and runs the review after it. The plan position runs once a seat. The positions share the seat's wall limit and token budget: each position starts with whatever the seat has left, and a position that reaches the limit ends the seat as a one-position seat would.
+
+The seat keeps one row in the run record. Its `harness` and `model` are the build position's, and it gains `positions`, a list with each position's name, op, harness, model, start, end, wall seconds, tokens, tool calls and cost, and `review`, one of `pass`, `changes` or `none`, with `rebuilt` true when the build ran a second time. The seat's counters are the sums over its positions. For the vote's rule that an empty suite needs two models (B-70), a line with positions counts as its build position's model. The dashboard shows the line as one rig, as now.
+
+B-79 runs omp on dev. The Docker runner gains omp as a third harness beside Claude Code, pi and Codex, in the `af-puzzle:omp` image that B-55 builds on dev, with the proxy as its only provider. The runner writes omp's `agent/models.yml` into the mounted `/home/rig/.omp` declaring one OpenAI-compatible provider at the proxy, with the line's key and the position's model, and starts omp headless with the arguments the remote runner uses (B-55). The stream reader that counts omp's turns, tool calls and tokens on the laptop counts them on dev.
+
+Before the first experiment run, the run record and the run directories on dev are copied to `~/af/archive/baseline-2026-12-09/`, and the data repo's `main` is tagged `baseline-2026-12-09`, so the single-rig results stay as they were for comparison (Scott, 2026-12-09: "save the previous data for comparison later"). The experiment reruns each part of days 1 to 9 on lines B and C, three runs a line and part, with `aoc-intake rerun DD P rig-b rig-c`.
+
+Tests for B-78 cover `config/rigs.toml` accepting lines B and C as above, and refusing an unknown op, a missing or repeated plan or build, positions out of order, `positions` with a `host` or with `units`, `harness` or `model` beside `positions`, and a position whose recipe part, user prompt or adapters are missing; a seat running its positions in order, each container with its own harness, model, adapters, `AGENTS.md` from its op's recipe part and its op's user prompt, and the line's key; a plan position's added file deleted and changed file put back with `PLAN.md` and `TESTS.md` kept, and a seat with no `PLAN.md` ending `no plan` with no build run; a reviewer's change to the crate put back with `REVIEW.md` kept; `verdict: changes` running the build once more with the feedback above, and `verdict: pass`, another first line and no `REVIEW.md` running it no more; a rework run starting at the build position with the first run's `PLAN.md` and running the review after it; positions sharing the seat's wall limit and token budget; the row's `positions`, `review`, `rebuilt` and summed counters, with the build position's harness and model; and the vote counting such a line as its build position's model. Tests for B-79 cover the omp argv, environment and `models.yml` for a dev seat with the proxy as its only provider and no other secret, and a recorded omp stream counted for turns, tool calls and tokens.
 
 ## Containment
 
