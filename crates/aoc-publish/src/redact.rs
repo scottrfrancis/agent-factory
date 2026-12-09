@@ -29,6 +29,17 @@
 //! leave. B-62's check of a whole example block is the example rule applied
 //! to the whole block, so the gate repeats it, except for a block of under
 //! eight characters, which the rule lets through.
+//!
+//! Since B-77, a line that holds the two characters `\n` is also read as the
+//! pieces it splits into at each such escape, each trimmed, by
+//! [`escaped_run`], so an example or input written in one string is found.
+//! Pieces holding an example run, by the example rule above, or three
+//! consecutive non-blank input lines make the whole line
+//! `[puzzle example removed]` or `[input removed]`, in the same order of
+//! markers, and an example line found this way joins the example runs it
+//! touches. The scrub and the gate read every line through the same rules,
+//! and the black list's check of code reads it through [`escaped_run`] too.
+//! A line with no `\n` is one piece, and the pieces add nothing to it.
 
 use std::collections::HashSet;
 
@@ -180,20 +191,39 @@ impl Redactor {
         self.line_marks(&lines).into_iter().flatten().next()
     }
 
-    /// The marker each line takes from the line rules, if any.
+    /// The marker each line takes from the line rules, if any: the first
+    /// marker that a rule finds in the lines, or that [`escaped_run`] finds
+    /// in the line's pieces.
     fn line_marks(&self, lines: &[&str]) -> Vec<Option<Marker>> {
         let lines: Vec<&str> = lines.iter().map(|l| l.trim()).collect();
-        let example = example_lines(&lines, &self.examples);
-        let input = input_lines(&lines, &self.input, &self.input_spans);
-        let prose = prose_lines(&lines, &self.prose);
+        let rules = [
+            (example_lines(&lines, &self.examples), Marker::Example),
+            (input_lines(&lines, &self.input, &self.input_spans), Marker::Input),
+            (prose_lines(&lines, &self.prose), Marker::Prose),
+        ];
         (0..lines.len())
             .map(|i| {
-                [(example[i], Marker::Example), (input[i], Marker::Input), (prose[i], Marker::Prose)]
-                    .into_iter()
-                    .find_map(|(hit, m)| hit.then_some(m))
+                let escaped = escaped_run(lines[i], &self.examples, &self.input);
+                rules.iter().find_map(|(hits, m)| (hits[i] || escaped == Some(*m)).then_some(*m))
             })
             .collect()
     }
+}
+
+/// The run `line` holds when it is read as the pieces it splits into at
+/// each `\n` escape, the two characters backslash and n, each piece trimmed
+/// and compared as a text line is: [`Marker::Example`] for an example run
+/// in the pieces, as [`example_lines`] finds one, else [`Marker::Input`] for
+/// [`INPUT_RUN`] consecutive pieces holding consecutive non-blank lines of
+/// `input`. A line with no escape is one piece and holds no run. The
+/// redactor's scrub and gate and the black list's check of code all read a
+/// line through this one function.
+pub(crate) fn escaped_run(line: &str, examples: &[Vec<String>], input: &[String]) -> Option<Marker> {
+    let pieces: Vec<&str> = line.split("\\n").map(str::trim).collect();
+    if example_lines(&pieces, examples).contains(&true) {
+        return Some(Marker::Example);
+    }
+    input_run_lines(&pieces, input).contains(&true).then_some(Marker::Input)
 }
 
 /// A line without its terminator, `\n` or `\r\n`.
@@ -271,7 +301,14 @@ fn example_lines(lines: &[&str], blocks: &[Vec<String>]) -> Vec<bool> {
 /// Which `lines` hold [`INPUT_CHARS`] characters of an input line, or lie
 /// in a run holding [`INPUT_RUN`] consecutive non-blank input lines.
 fn input_lines(lines: &[&str], input: &[String], spans_: &HashSet<String>) -> Vec<bool> {
-    let mut hit: Vec<bool> = lines.iter().map(|l| spans(l, INPUT_CHARS).any(|s| spans_.contains(s))).collect();
+    let runs = input_run_lines(lines, input);
+    lines.iter().zip(runs).map(|(l, run)| run || spans(l, INPUT_CHARS).any(|s| spans_.contains(s))).collect()
+}
+
+/// Which `lines` lie in a run holding [`INPUT_RUN`] consecutive non-blank
+/// input lines.
+fn input_run_lines(lines: &[&str], input: &[String]) -> Vec<bool> {
+    let mut hit = vec![false; lines.len()];
     let runs: Vec<&[String]> = input.windows(INPUT_RUN).filter(|run| run.iter().all(|l| !l.is_empty())).collect();
     for start in 0..lines.len().saturating_sub(INPUT_RUN - 1) {
         let here = &lines[start..start + INPUT_RUN];
