@@ -65,11 +65,13 @@ flowchart TB
       subgraph LA["Line A · nightly"]
         a1["A1<br/>Claude Code · Opus 5.5"] ==> aq{{"suite, bounds"}}:::inspect
       end
-      subgraph LB["Line B · nightly · split proposed"]
-        b1["B1 · planner<br/>omp · Opus 5.5"]:::proposed ==>|"PLAN.md"| b2["B2 · builder<br/>omp · Haiku 5.5"]:::proposed ==> bq{{"suite, bounds"}}:::inspect
+      subgraph LB["Line B · plan, build, review · proposed"]
+        b1["B1 · planner<br/>omp · Opus 5.5"]:::proposed ==>|"PLAN.md"| b2["B2 · builder<br/>omp · Haiku 5.5"]:::proposed ==> b3["B3 · reviewer<br/>Codex · Kimi K3"]:::proposed ==> bq{{"suite, bounds"}}:::inspect
+        b3 -.->|"REVIEW.md: changes, once"| b2
       end
-      subgraph LC["Line C · odd days · split proposed"]
-        c1["C1 · planner<br/>pi · coder"]:::proposed ==>|"PLAN.md"| c2["C2 · builder<br/>pi · workhorse"]:::proposed ==> cq{{"suite, bounds"}}:::inspect
+      subgraph LC["Line C · plan, build, review · proposed"]
+        c1["C1 · planner<br/>pi · coder"]:::proposed ==>|"PLAN.md"| c2["C2 · builder<br/>pi · workhorse"]:::proposed ==> c3["C3 · reviewer<br/>Claude Code · GLM-5.4"]:::proposed ==> cq{{"suite, bounds"}}:::inspect
+        c3 -.->|"REVIEW.md: changes, once"| c2
       end
       subgraph LD["Line D · even days"]
         d1["D1<br/>Claude Code · coder"] ==> dq{{"suite, bounds"}}:::inspect
@@ -101,7 +103,7 @@ flowchart TB
     proxy("LiteLLM proxy · dev.local<br/>the only exit")
     anth("Anthropic<br/>A1, B1, B2, V1, X1")
     omlx("Studio oMLX · coder<br/>C1 or D1")
-    oll("Ollama cloud via dev-ai<br/>E1, F1")
+    oll("Ollama cloud via dev-ai<br/>E1, F1, B3, C3")
     vllm("vLLM · dev-ai · workhorse<br/>C2")
   end
 
@@ -116,8 +118,8 @@ flowchart TB
 
   %% Rework inside each line, up to three runs a seat
   aq -.->|"≤3 runs"| a1
-  bq -.-> b1
-  cq -.-> c1
+  bq -.->|"rework from the build"| b2
+  cq -.-> c2
   dq -.-> d1
   eq -.-> e1
   fq -.-> f1
@@ -157,7 +159,7 @@ How to read the diagrams:
 - Thick arrows carry the part: its job order, the crates and the answer. Dotted arrows carry control and information: recipes, the suite, feedback, limits and metrics. A dotted line with no arrow is a rig's use of a common resource, and a dotted arrow back up a line is a loop, labelled with its bound.
 - A plain rectangle is a rig at a position, named first by its position, such as C1. A rectangle with double sides is a step with no model in it.
 - Hexagons check the product, trapezoids check the equipment's condition, and the diamond is the decision rule among lines. Parallelograms are orders and documents, cylinders are stores, and rounded boxes are common resources.
-- Green marks outside parties, amber the operator and the operator's controls, and red the ends of exception paths. A solid box is a line, and each node names its host; the deployment view under Hosts draws the hosts as zones. Grey dashed elements are proposals: line G's return to the floor, lines B and C each split into a planner and a builder, and in the line diagram the steps B-75 (PR #237) proposes.
+- Green marks outside parties, amber the operator and the operator's controls, and red the ends of exception paths. A solid box is a line, and each node names its host; the deployment view under Hosts draws the hosts as zones. Grey dashed elements are proposals: line G's return to the floor, lines B and C as plan, build and review lines (B-78, PR #249), and in the line diagram the steps B-75 (PR #237) proposes.
 
 A part moves down the drawing:
 
@@ -236,7 +238,7 @@ flowchart TB
   classDef proposed fill:#f2f2f2,stroke:#777,stroke-dasharray:5 4,color:#444
 ```
 
-Line D is the example, and every one-position line has this shape. Lines B and C, split as the floor diagram proposes, would hand `PLAN.md` from a planner position to a builder position and get a line diagram of their own. A run is one seat: one rig at one position carrying out one control recipe for one part. The plan and build operations happen inside one harness session, and the controller sees only what that session leaves in the workspace. Each seat has a wall limit, 45 minutes a part by default (`AF_PART_SECONDS`), and a token budget. A seat stopped at its wall limit is still built and checked (B-74).
+Line D is the example, and every one-position line has this shape. Lines B and C, as B-78 proposes, would hand `PLAN.md` from a planner to a builder and the built crate to a reviewer, whose `REVIEW.md` can send the build back once, and get a line diagram of their own. A run is one seat: one rig at one position carrying out one control recipe for one part. The plan and build operations happen inside one harness session, and the controller sees only what that session leaves in the workspace. Each seat has a wall limit, 45 minutes a part by default (`AF_PART_SECONDS`), and a token budget. A seat stopped at its wall limit is still built and checked (B-74).
 
 The exception handling on `main`:
 
