@@ -42,7 +42,7 @@ Each night runs under Scott's go. A day driver on dev calls intake and the gate 
 
 ## Lines
 
-| Line | Unit: harness and model | Model server | On the floor |
+| Line | Agent: harness and model | Model server | On the floor |
 | --- | --- | --- | --- |
 | A | Claude Code, Opus 5.5 | Anthropic | every night |
 | B | pi, Opus 5.5 | Anthropic | every night |
@@ -84,23 +84,26 @@ A `STOP` file on dev or hasami stops the line. Seven alarm rules on hasami watch
 
 ## Vocabulary
 
-The factory's parts carry ISA-88 and ISA-95 names, with inspection terms from 21 CFR 820.80 (Scott, 2026-12-06).
+The factory's parts carry ISA-88 and ISA-95 names, with inspection terms from 21 CFR 820.80 (Scott, 2026-12-06 and 2026-12-09).
 
 | Term | Source | On this floor |
 | --- | --- | --- |
-| Unit, work unit, machine | ISA-88, ISA-95, plain usage | A rig: an agent (harness, model and environment) with its harness and model adapters. The four words name one thing (Scott, 2026-12-09). |
-| Process cell, line | ISA-88, ISA-95 | The units a run passes through. Every line is one unit. |
+| Agent | Pocock, industry usage | A model in its harness, such as Claude Code on Opus 5.5. The environment is what the agent acts on: its boundary comes with the rig class, its contents with the run. |
+| Rig class | equipment class (ISA-95) | An agent with its setup (harness adapter, model adapter and settings) and its container image. Rigs of one class are interchangeable. Today a rig's harness and model name its class, since the adapters are files keyed by those names. |
+| Unit, work unit | ISA-88, ISA-95 | A rig: a rig class placed at a position on a line, with the model server, proxy key, limits and allocation it uses. |
+| Process cell, line | ISA-88, ISA-95 | How the floor is organized: a graph of positions, each filled by a rig or a helper, which the line's routing traverses. Every line has one position today. |
+| Position | function aspect (IEC 81346) | A place on a line, named by the line's letter and a number, such as C1. The number only identifies the position; the line's graph sets the order. The identifier `rig-c` is position C1. |
 | Master recipe | ISA-88 | `prompts/recipe/`, the same bytes for every line on a part. |
 | Control recipe | ISA-88 | The recipe bound to one unit's adapters and the part's user prompt. |
 | Operation | ISA-88 | Plan and build. B-71 calls a remote seat's two sessions a plan unit and a build unit; in ISA-88 terms they are operations. |
 | Batch, batch record | ISA-88, IEC 61512-4 | A run, and its run record row and run directory. |
 | Job order | ISA-95 | A part's issue. |
 | Allocation | ISA-88 | The HOLD file, which keeps a unit off the live floor. ISA-88's Hold pauses a running procedure, and the factory has no pause. |
-| Common resource | ISA-88 | The proxy, and Studio's `coder`. |
+| Common resource | ISA-88 | The proxy, Studio's `coder` and BladeRunner14's GPU. `coder` and the GPU also serve work off the floor, so each can be busy or down when a seat starts, and its condition is its own. |
 | Exception handling | ISA-88 | Rework, dropout and stuck. |
 | Receiving, in-process and final inspection | 21 CFR 820.80 | Dev's parser; the suite and the bounds; the gate. |
 | Customer acceptance | plain usage | Advent of Code's answer check. |
 | Process audit | quality auditing | The explainer. |
 | Andon | lean | The `STOP` file. |
 
-`plan.md`'s glossary still treats rig and line as one term, and defines a machine as a harness and a model. Aligning it with this table is an open proposal.
+The factory's documents leave out "machine", which IT uses for a host. `plan.md`'s glossary still treats rig and line as one term and defines a machine as a harness and a model. Aligning it with this table is an open proposal.
