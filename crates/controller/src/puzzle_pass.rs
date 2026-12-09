@@ -37,13 +37,24 @@
 //!
 //! A rerun whose issue carries `rig:<name>` labels (B-56) seats only the rigs
 //! they name, takes the part's suite from its newest earlier run in place of
-//! the validator's, and starts no explainer.
+//! the validator's, and starts no explainer. A rerun's part 2 seat starts only
+//! from its line's part 1 branch in the same rerun, never from `main`: a line
+//! that left no part 1 crate there does not run, and its record says `no part
+//! 1` (B-78).
+//!
+//! A line whose rig names a graph (B-78, ADR-0020) has its graph read and
+//! checked once a pass; one that fails is refused, and seated on no part. Its
+//! seat walks the graph ([`graph_run::walk`]), each node a container on the
+//! seat's workspace and the line's key, and keeps one row, with the graph's
+//! name and hash and an entry for each node run. A rework starts at the graph's
+//! `rework_from` on only its `rework_keep` paths.
 //!
 //! The hold file `$AF_HOME/HOLD` (B-65) names lines to keep out of the run. It
 //! is read each time a part's seats are planned, so a line it names gets no
 //! seat on a part that starts while it does, and `<rig> held` is logged for the
 //! part. A rerun limited to named lines seats them even when held.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -54,13 +65,14 @@ use std::time::{Duration, Instant};
 
 use acceptance::Suite;
 use controller::github::GhCli;
+use controller::graph_run::{self, GraphRecord, LineGraph, NO_ROUTE, NodeRun, Session};
 use controller::prompts::{self, Fallbacks, Hashes, Layers, Role, Units};
 use controller::remote::{self, Dropout, PlanFile, PlanUnit, RemoteFacts, RemoteRunner, RemoteTarget, UnitTime};
 use controller::usage::{
     HarnessVersions, Prices, RunContext, Usage, harness_version, lines_of_rust, unpriced_row, utc_rfc3339, version_line,
 };
 use controller::{
-    Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, PLAN_FILE, PartPlan, PartTower, PartState, PartThread, PlanFacts, Posted, Quorum, REAL_CASE, RigRerun,
+    Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, NO_PART1, Origin, PLAN_FILE, PartPlan, PartTower, PartState, PartThread, PlanFacts, Posted, Quorum, REAL_CASE, RigRerun,
     RunResult, RunSpec, RunStatus, SolverPlan, may_start_run, plan_failure_under, plan_part, post_result_with_retry,
     post_stuck, puzzle_result, rerun_feedback, run_suite_timed, solve_branch, to_comment_under,
 };
@@ -317,6 +329,41 @@ pub(crate) fn load_rigs(cfg: &Config) -> Result<RigConfig, String> {
     RigConfig::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The pass's graph lines (B-78): each graph rig's graph, read and checked, and each graph rig
+/// refused, with why. A refused line is seated on no part, as an unknown rig is not; every other
+/// reader of the rig list still finds it.
+#[derive(Default)]
+pub(crate) struct Lines {
+    graphs: BTreeMap<String, LineGraph>,
+    refused: BTreeMap<String, String>,
+}
+
+/// Reads and checks the graph of each rig in `rigs` that names one, from `config/graphs/` in the
+/// working directory or under `$AF_HOME`, as `config/rigs.toml` is found, against the prompt
+/// roots. Each such rig takes the harness, model and provider of the node its row is recorded as
+/// (ADR-0020), wherever the rest of the controller reads them: the floor, the vote's models and
+/// the row.
+pub(crate) fn lines(cfg: &Config, rigs: &mut RigConfig) -> Lines {
+    let configs = [PathBuf::from("config"), cfg.home.join("config")];
+    let roots = prompts::roots(&cfg.home);
+    let mut out = Lines::default();
+    for (rig, name) in rigs.graphs.clone() {
+        match LineGraph::load(&configs, &roots, &rig, &name) {
+            Ok(line) => {
+                let node = line.graph.record_as();
+                if let Some(r) = rigs.rigs.iter_mut().find(|r| r.name == rig) {
+                    (r.harness, r.model, r.provider) = (node.harness.clone(), node.model.clone(), node.provider.clone());
+                }
+                out.graphs.insert(rig, line);
+            }
+            Err(e) => {
+                out.refused.insert(rig, e);
+            }
+        }
+    }
+    out
+}
+
 /// Where a rig is seated, from its `host` in the rig config: on dev by the Docker runner, on
 /// BladeRunner14 by the remote runner (docs/plan.md#line-g-on-bladerunner14), or nowhere, for a
 /// host no runner reaches.
@@ -390,7 +437,7 @@ fn pass_versions(cfg: &Config) -> PassVersions {
 pub fn pass(cfg: &Config) -> Result<(), String> {
     let issues = list_puzzle_issues("open")?;
     controller::tower::thread_pass(&cfg.home, issues.len() as u64, 0);
-    let rigs = match load_rigs(cfg) {
+    let mut rigs = match load_rigs(cfg) {
         Ok(r) => r,
         // With no open puzzle, a missing rigs.toml only means no crates go to main.
         Err(e) if issues.is_empty() => {
@@ -399,6 +446,10 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
         }
         Err(e) => return Err(e),
     };
+    let lines = lines(cfg, &mut rigs);
+    for (rig, why) in &lines.refused {
+        log(cfg, &format!("{rig} refused: {why}"));
+    }
     let open = issues.len() as u64;
     let versions = pass_versions(cfg);
     let remote_used = AtomicBool::new(false);
@@ -408,7 +459,7 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
         if !may_start_run(&cfg.home) {
             break;
         }
-        let Some(part) = Part::of(cfg, &listed, &rigs, &versions, &remote_used) else { continue };
+        let Some(part) = Part::of(cfg, &listed, &rigs, &lines, &versions, &remote_used) else { continue };
         match part.go() {
             Ok(true) => pending += 1,
             Ok(false) => {}
@@ -436,7 +487,7 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
     }
     controller::tower::thread_pass(&cfg.home, open, pending);
     // The gate closes an issue once it accepts the part; its crates still go to main.
-    if let Err(e) = closed_pass(cfg, &rigs, &versions) {
+    if let Err(e) = closed_pass(cfg, &rigs, &lines, &versions) {
         log(cfg, &format!("closed puzzle issues: {e}"));
         failed.push(e);
     }
@@ -447,14 +498,14 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
 /// advances the explainer of a part whose explainer started before the gate
 /// closed its issue; a closed part starts none (B-51). A closed part already
 /// handled, or never accepted, costs nothing after the first look.
-fn closed_pass(cfg: &Config, rigs: &RigConfig, versions: &PassVersions) -> Result<(), String> {
+fn closed_pass(cfg: &Config, rigs: &RigConfig, lines: &Lines, versions: &PassVersions) -> Result<(), String> {
     let closed = list_puzzle_issues("closed")?;
     let mut heads = None;
     let mut failed = Vec::new();
     // A closed part starts no seat.
     let no_remote = AtomicBool::new(false);
     for listed in closed {
-        let Some(part) = Part::of(cfg, &listed, rigs, versions, &no_remote) else { continue };
+        let Some(part) = Part::of(cfg, &listed, rigs, lines, versions, &no_remote) else { continue };
         if let Err(e) = part.explain(false) {
             log(cfg, &format!("{}: explainer: {e}", part.item()));
             failed.push(e);
@@ -483,12 +534,13 @@ pub fn explainers_pass(cfg: &Config) -> Result<(), String> {
     if !explain::explainer_pending(&cfg.home) {
         return Ok(());
     }
-    let rigs = load_rigs(cfg)?;
+    let mut rigs = load_rigs(cfg)?;
+    let lines = lines(cfg, &mut rigs);
     let versions = pass_versions(cfg);
     let mut failed = Vec::new();
     let no_remote = AtomicBool::new(false);
     for listed in list_puzzle_issues("open")?.into_iter().chain(list_puzzle_issues("closed")?) {
-        let Some(part) = Part::of(cfg, &listed, &rigs, &versions, &no_remote) else { continue };
+        let Some(part) = Part::of(cfg, &listed, &rigs, &lines, &versions, &no_remote) else { continue };
         if let Err(e) = part.explain(false) {
             log(cfg, &format!("{}: explainer: {e}", part.item()));
             failed.push(e);
@@ -528,6 +580,18 @@ struct Seat {
     omp: Option<Value>,
     /// A two-unit seat's plan unit (B-71), which the remote runner sends in the bundle.
     plan: Option<PlanUnit>,
+    /// A graph seat's line graph and where its walk starts (B-78); `None` for one session.
+    graph: Option<GraphSeat>,
+    /// Why the seat does not run, as its verdict: a rerun's part 2 with `no part 1` (B-78).
+    not_run: Option<&'static str>,
+}
+
+/// What a graph seat walks (B-78): its line's graph, the node it starts at, the graph's first or
+/// a rework's `rework_from`, and that node's `{feedback}`.
+struct GraphSeat {
+    line: LineGraph,
+    start: String,
+    feedback: String,
 }
 
 /// One round's directories, the data repo cloned at main with its base
@@ -635,6 +699,8 @@ struct Part<'a> {
     number: u64,
     issue: PuzzleIssue,
     rigs: &'a RigConfig,
+    /// The pass's graph lines and refused lines (B-78).
+    lines: &'a Lines,
     /// The rigs a rerun's `rig:<name>` labels limit it to (B-56): only they
     /// are seated, the suite is the part's newest earlier one, and neither the
     /// validator nor the explainer starts. `None` seats every rig.
@@ -659,6 +725,7 @@ impl<'a> Part<'a> {
         cfg: &'a Config,
         listed: &Listed,
         rigs: &'a RigConfig,
+        lines: &'a Lines,
         versions: &'a PassVersions,
         remote_used: &'a AtomicBool,
     ) -> Option<Self> {
@@ -678,7 +745,7 @@ impl<'a> Part<'a> {
         };
         let mode = mode_of(&listed.labels, issue.dry_run_year().is_some());
         let tower = Mutex::new(PartTower::open(&cfg.home, issue.day, issue.part, issue.dry_run_year()));
-        Some(Part { cfg, number: listed.number, issue, rigs, named, mode, tower, versions, remote_used, part1: OnceLock::new() })
+        Some(Part { cfg, number: listed.number, issue, rigs, lines, named, mode, tower, versions, remote_used, part1: OnceLock::new() })
     }
 }
 
@@ -826,19 +893,24 @@ impl Part<'_> {
                 extra.push_str(&format!(" Your earlier answer {answer} was judged {word}."));
             }
             extra.push_str(&rejected_note(&solvers_rejected));
-            seats.extend(self.solver_seat(&ctx, &state, name, &extra, &[], None)?);
+            // A graph line's round after a rejection is a rework (B-78): it starts at the graph's
+            // rework_from, on its rework_keep paths from the line's last run.
+            let rework = !feedback.is_empty() && self.lines.graphs.contains_key(name);
+            let prior = if rework { self.last_workspace(name).map(|(ws, _)| ws) } else { None };
+            seats.extend(self.solver_seat(&ctx, &state, name, &extra, &[], prior.as_deref(), rework)?);
         }
         self.round(&ctx, &seats, &gh, &mut state)
     }
 
     /// The rigs the part seats: every rig in `rigs.toml`, or only those a
-    /// rerun's `rig:` labels name.
+    /// rerun's `rig:` labels name, but a line whose graph the pass refused (B-78).
     fn seated(&self) -> Vec<String> {
         self.rigs
             .rigs
             .iter()
             .map(|r| r.name.clone())
             .filter(|name| self.named.as_ref().is_none_or(|named| named.contains(name)))
+            .filter(|name| !self.lines.refused.contains_key(name))
             .collect()
     }
 
@@ -1135,10 +1207,12 @@ impl Part<'_> {
                         lock().seat_host(rig, remote::HOST);
                     }
                     lock().live_start(rig, now());
-                    let r = match &seat.remote {
+                    let r = match (&seat.remote, &seat.graph) {
+                        // A seat that does not run, as a rerun's part 2 with no part 1 (B-78).
+                        _ if seat.not_run.is_some() => Err(seat.not_run.unwrap_or_default().to_string()),
                         // Line G on BladeRunner14: the laptop shows up once its stream flows, and
                         // afterwards as its dropout left it.
-                        Some(target) => {
+                        (Some(target), _) => {
                             let mut first = true;
                             let r = RemoteRunner::for_run(&seat.run_dir, target.clone())
                                 .with_layers(seat.appended.clone(), seat.thinking.clone())
@@ -1156,7 +1230,9 @@ impl Part<'_> {
                             lock().host_state(word, false);
                             r
                         }
-                        None => DockerRunner::for_run(&seat.run_dir)
+                        // A graph line (B-78): its nodes, one container after another.
+                        (None, Some(g)) => self.run_graph(seat, g, &spec, &limits, &mut |line| lock().live_event(rig, line, now())),
+                        (None, None) => DockerRunner::for_run(&seat.run_dir)
                             .with_layers(seat.flags.clone(), seat.layers_dir.clone())
                             .run_observed(&spec, &limits, &mut |line| lock().live_event(rig, line, now()))
                             .map_err(|e| e.to_string()),
@@ -1254,6 +1330,29 @@ impl Part<'_> {
         Ok(at_gate)
     }
 
+    /// Runs a graph seat (B-78): walks its line's graph on the seat's workspace from its start
+    /// node, within the seat's `limits`, then keeps the seat's streams and its graph record in its
+    /// run directory for the row. The seat's run reads as one session's would.
+    fn run_graph(&self, seat: &Seat, g: &GraphSeat, spec: &RunSpec, limits: &Limits, on_line: &mut dyn FnMut(&str)) -> Result<RunResult, String> {
+        let roots = prompts::roots(&self.cfg.home);
+        let mut nodes = NodeSessions { part: self, seat, spec, roots: &roots, on_line };
+        let walked = graph_run::walk(&g.line.graph, &g.start, g.feedback.clone(), &seat.ws, *limits, &mut nodes);
+        let ran: Vec<&str> = walked.visits.iter().map(|v| v.node.as_str()).collect();
+        log(self.cfg, &format!("{}: {} ran {} and ended at {}", self.item(), seat.rig.name, ran.join(", "), walked.end.word()));
+        let prices = config_text(self.cfg, "litellm.yaml").and_then(|t| Prices::from_litellm_yaml(&t).ok());
+        let kept = graph_run::gather(&seat.run_dir, &walked)
+            .and_then(|()| GraphRecord::of(&g.line, &walked, &seat.run_dir, prices.as_ref()).write(&seat.run_dir));
+        if let Err(e) = kept {
+            log(self.cfg, &format!("{}: {} graph record not kept: {e}", self.item(), seat.rig.name));
+        }
+        walked.result()
+    }
+
+    /// Whether a graph seat's last node had no edge to take (B-78).
+    fn no_route(&self, seat: &Seat) -> bool {
+        GraphRecord::read(&seat.run_dir).is_some_and(|g| g.no_route())
+    }
+
     /// Takes the validator's suite into the part's suite directory once its
     /// run has finished, and records the run.
     fn take_suite(&self, seat: &Seat, r: &Result<RunResult, String>, suite_dir: &Path, state: &mut PartState) -> Result<(), String> {
@@ -1282,6 +1381,12 @@ impl Part<'_> {
     fn check_seat(&self, seat: &Seat, r: &Result<RunResult, String>, ctx: &Ctx, gh: &GhCli, state: &mut PartState) -> Checked {
         let cfg = self.cfg;
         log(cfg, &format!("{}: {} {}", self.item(), seat.rig.name, status_word(r)));
+        if let Some(word) = seat.not_run {
+            // A seat that did not run has no answer and nothing to check (B-78).
+            let checked = Checked { verdict: word.into(), ..Checked::default() };
+            self.remember(state, &seat.rig.name, &checked);
+            return checked;
+        }
         if let Some(d) = self.dropout_of(seat) {
             // A dropout ends G's seat and nothing else: no answer, never rerun on the part, and
             // the other seats go on as if it had not run (docs/plan.md#line-g-on-bladerunner14).
@@ -1308,6 +1413,10 @@ impl Part<'_> {
             // A two-unit seat whose plan unit wrote no PLAN.md ran no build unit: no answer (B-71).
             Ok(run @ RunResult { status: RunStatus::Finished, .. }) if self.no_plan(seat) => {
                 Ok(Checked { verdict: NO_PLAN.into(), run: Some(run.clone()), ..Checked::default() })
+            }
+            // A graph seat whose last node had no edge to take ended with no answer (B-78).
+            Ok(run @ RunResult { status: RunStatus::Finished, .. }) if self.no_route(seat) => {
+                Ok(Checked { verdict: NO_ROUTE.into(), run: Some(run.clone()), ..Checked::default() })
             }
             // A seat stopped at the wall clock may have left a correct crate, so it is checked as a
             // finished one is, and its row says so (B-74); one stopped by its tokens is not.
@@ -1435,6 +1544,8 @@ impl Part<'_> {
                 server: None,
                 omp: None,
                 plan: None,
+                graph: None,
+                not_run: None,
             };
             let failed = examples_failed(&state.rigs.get(&name).map(|s| s.failed.clone()).unwrap_or_default());
             let verdict = match self.comment_consensus(&seat, None, ctx, gh, &answer, &failed) {
@@ -1566,7 +1677,7 @@ impl Part<'_> {
             let mut extra = rejected_note(&rejected);
             extra.push_str(&rerun_feedback(&r.cases));
             let prior = self.last_workspace(&r.rig).map(|(ws, _)| ws);
-            seats.extend(self.solver_seat(ctx, state, &r.rig, &extra, &r.cases, prior.as_deref())?);
+            seats.extend(self.solver_seat(ctx, state, &r.rig, &extra, &r.cases, prior.as_deref(), true)?);
         }
         self.round(ctx, &seats, gh, state)
     }
@@ -1622,6 +1733,9 @@ impl Part<'_> {
     /// A solver's seat, or `None` for a rig not in `rigs.toml` or without
     /// its key. `extra` follows the base prompt; `cases` go to `feedback/`;
     /// `prior` is the rig's own earlier workspace for this part, if any.
+    /// `rework` says the seat reruns on failing cases or after a rejection,
+    /// which a graph line starts at its `rework_from` (B-78).
+    #[allow(clippy::too_many_arguments)]
     fn solver_seat(
         &self,
         ctx: &Ctx,
@@ -1630,6 +1744,7 @@ impl Part<'_> {
         extra: &str,
         cases: &[FailedCase],
         prior: Option<&Path>,
+        rework: bool,
     ) -> Result<Option<Seat>, String> {
         let cfg = self.cfg;
         let (day, part) = (self.issue.day, self.issue.part);
@@ -1668,23 +1783,41 @@ impl Part<'_> {
                 }
             },
         };
+        let line = self.lines.graphs.get(name);
         let ws = ctx.work.join(name);
         fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
         // A part 1 workspace starts empty. Part 2 is a change request against
         // the rig's own part 1 crate; a rerun on failing cases starts from
-        // the rig's own last code.
-        let (base, part1) = self.branch_base(ctx, name)?;
-        let earlier = if prior.is_none() && part == 2 { self.part1_crate(ctx, name, part1.as_deref())? } else { None };
-        if let Some(prior) = prior {
-            copy_crate(prior, &ws)?;
-        } else if let Some(earlier) = &earlier {
-            copy_crate(earlier, &ws)?;
+        // the rig's own last code, or a graph line's from its rework_keep paths.
+        let (base, origin) = self.branch_base(ctx, name)?;
+        let earlier = if prior.is_none() { self.part1_crate(ctx, name, &origin)? } else { None };
+        let mut kept = 0;
+        match (prior, line) {
+            (Some(prior), Some(l)) => kept = graph_run::copy_kept(prior, &ws, &l.graph.rework_keep).map_err(|e| e.to_string())?,
+            (Some(prior), None) => copy_crate(prior, &ws)?,
+            (None, _) => {
+                if let Some(earlier) = &earlier {
+                    copy_crate(earlier, &ws)?;
+                }
+            }
         }
-        let layers = self.layers(Role::Solver, rig);
+        // A graph seat's nodes each write their own op's recipe part; its layers are those its row
+        // is recorded as (B-78).
+        let layers = match line {
+            Some(l) => match self.graph_layers(rig, l) {
+                Ok(layers) => layers,
+                Err(e) => {
+                    log(cfg, &format!("{}: {name} not started: {e}", self.item()));
+                    return Ok(None);
+                }
+            },
+            None => self.layers(Role::Solver, rig),
+        };
         // A two-unit seat's units find their halves of the recipe in their layers.
-        let layers = match &units {
-            Some((u, _)) => u.build_layers(&layers),
-            None => {
+        let layers = match (&units, line) {
+            (Some((u, _)), _) => u.build_layers(&layers),
+            (None, Some(_)) => layers,
+            (None, None) => {
                 for f in ["CLAUDE.md", "AGENTS.md"] {
                     fs::write(ws.join(f), &layers.recipe).map_err(|e| e.to_string())?;
                 }
@@ -1701,13 +1834,32 @@ impl Part<'_> {
         // `{feedback}`: where the workspace starts, a rejection's answers and
         // a rerun's failing cases; empty on a fresh part 1.
         let mut feedback = String::new();
-        if prior.is_some() {
-            feedback.push_str(" This workspace holds your code from your last run on this part.");
-        } else if earlier.is_some() {
-            feedback.push_str(" This workspace holds your own code for the earlier part; add the part 2 front matter and section to PLAN.md, then extend the code for this part, and make the binary print this part's answer.");
+        match (prior, line) {
+            (Some(_), Some(l)) if kept > 0 => feedback.push_str(&format!(
+                " This workspace holds {} from your line's last run on this part.",
+                l.graph.rework_keep.join(", ")
+            )),
+            (Some(_), Some(_)) => {}
+            (Some(_), None) => feedback.push_str(" This workspace holds your code from your last run on this part."),
+            (None, _) if earlier.is_some() => feedback.push_str(" This workspace holds your own code for the earlier part; add the part 2 front matter and section to PLAN.md, then extend the code for this part, and make the binary print this part's answer."),
+            (None, _) => {}
         }
         feedback.push_str(extra);
-        let prompt = layers.user_prompt(self.year(), day, part, feedback.trim());
+        let graph = line.map(|l| GraphSeat {
+            start: if rework { l.graph.rework_start() } else { l.graph.first() }.id.clone(),
+            line: l.clone(),
+            feedback: feedback.trim().to_string(),
+        });
+        let prompt = match &graph {
+            Some(g) => match self.node_prompt(&g.line, &g.start, &g.feedback) {
+                Ok(p) => p,
+                Err(e) => {
+                    log(cfg, &format!("{}: {name} not started: {e}", self.item()));
+                    return Ok(None);
+                }
+            },
+            None => layers.user_prompt(self.year(), day, part, feedback.trim()),
+        };
         let run = state.rigs.get(name).map_or(1, |s| s.runs);
         let seat = self.seat(rig.clone(), false, run, ws, &ctx.puzzle, &ctx.records, key, cfg.solver_tokens, &prompt, ctx.ts, &layers, &base)?;
         let plan = units.map(|(u, settings)| PlanUnit {
@@ -1716,49 +1868,84 @@ impl Part<'_> {
             build_recipe: u.build_recipe,
             settings,
         });
-        Ok(Some(Seat { remote, plan, ..seat }))
+        // A rerun's part 2 never starts from main's solved crate (B-78).
+        let not_run = (prior.is_none() && origin == Origin::NoPart1).then_some(NO_PART1);
+        if not_run.is_some() {
+            log(cfg, &format!("{}: {name} does not run: it left no part 1 crate on the same rerun's part 1", self.item()));
+        }
+        Ok(Some(Seat { remote, plan, graph, not_run, ..seat }))
+    }
+
+    /// A graph seat's layers for its record (B-78): those of the node its row is recorded as,
+    /// with the recipe's hash that of the whole recipe every line shares, so the part's check
+    /// that its solver seats ran one recipe compares a graph line with a one-session line alike.
+    fn graph_layers(&self, rig: &Rig, line: &LineGraph) -> Result<Layers, String> {
+        let n = line.graph.record_as();
+        let mut layers = Layers::for_op(&prompts::roots(&self.cfg.home), &n.op, &n.harness, &n.model)?;
+        layers.hashes.recipe = self.layers(Role::Solver, rig).hashes.recipe;
+        Ok(layers)
+    }
+
+    /// The prompt of the graph's node `id` on this part, with `feedback`.
+    fn node_prompt(&self, line: &LineGraph, id: &str, feedback: &str) -> Result<String, String> {
+        let n = line.graph.node(id).ok_or_else(|| format!("the graph has no node {id}"))?;
+        let layers = Layers::for_op(&prompts::roots(&self.cfg.home), &n.op, &n.harness, &n.model)?;
+        Ok(layers.user_prompt(self.year(), self.issue.day, self.issue.part, feedback))
     }
 
 
     /// The rig's own part 1 crate for this day, extracted into the round's
     /// work directory: from its part 1 branch for the day's newest part 1
-    /// issue (see [`Part::part1_branch`]), merged or not, or else from
-    /// `main`. So a rerun's part 2 starts from the part 1 rerun's branch (a
-    /// fresh issue), not the first run's. A crate at another path (another
-    /// year's dry run, or the event's for a dry run) is never taken.
-    fn part1_crate(&self, ctx: &Ctx, rig: &str, branch: Option<&str>) -> Result<Option<PathBuf>, String> {
+    /// issue (see [`Part::part1_branch`]), merged or not, or else, on a live
+    /// part, from `main` ([`controller::part2_origin`]). So a rerun's part 2
+    /// starts from the part 1 rerun's branch (a fresh issue), not the first
+    /// run's. A crate at another path (another year's dry run, or the event's
+    /// for a dry run) is never taken.
+    fn part1_crate(&self, ctx: &Ctx, rig: &str, origin: &Origin) -> Result<Option<PathBuf>, String> {
         let dir = self.crate_dir(rig);
-        if let Some(branch) = branch {
-            let out = ctx.work.join(format!("part1-{rig}"));
-            extract(&ctx.data, &format!("origin/{branch}"), &dir, &out)?;
-            log(self.cfg, &format!("{}: {rig} starts from its part 1 crate on {branch}", self.item()));
-            return Ok(Some(out.join(&dir)));
+        match origin {
+            Origin::Part1(branch) => {
+                let out = ctx.work.join(format!("part1-{rig}"));
+                extract(&ctx.data, &format!("origin/{branch}"), &dir, &out)?;
+                log(self.cfg, &format!("{}: {rig} starts from its part 1 crate on {branch}", self.item()));
+                Ok(Some(out.join(&dir)))
+            }
+            Origin::Main => {
+                let on_main = ctx.data.join(&dir);
+                Ok(on_main.is_dir().then_some(on_main))
+            }
+            Origin::Empty | Origin::NoPart1 => Ok(None),
         }
-        let on_main = ctx.data.join(&dir);
-        Ok(on_main.is_dir().then_some(on_main))
     }
 
-    /// The commit the rig's solve branch for this part starts from, and for
-    /// part 2 the part 1 branch its crate comes from. A part 2 branch
-    /// descends from that branch's head, so its merge to `main` carries only
+    /// The commit the rig's solve branch for this part starts from, and
+    /// where its workspace starts: on part 2, the part 1 branch its crate
+    /// comes from, `main`, nothing, or for a rerun whose line left nothing
+    /// on the same rerun's part 1, no run (B-78). A part 2 branch descends
+    /// from its part 1 branch's head, so its merge to `main` carries only
     /// part 2's changes; otherwise the branch starts from `main` as the round
     /// found it.
-    fn branch_base(&self, ctx: &Ctx, rig: &str) -> Result<(String, Option<String>), String> {
-        let part1 = if self.issue.part == 2 { self.part1_branch(ctx, rig)? } else { None };
-        let base = match &part1 {
-            Some(b) => git(&ctx.data, &["rev-parse", &format!("origin/{b}")])?,
-            None => ctx.base.clone(),
+    fn branch_base(&self, ctx: &Ctx, rig: &str) -> Result<(String, Origin), String> {
+        let origin = if self.issue.part == 2 {
+            let (newest, branch) = self.part1_branch(ctx, rig)?;
+            controller::part2_origin(self.mode == "rerun", newest.is_some(), branch)
+        } else {
+            Origin::Empty
         };
-        Ok((base, part1))
+        let base = match &origin {
+            Origin::Part1(b) => git(&ctx.data, &["rev-parse", &format!("origin/{b}")])?,
+            _ => ctx.base.clone(),
+        };
+        Ok((base, origin))
     }
 
-    /// The rig's part 1 branch for the day's newest part 1 issue, merged or
-    /// not, or `None` when it is gone: the newest issue is the highest among
-    /// every rig's part 1 branches that hold a crate at its crate path and
-    /// their run records on `main`, so the submitted rig, whose branch the
-    /// gate merged and deleted, starts from `main` and never from an older
-    /// issue's branch (B-49).
-    fn part1_branch(&self, ctx: &Ctx, rig: &str) -> Result<Option<String>, String> {
+    /// The day's newest part 1 issue and the rig's part 1 branch for it,
+    /// merged or not, or `None` when it is gone: the newest issue is the
+    /// highest among every rig's part 1 branches that hold a crate at its
+    /// crate path and their run records on `main`, so the submitted rig,
+    /// whose branch the gate merged and deleted, starts from `main` and never
+    /// from an older issue's branch (B-49).
+    fn part1_branch(&self, ctx: &Ctx, rig: &str) -> Result<(Option<u64>, Option<String>), String> {
         let day = self.issue.day;
         let names = origin_solve_branches(&ctx.data)?;
         let holding: Vec<&str> = names
@@ -1774,7 +1961,7 @@ impl Part<'_> {
         let records = git(&ctx.data, &["ls-tree", "-r", "--name-only", &ctx.base, "--", controller::RECORDS_DIR])?;
         let records: Vec<&str> = records.lines().collect();
         let rigs: Vec<&str> = self.rigs.rigs.iter().map(|r| r.name.as_str()).collect();
-        Ok(controller::part1_base(&holding, &records, day, &rigs, rig))
+        Ok((controller::part1_newest(&holding, &records, day, &rigs), controller::part1_base(&holding, &records, day, &rigs, rig)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1797,19 +1984,7 @@ impl Part<'_> {
         fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
         fs::write(run_dir.join(controller::runner::PROMPT_FILE), prompt).map_err(|e| e.to_string())?;
         fs::write(run_dir.join(LAYERS_FILE), layers.hashes.to_json().to_string()).map_err(|e| e.to_string())?;
-        // Claude Code reads its appended system prompt from a file, mounted
-        // read-only beside the workspace, never inside it.
-        let layers_dir = match layers.appended() {
-            Some(text) if layers.harness == "claude-code" => {
-                let dir = run_dir.join("layers");
-                fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                fs::write(dir.join(prompts::APPEND_FILE), text).map_err(|e| e.to_string())?;
-                Some(dir)
-            }
-            _ => None,
-        };
-        let append_file = format!("{}/{}", prompts::RIG_LAYERS, prompts::APPEND_FILE);
-        let flags = prompts::harness_flags(layers, &append_file);
+        let (flags, layers_dir) = layer_files(&run_dir, layers)?;
         let name = format!("af-{}-{}-r{run}-{ts}", self.slug(), rig.name);
         Ok(Seat {
             rig,
@@ -1836,6 +2011,8 @@ impl Part<'_> {
             server: layers.server.clone(),
             omp: layers.omp.clone(),
             plan: None,
+            graph: None,
+            not_run: None,
         })
     }
 
@@ -2153,6 +2330,10 @@ impl Part<'_> {
         if let Some(units) = self.rigs.units(&rig.name) {
             row["units"] = json!(units.join(","));
         }
+        // A graph seat's row names its graph and holds its nodes, and its measures are their sums.
+        if let Some(g) = GraphRecord::read(&seat.run_dir) {
+            g.row_fields(&mut row);
+        }
         row
     }
 
@@ -2166,6 +2347,64 @@ impl Part<'_> {
             &checked.examples_failed,
         );
         append(&self.cfg.home.join("records/puzzle.jsonl"), &row.to_string())
+    }
+}
+
+/// The harness flags of a seat's `layers`, and the directory under `run_dir` that holds the file a
+/// Claude Code seat appends to its system prompt, mounted read-only beside the workspace, never
+/// inside it; `None` for another harness, or with nothing to append.
+fn layer_files(run_dir: &Path, layers: &Layers) -> Result<(Vec<String>, Option<PathBuf>), String> {
+    let layers_dir = match layers.appended() {
+        Some(text) if layers.harness == "claude-code" => {
+            let dir = run_dir.join("layers");
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            fs::write(dir.join(prompts::APPEND_FILE), text).map_err(|e| e.to_string())?;
+            Some(dir)
+        }
+        _ => None,
+    };
+    let append_file = format!("{}/{}", prompts::RIG_LAYERS, prompts::APPEND_FILE);
+    Ok((prompts::harness_flags(layers, &append_file), layers_dir))
+}
+
+/// The Docker runner as a graph seat's [`Session`] (B-78): each node a fresh container on the
+/// seat's workspace, with the node's harness and model, its op's recipe part as `AGENTS.md` and
+/// `CLAUDE.md`, its own adapters and user prompt, and the line's key, in its own run directory
+/// under the seat's.
+struct NodeSessions<'s, 'p> {
+    part: &'s Part<'p>,
+    seat: &'s Seat,
+    spec: &'s RunSpec,
+    roots: &'s [PathBuf],
+    on_line: &'s mut dyn FnMut(&str),
+}
+
+impl Session for NodeSessions<'_, '_> {
+    fn execute(&mut self, run: &NodeRun<'_>) -> Result<RunResult, String> {
+        let node = run.node;
+        let dir = graph_run::node_dir(&self.seat.run_dir, run.visit, &node.id);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let layers = Layers::for_op(self.roots, &node.op, &node.harness, &node.model)?;
+        for f in ["CLAUDE.md", "AGENTS.md"] {
+            fs::write(self.seat.ws.join(f), &layers.recipe).map_err(|e| e.to_string())?;
+        }
+        let (year, day, part) = (self.part.year(), self.part.issue.day, self.part.issue.part);
+        fs::write(dir.join(controller::runner::PROMPT_FILE), layers.user_prompt(year, day, part, run.feedback.trim()))
+            .map_err(|e| e.to_string())?;
+        let (flags, layers_dir) = layer_files(&dir, &layers)?;
+        let rig = Rig {
+            name: self.seat.rig.name.clone(),
+            harness: node.harness.clone(),
+            model: node.model.clone(),
+            provider: node.provider.clone(),
+            effort: None,
+        };
+        let name = format!("{}-{}{}", self.spec.name, run.visit + 1, node.id.to_lowercase());
+        let spec = RunSpec { name, rig, ..self.spec.clone() };
+        DockerRunner::for_run(&dir)
+            .with_layers(flags, layers_dir)
+            .run_observed(&spec, &run.limits, &mut *self.on_line)
+            .map_err(|e| e.to_string())
     }
 }
 

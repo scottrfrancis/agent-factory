@@ -249,14 +249,31 @@ impl Layers {
                 read_layer(roots, "recipe/validator.md").unwrap_or_else(|| fallbacks.recipe.as_bytes().to_vec())
             }
         };
-        let harness_adapter = read_layer(roots, &format!("harness/{harness}.md")).unwrap_or_default();
-        let model_md = read_layer(roots, &format!("model/{model}.md")).unwrap_or_default();
-        let model_toml = read_layer(roots, &format!("model/{model}.toml")).unwrap_or_default();
         let user = match role {
             Role::Solver => format!("user/{harness}.md"),
             Role::Validator => "user/validator.md".to_string(),
         };
         let user_template = read_layer(roots, &user).unwrap_or_else(|| fallbacks.user_template.as_bytes().to_vec());
+        Self::around(roots, harness, model, recipe, user_template)
+    }
+
+    /// A graph node's layers (B-78): `recipe/<op>.md` as its recipe and `user/<harness>-<op>.md`
+    /// as its user template, with the harness's and the model's adapters and settings as
+    /// [`Layers::load`] reads them. The graph check has found both files; one gone since is an
+    /// error that names it.
+    pub fn for_op(roots: &[PathBuf], op: &str, harness: &str, model: &str) -> Result<Layers, String> {
+        let read = |rel: String| read_layer(roots, &rel).ok_or_else(|| format!("prompts/{rel} is missing"));
+        let recipe = read(format!("recipe/{op}.md"))?;
+        let user_template = read(format!("user/{harness}-{op}.md"))?;
+        Ok(Self::around(roots, harness, model, recipe, user_template))
+    }
+
+    /// The layers around a recipe and a user template: the harness and model adapters, the
+    /// model's settings for the harness, and the four hashes.
+    fn around(roots: &[PathBuf], harness: &str, model: &str, recipe: Vec<u8>, user_template: Vec<u8>) -> Layers {
+        let harness_adapter = read_layer(roots, &format!("harness/{harness}.md")).unwrap_or_default();
+        let model_md = read_layer(roots, &format!("model/{model}.md")).unwrap_or_default();
+        let model_toml = read_layer(roots, &format!("model/{model}.toml")).unwrap_or_default();
         let mut model_bytes = model_md.clone();
         model_bytes.push(0);
         model_bytes.extend_from_slice(&model_toml);
@@ -633,6 +650,36 @@ mod tests {
         assert_eq!(l.settings.len(), 1, "thinking is still the harness's flag: {:?}", l.settings);
         let none = Layers::load(&[d], Role::Solver, "omp", "absent", Fallbacks::default());
         assert_eq!((none.server, none.omp), (None, None));
+    }
+
+    #[test]
+    fn a_nodes_layers_are_its_ops_recipe_part_and_user_prompt_around_its_adapters() {
+        let d = std::env::temp_dir().join(format!("prompts-for-op-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        for (rel, text) in [
+            ("recipe/review.md", "REVIEW\n"),
+            ("recipe/plan.md", "PLAN\n"),
+            ("user/codex-review.md", "review {day}\n"),
+            ("user/codex.md", "whole\n"),
+            ("harness/codex.md", "H\n"),
+            ("model/kimi-k3.md", "M\n"),
+            ("model/kimi-k3.toml", "[codex]\nmodel_reasoning_effort = \"low\"\n"),
+        ] {
+            let p = d.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        let l = Layers::for_op(&[d.clone()], "review", "codex", "kimi-k3").unwrap();
+        assert_eq!((l.recipe.as_str(), l.user_template.as_str()), ("REVIEW\n", "review {day}\n"));
+        assert_eq!((l.harness.as_str(), l.appended().as_deref()), ("codex", Some("H\nM\n")));
+        assert_eq!(l.settings.len(), 1);
+        assert_eq!(l.hashes.recipe, sha256_hex(b"REVIEW\n"));
+        assert_eq!(l.hashes.user_template, sha256_hex(b"review {day}\n"));
+        assert_eq!(l.hashes.harness_adapter, sha256_hex(b"H\n"));
+        let e = Layers::for_op(&[d.clone()], "build", "codex", "kimi-k3").unwrap_err();
+        assert!(e.contains("prompts/recipe/build.md"), "{e}");
+        let e = Layers::for_op(&[d], "plan", "codex", "kimi-k3").unwrap_err();
+        assert!(e.contains("prompts/user/codex-plan.md"), "{e}");
     }
 
     #[test]
