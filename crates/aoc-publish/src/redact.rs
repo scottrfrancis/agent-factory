@@ -564,6 +564,79 @@ mod tests {
         assert_eq!(odd.find(&odd.redact("an answer\n").0), Some(Marker::Answer));
     }
 
+    // In the texts below `\\n` is the two characters backslash and n, as a string literal in
+    // a design file writes them.
+
+    #[test]
+    fn a_line_whose_escapes_join_example_lines_is_replaced_whole_by_one_marker() {
+        assert_eq!(red("Start\n- `f(\"ex-one 11\\nex-two 22\")`\nEnd\n"), "Start\n[puzzle example removed]\nEnd\n");
+        assert_eq!(counts("f(\"ex-one 11\\nex-two 22\\nex-three 33\")\n"), [0, 1, 0, 0]);
+        // abcd and efgh are eight characters; the answer in the replaced line is not counted.
+        assert_eq!(red("x(\"abcd\\nefgh\") 7001234\r\nEnd"), "[puzzle example removed]\r\nEnd");
+        assert_eq!(counts("x(\"abcd\\nefgh\") 7001234\n"), [0, 1, 0, 0]);
+    }
+
+    #[test]
+    fn a_line_whose_escapes_join_three_input_lines_is_replaced_whole_by_one_marker() {
+        assert_eq!(red("a\nrun(\"qzx 4401\\nwvu 7720\\nrtp 1183\")\nb\n"), "a\n[input removed]\nb\n");
+        assert_eq!(counts("run(\"qzx 4401\\nwvu 7720\\nrtp 1183\")\n"), [0, 0, 1, 0]);
+    }
+
+    #[test]
+    fn a_line_whose_pieces_hold_no_run_is_kept_and_a_line_with_no_escape_is_one_piece() {
+        for text in [
+            "f(\"ex-one 11\\nnothing\")\n",
+            "f(\"ex-two 22\\nex-one 11\")\n",
+            "f(\"ex-one 11\\nother\\nex-two 22\")\n",
+            // efgh and ijk are seven characters.
+            "f(\"efgh\\nijk\")\n",
+            "f(\"qzx 4401\\nwvu 7720\")\n",
+            // The input's blank line ends every run.
+            "f(\"wvu 7720\\nrtp 1183\\n\\nmnb 9056\")\n",
+            "ex-one 11 ex-two 22\n",
+            "qzx 4401 wvu 7720 rtp 1183\n",
+        ] {
+            assert_eq!(red(text), text, "{text:?}");
+            assert_eq!(r().find(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn each_piece_is_trimmed_so_a_piece_of_spaces_matches_a_blank_example_line() {
+        let r = Redactor::new(&[], &["<article><pre><code>left 1\n\nright 2\n</code></pre></article>"], "");
+        assert_eq!(r.redact("f(\"left 1\\n   \\nright 2\")\n").0, "[puzzle example removed]\n");
+        assert_eq!(r.redact("f(\"left 1\\n  x  \\nright 2\")\n").0, "f(\"left 1\\n  x  \\nright 2\")\n");
+    }
+
+    #[test]
+    fn a_line_whose_pieces_hold_a_run_takes_the_first_marker_of_example_input_and_prose() {
+        // The line holds 24 characters of an input line; its pieces hold an example run.
+        assert_eq!(counts("kjhgfdsa-long-input-row-0123456789-zyx ex-one 11\\nex-two 22\n"), [0, 1, 0, 0]);
+        // The pieces hold an example run and an input run.
+        assert_eq!(counts("f(\"ex-one 11\\nex-two 22\\nqzx 4401\\nwvu 7720\\nrtp 1183\")\n"), [0, 1, 0, 0]);
+        // The line holds twelve words of prose; its pieces hold an input run.
+        let prose = "the quick brown fox jumps over the lazy dog while the cat qzx 4401\\nwvu 7720\\nrtp 1183\n";
+        assert_eq!(red(prose), "[input removed]\n");
+    }
+
+    #[test]
+    fn example_runs_in_pieces_and_across_lines_that_touch_become_one_marker() {
+        assert_eq!(red("ex-one 11\nex-two 22\nf(\"abcd\\nefgh\")\nEnd\n"), "[puzzle example removed]\nEnd\n");
+        assert_eq!(counts("ex-one 11\nex-two 22\nf(\"abcd\\nefgh\")\n"), [0, 1, 0, 0]);
+    }
+
+    #[test]
+    fn the_gate_reads_a_line_at_its_escapes_as_the_scrub_does() {
+        let raw = [
+            ("f(\"ex-one 11\\nex-two 22\")\n", Marker::Example),
+            ("f(\"qzx 4401\\nwvu 7720\\nrtp 1183\")\n", Marker::Input),
+        ];
+        for (text, marker) in raw {
+            assert_eq!(r().find(text), Some(marker), "{text:?}");
+            assert_eq!(r().find(&r().redact(text).0), None, "{text:?}");
+        }
+    }
+
     #[test]
     fn counts_add_up() {
         let mut a = r().redact("7001234\nqzx 4401\nwvu 7720\nrtp 1183\n").1;
