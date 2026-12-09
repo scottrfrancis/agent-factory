@@ -2389,9 +2389,16 @@ impl Session for NodeSessions<'_, '_> {
         let (flags, layers_dir) = layer_files(&dir, &layers)?;
         DockerRunner::for_run(&dir)
             .with_layers(flags, layers_dir)
-            .run_observed(&graph_run::node_spec(self.spec, run), &run.limits, &mut *self.on_line)
+            .run_observed(&node_run_spec(self.spec, run, &self.part.cfg.puzzle_image), &run.limits, &mut *self.on_line)
             .map_err(|e| e.to_string())
     }
+}
+
+/// A graph node's container (B-78, B-79): the seat's, with the node's harness, model and name,
+/// in the image of the node's own harness. The seat's image is its `record_as` node's, which in
+/// a line that mixes omp with another harness is the wrong one for some of its nodes.
+fn node_run_spec(seat: &RunSpec, run: &NodeRun<'_>, puzzle_image: &str) -> RunSpec {
+    RunSpec { image: rig_image(puzzle_image, &run.node.harness).to_string(), ..graph_run::node_spec(seat, run) }
 }
 
 /// A seat of line G's harness version: the one `af-remote versions` read in the laptop's rig image
@@ -2758,6 +2765,36 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_graph_node_runs_in_its_own_harness_image_whatever_the_seat_records() {
+        let node = |harness: &str| factory_core::graph::Node {
+            id: "B2".into(),
+            op: "build".into(),
+            harness: harness.into(),
+            model: "m".into(),
+            provider: "litellm".into(),
+        };
+        let seat = |image: &str| RunSpec {
+            name: "af-day-05-part-1-i12-rig-b-r1-7".into(),
+            image: image.into(),
+            rig: Rig { name: "rig-b".into(), harness: "omp".into(), model: "m".into(), provider: "litellm".into(), effort: None },
+            workspace: "/w".into(),
+            puzzle_dir: None,
+            network: "af-rigs".into(),
+            proxy_key: "key-rig-b".into(),
+            proxy_base_url: "http://litellm:4000".into(),
+        };
+        let limits = Limits { wall: Duration::from_secs(60), token_budget: 1 };
+        let (codex, omp) = (node("codex"), node("omp"));
+        let run = |n| NodeRun { visit: 0, node: n, feedback: String::new(), limits };
+        let reviewer = node_run_spec(&seat(remote::RIG_IMAGE), &run(&codex), "af-puzzle:stage0");
+        assert_eq!(reviewer.image, "af-puzzle:stage0", "a codex node on a seat recorded as omp");
+        assert_eq!(reviewer.rig.harness, "codex");
+        let builder = node_run_spec(&seat("af-puzzle:stage0"), &run(&omp), "af-puzzle:stage0");
+        assert_eq!(builder.image, remote::RIG_IMAGE, "an omp node on a seat recorded as another harness");
+        assert_eq!(builder.name, "af-day-05-part-1-i12-rig-b-r1-7-1b2");
     }
 
     #[test]
