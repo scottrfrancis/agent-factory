@@ -4,14 +4,24 @@
 [codex]
 [omp]
 
-# The laptop's llama.cpp server for line G (B-65). These are the settings line G's evals start from
-# (Scott, 2026-12-07, ADR-0017): the runbook's flags with one slot, thinking off at the server, and
-# Qwen's coding sampling, as experiment 1 ran them on data issue #159.
+# The laptop's llama.cpp server for line G (B-65), as the Start setting of the before-and-after
+# campaign (Scott, 2026-12-09): the live night's stand-in from 18:56 on 2026-12-06, written here in
+# place of the retired g-tuning script. The runbook's flags with one slot are the args, as af-remote
+# passed them that night, and the stand-in's seven variables are the env: thinking on with an
+# 8,192-token budget closed by the act-now message, no reasoning kept in the history, and Qwen's
+# thinking-mode sampling with no penalty. omp keeps its defaults: no context window, no reply cap.
 [server]
 kind = "llama"
 args = [
   "--n-cpu-moe", "41", "--flash-attn", "on", "--spec-type", "draft-mtp", "--spec-draft-n-max", "3",
   "--ctx-size", "131072", "--parallel", "1", "--jinja", "--alias", "qwen3.6-35b-a3b-mtp",
-  "--reasoning-budget", "0", "--chat-template-kwargs", "{\"enable_thinking\":false}",
-  "--temp", "0.6", "--top-k", "20", "--top-p", "0.95", "--min-p", "0",
 ]
+
+[server.env]
+LLAMA_ARG_THINK_BUDGET = "8192"
+LLAMA_ARG_THINK_BUDGET_MESSAGE = "Thinking budget reached. Act now: write the code with a tool call, then build and test it."
+LLAMA_ARG_REASONING_PRESERVE = "false"
+LLAMA_ARG_TEMPERATURE = "0.6"
+LLAMA_ARG_TOP_K = "20"
+LLAMA_ARG_TOP_P = "0.95"
+LLAMA_ARG_MIN_P = "0"
