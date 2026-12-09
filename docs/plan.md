@@ -253,6 +253,7 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-72 | A part 2 answer equal to the day's accepted part 1 answer is treated as rejected | [Controller](#controller) | B-70 | |
 | B-73 | `puzzle.md` without the input link, and without emphasis around inline code | [Controller](#controller) | B-72 | |
 | B-74 | A seat stopped at its wall limit is built, run and checked, its row marked `after_wall` | [Controller](#controller) | B-73 | |
+| B-76 | The remote runner starts `ssh` through the retry the `gh` client uses while exec reports the file busy | [Line G on BladeRunner14](#line-g-on-bladerunner14) | B-55 | |
 
 B-10 is configuration, so its tests are smoke checks on hasami.
 
@@ -435,6 +436,10 @@ The plan unit's layers hold the recipe's first half, `prompts/recipe/plan.md`, a
 The controller reads the stream and `times.json` as before, and copies the `units` list into the run's record row, with each unit's wall seconds. The seat's counters cover both units. Its record says `units` `plan,build`, and the row's `harness` and `model` are as for a one-unit seat. A two-unit seat is a seat of its line in every other way: one row, one crate, one answer, scored as any other.
 
 Tests for B-71 cover: `config/rigs.toml` accepting `units = ["plan", "build"]` on a bladerunner rig, and refusing it on a dev rig, refusing another value, and refusing a two-unit rig whose model has no `[plan]` table or `wall_seconds`; the bundle of a two-unit seat holding the `plan` member with `AGENTS.md` from `prompts/recipe/plan.md` and the plan user prompt, the build unit's layers from `prompts/recipe/build.md` and the build user prompt, and `seat.json`'s `plan` object with the plan unit's settings; a one-unit seat's bundle unchanged; `af-remote` refusing a `plan` member without a `plan` object and the reverse, before any `docker run`; `af-remote` with a fake `docker` running the plan unit's container with the plan unit's server settings and wall, then the build unit's container with the build unit's settings, in that order, the model server restarted between them; a file the plan unit adds to `work` deleted and a file it changes put back, with `PLAN.md` and `TESTS.md` kept and `restored` counting the rest; a plan unit that writes no `PLAN.md`, with no build unit run and the record saying `no plan`; the `af_unit` line between the units' events in the stream; the build unit's wall limit as the seat's less the plan unit's time; and `times.json`'s `units` list copied into the record row.
+
+B-76 keeps the remote runner from failing on a busy executable (Scott, 2026-12-08). On dev, `remote::tests::a_run_session_that_ends_255_is_the_host_before_any_line_and_the_session_after` failed once with `Text file busy` during a mutation baseline and passed on a rerun. Its fake `ssh` is a script the test writes and then runs. When another test thread forks while that script is open for writing, the child holds the descriptor until it execs, and running the script in that window fails with `ETXTBSY`. The `gh` client already starts `gh` through `spawn_retrying_busy`, which tries again every 20 ms, up to 50 times, while exec reports `ETXTBSY`, and fails at once on any other error. The remote runner starts `ssh` through the same function, for a request and for a run, so the controller keeps one copy of it. In service the program is the system's `ssh`, which nothing writes, so the retry never fires there.
+
+Tests for B-76 cover a remote `stop` and a remote run, each starting a fake `ssh` that the test holds open for writing and closes 200 ms later, each going ahead once it is closed; and a fake `ssh` path that does not exist, failing at once.
 
 ### Validator
 
