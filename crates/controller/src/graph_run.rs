@@ -449,6 +449,18 @@ impl GraphRecord {
         GraphRecord { name: line.name.clone(), sha256: line.sha256.clone(), end: walked.end.word().to_string(), nodes }
     }
 
+    /// Sets each node's `harness_version` to `version_of(harness, stream)`, with the node's harness
+    /// and its own stream in `run_dir`, so a line that mixes harnesses records every version.
+    pub fn with_versions(mut self, run_dir: &Path, mut version_of: impl FnMut(&str, &str) -> String) -> GraphRecord {
+        for (k, n) in self.nodes.iter_mut().enumerate() {
+            let id = n["id"].as_str().unwrap_or_default().to_string();
+            let harness = n["harness"].as_str().unwrap_or_default().to_string();
+            let stream = fs::read_to_string(node_dir(run_dir, k, &id).join(STREAM_FILE)).unwrap_or_default();
+            n["harness_version"] = json!(version_of(&harness, &stream));
+        }
+        self
+    }
+
     pub fn to_json(&self) -> Value {
         json!({ "name": self.name, "sha256": self.sha256, "end": self.end, "nodes": self.nodes })
     }
@@ -872,6 +884,22 @@ edges = [
         assert!(!GraphRecord { end: INSPECT.into(), ..r }.no_route());
         assert_eq!(GraphRecord::read(&tmp("no-record")), None);
         assert_eq!([End::Inspect.word(), End::NoRoute.word(), End::Stopped(RunStatus::TokenBudget).word(), End::Failed(String::new()).word()], ["inspect", "no route", "stopped", "failed"]);
+    }
+
+    #[test]
+    fn each_node_records_its_own_harnesss_version_read_with_its_own_stream() {
+        let dir = tmp("versions");
+        write(&node_dir(&dir, 0, "B1"), STREAM_FILE, "omp stream");
+        write(&node_dir(&dir, 1, "B3"), STREAM_FILE, "codex stream");
+        let nodes = vec![json!({ "id": "B1", "harness": "omp" }), json!({ "id": "B3", "harness": "codex" }), json!({ "id": "B2", "harness": "pi" })];
+        let r = GraphRecord { name: "b".into(), sha256: "ab".into(), end: INSPECT.into(), nodes }
+            .with_versions(&dir, |harness, stream| format!("{harness} read from <{stream}>"));
+        let versions: Vec<&str> = r.nodes.iter().map(|n| n["harness_version"].as_str().unwrap_or("none")).collect();
+        assert_eq!(versions, ["omp read from <omp stream>", "codex read from <codex stream>", "pi read from <>"], "the third node left no stream");
+        let mut row = json!({ "harness_version": "omp/1" });
+        r.row_fields(&mut row);
+        assert_eq!(row["nodes"][1]["harness_version"], "codex read from <codex stream>");
+        assert_eq!(row["harness_version"], "omp/1", "the row's own stays its record_as node's");
     }
 
     #[test]
