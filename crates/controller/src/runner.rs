@@ -5,7 +5,8 @@
 //! two environment variables: the rig's proxy key and the proxy's base URL.
 //! Nothing else from the controller's environment enters it: no `GH_TOKEN`, no
 //! gh config and no Docker socket. An omp rig also gets its config overlay
-//! ([`omp_config`]), mounted read-only at [`RIG_OMP`].
+//! ([`omp_config`]), mounted read-only at [`RIG_OMP`], and a writable home at
+//! [`RIG_OMP_HOME`] holding its models file ([`omp_models_yml`]).
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -19,6 +20,7 @@ use factory_core::Rig;
 use serde_json::Value;
 
 use crate::Error;
+use crate::remote::RIG_OMP_HOME;
 use crate::stream::{Counters, StreamReader};
 
 /// Where the workspace is mounted in a rig container, and its working directory.
@@ -38,6 +40,11 @@ pub const OMP_DIR: &str = "omp";
 pub const OMP_CONFIG_FILE: &str = "config.yml";
 /// Where an omp run's [`OMP_DIR`] is mounted, read-only.
 pub const RIG_OMP: &str = "/omp";
+/// The directory of an omp run's directory mounted writable at [`RIG_OMP_HOME`], omp's home: omp
+/// writes a native addon there when it starts, and reads [`OMP_MODELS_FILE`] from it (B-79).
+pub const OMP_HOME_DIR: &str = "omp-home";
+/// omp's models file, in [`OMP_HOME_DIR`] and under [`RIG_OMP_HOME`] ([`omp_models_yml`]).
+pub const OMP_MODELS_FILE: &str = "agent/models.yml";
 /// The tools an omp rig is offered: no `web_search`, no `eval`, whose browser reaches the web,
 /// and no `task`, so the line is a single agent (docs/plan.md#line-g-on-bladerunner14).
 pub const OMP_TOOLS: &str = "read,edit,write,bash,grep,glob,todo";
@@ -183,6 +190,8 @@ impl DockerRunner {
         if let Some(d) = self.run_dir.as_ref().filter(|_| spec.rig.harness == "omp") {
             argv.push("--mount".into());
             argv.push(format!("type=bind,src={},dst={RIG_OMP},readonly", d.join(OMP_DIR).display()));
+            argv.push("--mount".into());
+            argv.push(format!("type=bind,src={},dst={RIG_OMP_HOME}", d.join(OMP_HOME_DIR).display()));
         }
         argv.push("--env".into());
         argv.push(format!("{key_var}={}", spec.proxy_key));
@@ -253,14 +262,30 @@ fn yaml_string(s: &str) -> String {
 /// server's address on the rig's network, with the rig's model. `apiKey` names the variable
 /// that holds the key, as pi's provider file does, so the overlay holds no secret.
 pub fn omp_config(spec: &RunSpec) -> String {
+    format!("edit:\n  mode: replace\ntools:\n  approvalMode: yolo\n{}", omp_models_yml(spec))
+}
+
+/// omp's `agent/models.yml` for a run (B-79): one OpenAI-compatible provider, named as the rig's
+/// `provider` so `--model` finds it, at `spec.proxy_base_url`, serving the rig's model alone.
+/// `apiKey` names the variable [`DockerRunner::command`] sets to the key, so the file holds no
+/// secret. On dev the address is the proxy's, which makes the proxy omp's only provider.
+pub fn omp_models_yml(spec: &RunSpec) -> String {
     let (key_var, _) = proxy_vars(&spec.rig);
     format!(
-        "edit:\n  mode: replace\ntools:\n  approvalMode: yolo\nproviders:\n  {}:\n    baseUrl: {}\n    api: openai-completions\n    apiKey: {}\n    models:\n      - id: {}\n",
+        "providers:\n  {}:\n    baseUrl: {}\n    api: openai-completions\n    apiKey: {}\n    models:\n      - id: {}\n",
         yaml_string(&spec.rig.provider),
         yaml_string(&spec.proxy_base_url),
         yaml_string(key_var),
         yaml_string(&spec.rig.model),
     )
+}
+
+/// Writes `text` to `path`, creating its directory first.
+fn write_with_parents(path: &Path, text: &str) -> Result<(), Error> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e))?;
+    }
+    fs::write(path, text).map_err(|e| Error::io(path.display(), e))
 }
 
 impl Runner for DockerRunner {
@@ -279,10 +304,8 @@ impl DockerRunner {
             // omp stops itself at the wall limit, as the runner would stop it.
             argv.extend(["--max-time".to_string(), limits.wall.as_secs().to_string()]);
             if let Some(dir) = &self.run_dir {
-                let dir = dir.join(OMP_DIR);
-                fs::create_dir_all(&dir).map_err(|e| Error::io(dir.display(), e))?;
-                let path = dir.join(OMP_CONFIG_FILE);
-                fs::write(&path, omp_config(spec)).map_err(|e| Error::io(path.display(), e))?;
+                write_with_parents(&dir.join(OMP_DIR).join(OMP_CONFIG_FILE), &omp_config(spec))?;
+                write_with_parents(&dir.join(OMP_HOME_DIR).join(OMP_MODELS_FILE), &omp_models_yml(spec))?;
             }
         }
         self.run_argv_observed(&argv, &spec.name, limits, on_line)
