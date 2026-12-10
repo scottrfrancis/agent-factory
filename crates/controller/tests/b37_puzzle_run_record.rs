@@ -231,6 +231,31 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
 
+/// Furnishes `$AF_HOME` with copies of what the controller reads relative to its working
+/// directory: the prompts, the proxy's price list and the puzzle image's Dockerfile. The tests run
+/// the controller from `$AF_HOME`, as B-78's do, so it reads the fixture `config/rigs.toml` there
+/// and never the repo's live one, which may name graph lines (B-65: a change to the live file
+/// breaks no test but `b65_live_config`).
+fn furnish(af: &Path) {
+    let repo = repo_root();
+    copy_tree(&repo.join("prompts"), &af.join("prompts"));
+    fs::copy(repo.join("config/litellm.yaml"), af.join("config/litellm.yaml")).unwrap();
+    fs::create_dir_all(af.join("images/puzzle")).unwrap();
+    fs::copy(repo.join("images/puzzle/Dockerfile"), af.join("images/puzzle/Dockerfile")).unwrap();
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap().flatten() {
+        let (src, dest) = (e.path(), to.join(e.file_name()));
+        if e.file_type().unwrap().is_dir() {
+            copy_tree(&src, &dest);
+        } else {
+            fs::copy(&src, &dest).unwrap();
+        }
+    }
+}
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .current_dir(dir)
@@ -280,6 +305,7 @@ impl World {
         // The two repositories GitHub would hold.
         let rigs_toml = fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rigs.toml")).unwrap();
         fs::write(af.join("config/rigs.toml"), &rigs_toml).unwrap();
+        furnish(&af);
         fs::copy(repo_root().join("config/litellm.yaml"), af.join("config/litellm.yaml")).unwrap();
         for (name, file, text) in [
             (DATA, "2026/day-05/input.txt", "21\n"),
@@ -414,7 +440,7 @@ impl World {
         let out = self.root.join("controller.out");
         let err = self.root.join("controller.err");
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_controller"));
-        cmd.current_dir(repo_root())
+        cmd.current_dir(&self.af)
             .env_clear()
             .env("PATH", format!("{}:{orig}", self.fake.join("bin").display()))
             .env("HOME", &self.home)
