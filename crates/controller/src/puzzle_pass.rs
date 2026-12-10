@@ -1359,8 +1359,12 @@ impl Part<'_> {
         let ran: Vec<&str> = walked.visits.iter().map(|v| v.node.as_str()).collect();
         log(self.cfg, &format!("{}: {} ran {} and ended at {}", self.item(), seat.rig.name, ran.join(", "), walked.end.word()));
         let prices = config_text(self.cfg, "litellm.yaml").and_then(|t| Prices::from_litellm_yaml(&t).ok());
-        let kept = graph_run::gather(&seat.run_dir, &walked)
-            .and_then(|()| GraphRecord::of(&g.line, &walked, &seat.run_dir, prices.as_ref()).write(&seat.run_dir));
+        let dockerfile = fs::read_to_string("images/puzzle/Dockerfile").ok();
+        let kept = graph_run::gather(&seat.run_dir, &walked).and_then(|()| {
+            GraphRecord::of(&g.line, &walked, &seat.run_dir, prices.as_ref())
+                .with_versions(&seat.run_dir, |harness, stream| node_version(self.versions, harness, stream, dockerfile.as_deref()))
+                .write(&seat.run_dir)
+        });
         if let Err(e) = kept {
             log(self.cfg, &format!("{}: {} graph record not kept: {e}", self.item(), seat.rig.name));
         }
@@ -2394,6 +2398,17 @@ impl Session for NodeSessions<'_, '_> {
     }
 }
 
+/// A graph node's harness version: the pass's read for a harness whose stream carries none
+/// (B-46), or what its own `stream` or the puzzle image's `dockerfile` says, as a seat's row reads
+/// its own.
+fn node_version(versions: &PassVersions, harness: &str, stream: &str, dockerfile: Option<&str>) -> String {
+    if matches!(harness, "pi" | "omp" | "codex") {
+        versions.lock().unwrap_or_else(|e| e.into_inner()).get(harness)
+    } else {
+        harness_version(harness, stream, dockerfile)
+    }
+}
+
 /// A graph node's container (B-78, B-79): the seat's, with the node's harness, model and name,
 /// in the image of the node's own harness. The seat's image is its `record_as` node's, which in
 /// a line that mixes omp with another harness is the wrong one for some of its nodes.
@@ -2765,6 +2780,17 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_graph_nodes_harness_version_is_the_passs_read_or_from_its_own_stream() {
+        let versions: PassVersions = Mutex::new(HarnessVersions::new(Box::new(|h: &str| Ok(format!("{h}-9.9")))));
+        for h in ["omp", "codex", "pi"] {
+            assert_eq!(node_version(&versions, h, "", None), format!("{h}-9.9"), "{h} streams carry no version");
+        }
+        let stream = "{\"type\":\"system\",\"claude_code_version\":\"2.1.336\"}\n";
+        assert_eq!(node_version(&versions, "claude-code", stream, None), "2.1.336");
+        assert_eq!(node_version(&versions, "claude-code", "", Some("ARG CLAUDE_CODE_VERSION=2.1.300\n")), "2.1.300");
     }
 
     #[test]
