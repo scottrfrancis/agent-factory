@@ -273,6 +273,8 @@ The run record keeps its row and gains:
 
 Six candidates, scored against the request's R1 to R10. The verdicts for Gas City, OpenRig, Symphony and Attractor on R1 to R8 are the blogs session's desk check of 2026-12-09 (blogs research note 23), whose Gas City claims on ordering and suspension I checked against the CLI reference. AX, and R9 and R10 for every framework, come from the projects' repos, docs and release feeds read on 2026-12-09. Nothing was installed or run. "Designed" means the coded design in section 2 meets the requirement on paper. Its pieces exist in today's code, but the design has not run.
 
+Only free and open-source software is a candidate. All six qualify: Gas City and its Beads store are MIT, and OpenRig, Symphony, Attractor, AX and Substrate are Apache-2.0. Gas City is open core, the only candidate that is: its steward sells a commercial edition alongside it, which the Gas City column does not use (see its evidence).
+
 | | 1. Extend the controller | 2. Gas City | 3. OpenRig | 4. Symphony | 5. Attractor | 6. AX on Substrate |
 | --- | --- | --- | --- | --- | --- | --- |
 | R1 editable backlog | Designed | Partly | Partly | Partly | No | No |
@@ -291,6 +293,7 @@ Six candidates, scored against the request's R1 to R10. The verdicts for Gas Cit
 Extend the controller. R6 and R8 exist today: the Docker and remote runners behind one Strategy, B-68's three harnesses over SSH and Codex on dev, B-65's settings in `seat.json`, and B-78's graph executor on its branch. R4's pieces exist (`docker kill` by deterministic name, `af-remote`'s session-end kill). R9 is the code that holds the boundaries now. R10: no new service beyond a systemd template unit, no license, and the cost is the builds in section 5.
 
 Gas City (v1.5.1 of 2026-10-24, MIT, 1,644 stars, 203 contributors).
+- Licence: gc and bd are MIT ([LICENSE](https://github.com/gastownhall/gascity/blob/main/LICENSE), [beads](https://github.com/gastownhall/beads)). Gas City, Inc. stewards both and sells Beads Team Server, "a commercial product for teams" offered as managed SaaS or self-hosted ([gascity.com](https://gascity.com)), and gc also runs a pinned Enterprise build of bd ([installation](https://github.com/gastownhall/gascity/blob/main/docs/getting-started/installation.md)). The column scores the MIT gc with open-source bd 1.3.2 to 1.3.4, or `GC_BEADS=file`.
 - R1: ready work comes out "in canonical ready order (priority, created_at, id)" ([CLI reference](https://docs.gascity.com/reference/cli)), so a P0 bead goes first, but there is no arbitrary reorder.
 - R3: `gc suspend`, `gc rig suspend` and `gc agent suspend`; a suspended agent's session is drained "unless it still holds open assigned work" (CLI reference), which matches "let running work finish". Gas City's rig is a project scope, not one of our positions, so the names would clash.
 - R4: no reset verb; closing a bead as abandoned and killing its session would do it, a combination its docs do not describe (note 23).
