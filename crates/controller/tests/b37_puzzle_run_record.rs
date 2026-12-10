@@ -562,8 +562,8 @@ fn codex(input: u64, cached: u64, output: u64, reasoning: u64) -> String {
 const VALIDATOR_STREAM: &str = r#"{"type":"assistant","message":{"id":"v1","content":[{"type":"text","text":"suite"}],"usage":{"input_tokens":1000,"cache_creation_input_tokens":800,"cache_read_input_tokens":4000,"output_tokens":200}}}
 {"type":"result","subtype":"success","total_cost_usd":50.0,"duration_api_ms":2500}
 "#;
-// sonnet: 1000*2e-6 + 200*1e-5 + 4000*1e-7 + 800*2.5e-6
-const VALIDATOR_COST: f64 = 0.002 + 0.002 + 0.0004 + 0.002;
+// fable (B-88): 1000*8e-6 + 200*4e-5 + 4000*2e-7 + 800*1e-5
+const VALIDATOR_COST: f64 = 0.008 + 0.008 + 0.0008 + 0.008;
 
 /// The fixture crate: 5 + 3 non-blank lines of Rust, with blank and whitespace-only lines
 /// between, and a README that is not Rust.
