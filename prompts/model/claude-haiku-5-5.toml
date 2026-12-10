@@ -1,0 +1,5 @@
+# This model's settings in each harness. An absent key keeps the harness's default.
+[claude-code]
+[pi]
+[codex]
+[omp]
