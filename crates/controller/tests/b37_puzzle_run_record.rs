@@ -742,7 +742,7 @@ fn a_codex_solver_row_is_a_full_record_with_tokens_by_type() {
 fn the_validators_row_is_a_full_record_too() {
     let r = first_row(world(), "validator");
     assert_full_record(&r);
-    assert_eq!((r["role"].as_str(), r["harness"].as_str(), r["model"].as_str()), (Some("validator"), Some("claude-code"), Some("claude-sonnet-5-5")));
+    assert_eq!((r["role"].as_str(), r["harness"].as_str(), r["model"].as_str()), (Some("validator"), Some("claude-code"), Some("claude-fable-5-2")));
     assert_tokens(&r, 1000, 4000, 800, 200, 0);
     assert!(close(&r["cost_usd"], VALIDATOR_COST), "{r}");
     assert!(close(&r["model_seconds"], 2.5), "{r}");
