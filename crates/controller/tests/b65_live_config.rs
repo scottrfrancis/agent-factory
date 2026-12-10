@@ -18,9 +18,29 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use factory_core::RigConfig;
+use factory_core::graph::Graph;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+}
+
+/// The live graph of a rig whose entry names one (B-78), `config/graphs/<name>.toml`.
+fn live_graph(cfg: &RigConfig, rig: &str) -> Option<Graph> {
+    let name = cfg.graph(rig)?;
+    let path = root().join("config/graphs").join(format!("{name}.toml"));
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    Some(Graph::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+}
+
+/// The models a live rig runs: its own, or each of its graph's nodes'.
+fn live_models(cfg: &RigConfig) -> BTreeSet<String> {
+    cfg.rigs
+        .iter()
+        .flat_map(|r| match live_graph(cfg, &r.name) {
+            Some(g) => g.nodes.iter().map(|n| n.model.clone()).collect(),
+            None => vec![r.model.clone()],
+        })
+        .collect()
 }
 
 fn live() -> String {
@@ -38,6 +58,12 @@ fn the_live_rigs_file_parses_names_each_rig_once_and_each_model_has_an_adapter()
         // Each rig's own entry appears once in the text, as `<name> = {`.
         let entries = text.lines().filter(|l| l.trim_start().starts_with(&format!("{} =", r.name))).count();
         assert_eq!(entries, 1, "{} has {entries} entries in config/rigs.toml", r.name);
+        // A graph line's models are its nodes', and the graph check holds every rule, the
+        // prompts of each node's harness, model and op among them (B-78).
+        if let Some(g) = live_graph(&cfg, &r.name) {
+            g.check(&r.name, &[root().join("prompts")]).unwrap_or_else(|e| panic!("rig {}: its live graph breaks {e}", r.name));
+            continue;
+        }
         let adapter = root().join("prompts/model").join(format!("{}.md", r.model));
         assert!(adapter.is_file(), "rig {} runs model {}, which has no {}", r.name, r.model, adapter.display());
     }
@@ -89,7 +115,8 @@ fn check_tables(model: &str, t: &toml::Table) {
 fn every_server_table_in_the_live_model_files_is_valid_and_the_line_g_models_hold_one() {
     let text = live();
     let cfg = RigConfig::parse(&text).unwrap();
-    let models: BTreeSet<String> = cfg.rigs.iter().map(|r| r.model.clone()).collect();
+    let models = live_models(&cfg);
+    assert!(!models.contains(""), "every live rig, and every node of a live graph, names a model");
     for m in &models {
         let path = root().join("prompts/model").join(format!("{m}.toml"));
         let t: toml::Table = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())).parse().unwrap_or_else(|e| panic!("{}: {e}", path.display()));
