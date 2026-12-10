@@ -1,0 +1,19 @@
+# Line C: plan, build, review (B-78, ADR-0020; Scott, 2026-12-09).
+# The planner and builder are Scott's picks; the reviewer is a rig class the factory had not run before.
+nodes = [
+  { id = "C1", op = "plan",   harness = "pi",          model = "coder",     provider = "litellm" },
+  { id = "C2", op = "build",  harness = "pi",          model = "workhorse", provider = "litellm" },
+  { id = "C3", op = "review", harness = "claude-code", model = "glm-5.4",   provider = "litellm" },
+]
+edges = [
+  { from = "C1", to = "C2", keep = ["PLAN.md", "TESTS.md"] },
+  # A build that follows a review goes to inspection; the first build goes to review.
+  { from = "C2", to = "inspect", keep = "all", when = { file = "REVIEW.md", exists = true } },
+  { from = "C2", to = "C3", keep = "all" },
+  { from = "C3", to = "C2", keep = ["REVIEW.md"], max = 1,
+    when = { file = "REVIEW.md", first_line = "verdict: changes" },
+    feedback = "A reviewer read your build against PLAN.md and wrote REVIEW.md in /work. Address each finding there, then stop." },
+  { from = "C3", to = "inspect", keep = ["REVIEW.md"] },
+]
+rework_from = "C2"
+rework_keep = ["PLAN.md", "TESTS.md"]
