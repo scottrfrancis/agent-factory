@@ -160,7 +160,7 @@ pub fn summarize_codex_stream(text: &str) -> Result<Usage, Error> {
 
 /// A run's usage by type and the usage it is priced on: for Codex, whose input holds its
 /// cached input, the cached tokens are priced once, at the cache-read price.
-fn usage_of(harness: &str, stream: &str) -> Result<(Usage, Usage), Error> {
+pub fn usage_of(harness: &str, stream: &str) -> Result<(Usage, Usage), Error> {
     if harness == "codex" {
         let u = summarize_codex_stream(stream)?;
         let priced = Usage { input: u.input.saturating_sub(u.cache_read), reasoning: 0, ..u.clone() };

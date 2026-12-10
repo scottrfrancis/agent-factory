@@ -711,15 +711,51 @@ pub fn last_record(paths: &[&str], day: u8, part: u8, rig: &str, issue: Option<u
 /// then starts from `main`, never from an older issue's branch. `branches`
 /// holds only those with a crate at their rig's crate path.
 pub fn part1_base(branches: &[&str], records: &[&str], day: u8, rigs: &[&str], rig: &str) -> Option<String> {
-    let newest = rigs
-        .iter()
+    let newest = part1_newest(branches, records, day, rigs)?;
+    last_branch(branches, day, 1, rig, Some(newest))
+}
+
+/// The day's newest part 1 issue, the highest among every rig's part 1 `branches` and run
+/// `records`, as [`part1_base`] finds it; `None` when no rig has run part 1 of the day.
+pub fn part1_newest(branches: &[&str], records: &[&str], day: u8, rigs: &[&str]) -> Option<u64> {
+    rigs.iter()
         .flat_map(|r| {
             let on_branches = branches.iter().filter_map(move |b| solve_branch_run(b, day, 1, r));
             on_branches.chain(records.iter().filter_map(move |p| record_run(p, day, 1, r)))
         })
         .map(|(issue, _)| issue)
-        .max()?;
-    last_branch(branches, day, 1, rig, Some(newest))
+        .max()
+}
+
+/// Where a seat's workspace starts before its first run on a part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// Empty: part 1, or a rerun's part 2 on a day where no line has run part 1.
+    Empty,
+    /// The line's crate on its part 1 branch, for the day's newest part 1 issue (B-49).
+    Part1(String),
+    /// The line's crate on the data repo's `main`, where a live part 2 falls back to (B-49).
+    Main,
+    /// None: a rerun's part 2 whose line left no crate on the same rerun's part 1, so the seat
+    /// does not run and its record says `no part 1` (B-78).
+    NoPart1,
+}
+
+/// The verdict of a rerun's part 2 seat that [`Origin::NoPart1`] keeps from running.
+pub const NO_PART1: &str = "no part 1";
+
+/// Where a part 2 seat starts (B-49, B-78): from its line's `branch` on the day's newest part 1
+/// issue when there is one. Without it, a live part falls back to the line's crate on `main`; a
+/// `rerun` never does, since that crate is a solved one: when part 1 ran on the day (`ran`), the
+/// line left nothing on it and the seat does not run, and when it never ran, the seat starts
+/// empty, as a rerun of part 2 alone does (B-56).
+pub fn part2_origin(rerun: bool, ran: bool, branch: Option<String>) -> Origin {
+    match (branch, rerun, ran) {
+        (Some(b), _, _) => Origin::Part1(b),
+        (None, false, _) => Origin::Main,
+        (None, true, true) => Origin::NoPart1,
+        (None, true, false) => Origin::Empty,
+    }
 }
 
 /// The hold file under `$AF_HOME` (`~/af/HOLD` on dev): the lines to keep out of the run (B-65).
@@ -934,6 +970,30 @@ mod plan_tests {
         let with_others = [b6.as_str(), d4.as_str(), p2.as_str(), z.as_str()];
         assert_eq!(part1_base(&with_others, &others, 5, &rigs, "rig-b"), Some(b6.clone()));
         assert_eq!(part1_base(&[], &[], 5, &rigs, "rig-a"), None);
+    }
+
+    #[test]
+    fn the_days_newest_part_1_issue_counts_branches_and_records_of_the_lines_only() {
+        let rigs = ["rig-a", "rig-b"];
+        let (a6, b9) = (solve_branch(5, 1, "rig-a", 6, 3), solve_branch(5, 1, "rig-b", 9, 1));
+        assert_eq!(part1_newest(&[], &[], 5, &rigs), None);
+        assert_eq!(part1_newest(&[a6.as_str()], &[], 5, &rigs), Some(6));
+        assert_eq!(part1_newest(&[a6.as_str(), b9.as_str()], &[], 5, &rigs), Some(9));
+        assert_eq!(part1_newest(&[a6.as_str()], &["2026/records/day-05-part-1-i11-rig-b-r1.jsonl"], 5, &rigs), Some(11));
+        assert_eq!(part1_newest(&[a6.as_str()], &["2026/records/day-05-part-1-i11-rig-z-r1.jsonl"], 5, &rigs), Some(6));
+        assert_eq!(part1_newest(&[a6.as_str()], &[], 4, &rigs), None, "another day's");
+    }
+
+    #[test]
+    fn a_part_2_seat_starts_from_its_part_1_branch_and_only_a_live_one_falls_back_to_main() {
+        let b = || Some("solve/day-05-part-1-rig-b-i20-r1".to_string());
+        for (rerun, ran) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert_eq!(part2_origin(rerun, ran, b()), Origin::Part1(b().unwrap()), "rerun {rerun}, ran {ran}");
+        }
+        assert_eq!(part2_origin(false, true, None), Origin::Main, "a live part's merged branch");
+        assert_eq!(part2_origin(false, false, None), Origin::Main);
+        assert_eq!(part2_origin(true, true, None), Origin::NoPart1, "the same rerun ran and the line left nothing");
+        assert_eq!(part2_origin(true, false, None), Origin::Empty, "no part 1 ran on the day");
     }
 
     #[test]

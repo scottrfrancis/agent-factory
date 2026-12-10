@@ -14,6 +14,10 @@
 //! issues: the validator and every rig in `config/rigs.toml` run on each
 //! part, and only an answer that passes the suite and the bounds is pushed
 //! and commented.
+//!
+//! `controller check-graphs` runs the check the pass runs on each line's graph
+//! (B-78, ADR-0020) on `config/` and `prompts/` in its working directory, with
+//! no secret, so a pull request can run it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -604,8 +608,12 @@ const BUDGET_OUT_ERROR: &str = "budget-out:";
 /// shows as a backend that is down, or as a key left out.
 fn tower_pass(cfg: &Config) {
     use controller::probe::{bearer, models_url, ollama_version_url, parse_vllm_metrics, probe, vllm_metrics_url};
+    // A graph line shows as the node its row is recorded as (B-78).
     let mut seats: Vec<(String, String, String)> = puzzle_pass::load_rigs(cfg)
-        .map(|c| c.rigs.into_iter().map(|r| (r.name, r.harness, r.model)).collect())
+        .map(|mut c| {
+            puzzle_pass::lines(cfg, &mut c);
+            c.rigs.into_iter().map(|r| (r.name, r.harness, r.model)).collect()
+        })
         .unwrap_or_default();
     if !seats.iter().any(|(r, _, _)| r == "rig-a") {
         seats.push(("rig-a".into(), "claude-code".into(), SOLVER_MODEL.into()));
@@ -667,13 +675,38 @@ fn pass(cfg: &Config) -> Result<(), String> {
     build.and(puzzles)
 }
 
+/// `controller check-graphs`: checks the graph of every line in `config/rigs.toml` that names
+/// one, in the working directory, and exits 0 only when every graph passes. It reads no secret.
+fn check_graphs() -> ExitCode {
+    match controller::graph_run::check_config(Path::new(".")) {
+        Err(e) => {
+            eprintln!("controller check-graphs: {e}");
+            ExitCode::FAILURE
+        }
+        Ok(lines) => {
+            let mut ok = true;
+            for line in lines {
+                match line {
+                    Ok(said) => println!("{said}"),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        ok = false;
+                    }
+                }
+            }
+            if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let weekly = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => false,
         ["mutants-weekly"] => true,
+        ["check-graphs"] => return check_graphs(),
         _ => {
-            eprintln!("usage: controller [mutants-weekly]");
+            eprintln!("usage: controller [mutants-weekly | check-graphs]");
             return ExitCode::from(2);
         }
     };

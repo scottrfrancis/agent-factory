@@ -1058,13 +1058,17 @@ impl Node {
     }
 }
 
-/// Every path under `root`, relative to it, with its kind; links are not followed.
-fn kinds(root: &Path) -> std::io::Result<BTreeMap<PathBuf, PathKind>> {
+/// Every path under `root`, relative to it, with its kind; links are not followed. A top-level
+/// entry named in `skip` is left out, with everything under it.
+fn kinds(root: &Path, skip: &[&str]) -> std::io::Result<BTreeMap<PathBuf, PathKind>> {
     let mut out = BTreeMap::new();
     let mut stack = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
         for entry in fs::read_dir(root.join(&rel))? {
             let entry = entry?;
+            if rel.as_os_str().is_empty() && skip.iter().any(|s| entry.file_name() == *s) {
+                continue;
+            }
             let path = rel.join(entry.file_name());
             let t = entry.file_type()?;
             let kind = if t.is_symlink() {
@@ -1084,20 +1088,35 @@ fn kinds(root: &Path) -> std::io::Result<BTreeMap<PathBuf, PathKind>> {
 /// Every path under `root`, relative to it, with what it holds: the workspace before the plan
 /// unit runs.
 pub fn snapshot(root: &Path) -> std::io::Result<BTreeMap<PathBuf, Node>> {
-    kinds(root)?.into_iter().map(|(p, k)| Node::read(&root.join(&p), k).map(|n| (p, n))).collect()
+    snapshot_but(root, &[])
+}
+
+/// [`snapshot`] without the top-level entries named in `skip`, such as a graph node's `target/`
+/// (B-78), which [`restore_but`] with the same `skip` then leaves as it finds it.
+pub fn snapshot_but(root: &Path, skip: &[&str]) -> std::io::Result<BTreeMap<PathBuf, Node>> {
+    kinds(root, skip)?.into_iter().map(|(p, k)| Node::read(&root.join(&p), k).map(|n| (p, n))).collect()
 }
 
 /// Puts `root` back as `before` holds it, but for the paths `keep` names: deletes what was
 /// added, and writes back what was changed or deleted. Gives the number of files and links
 /// deleted or put back; directories are not counted.
 pub fn restore(root: &Path, before: &BTreeMap<PathBuf, Node>, keep: &[&str]) -> std::io::Result<u64> {
+    restore_but(root, before, keep, &[])
+}
+
+/// [`restore`] for a graph's edge (B-78), leaving alone the top-level entries named in `skip`, as
+/// [`snapshot_but`] left them out. A kept path keeps everything under it, and a directory that
+/// holds a kept path stays, with what else it holds put back.
+pub fn restore_but<K: AsRef<Path>>(root: &Path, before: &BTreeMap<PathBuf, Node>, keep: &[K], skip: &[&str]) -> std::io::Result<u64> {
     use std::os::unix::fs::PermissionsExt;
-    let kept = |p: &Path| keep.iter().any(|k| p == Path::new(k));
-    let now = kinds(root)?;
+    let kept = |p: &Path| keep.iter().any(|k| p.starts_with(k));
+    let now = kinds(root, skip)?;
+    // A directory now on the way to a kept path: removing it whole would remove the kept path.
+    let shelters = |p: &Path| now.get(p) == Some(&PathKind::Dir) && keep.iter().any(|k| k.as_ref().starts_with(p));
     let mut n = 0;
     // What was added, or is now another kind of path, deepest first.
     for (path, kind) in now.iter().rev() {
-        if kept(path) || before.get(path).map(Node::kind) == Some(*kind) {
+        if kept(path) || shelters(path) || before.get(path).map(Node::kind) == Some(*kind) {
             continue;
         }
         let full = root.join(path);
@@ -1110,7 +1129,7 @@ pub fn restore(root: &Path, before: &BTreeMap<PathBuf, Node>, keep: &[&str]) -> 
     }
     // What was changed or deleted, each directory before what it holds.
     for (path, node) in before {
-        if kept(path) {
+        if kept(path) || (shelters(path) && node.kind() != PathKind::Dir) {
             continue;
         }
         let full = root.join(path);
@@ -2348,6 +2367,59 @@ mod tests {
     fn before_mode(root: &Path, rel: &str) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         fs::metadata(root.join(rel)).unwrap().permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn a_skipped_top_level_entry_is_neither_snapshotted_nor_put_back() {
+        let w = tmp("restore-skip");
+        write(&w, "target/old", "old\n");
+        write(&w, "src/main.rs", "main\n");
+        let before = snapshot_but(&w, &["target"]).unwrap();
+        assert!(before.keys().all(|p| !p.starts_with("target")), "{before:?}");
+        write(&w, "target/new", "new\n");
+        write(&w, "target/old", "changed\n");
+        write(&w, "src/main.rs", "changed\n");
+        write(&w, "nested/target/x", "x\n");
+        assert_eq!(restore_but(&w, &before, &[] as &[&str], &["target"]).unwrap(), 2, "src/main.rs back, nested/target/x gone");
+        assert_eq!(fs::read_to_string(w.join("target/new")).unwrap(), "new\n", "target/ is left as the node left it");
+        assert_eq!(fs::read_to_string(w.join("target/old")).unwrap(), "changed\n");
+        assert_eq!(fs::read_to_string(w.join("src/main.rs")).unwrap(), "main\n");
+        assert!(!w.join("nested").exists(), "only a top-level entry is skipped");
+    }
+
+    #[test]
+    fn a_kept_directory_keeps_what_it_holds_and_a_kept_path_keeps_its_new_directory() {
+        let w = tmp("restore-nested");
+        write(&w, "docs/old.md", "old\n");
+        let before = snapshot(&w).unwrap();
+        write(&w, "docs/old.md", "changed\n");
+        write(&w, "docs/added.md", "added\n");
+        write(&w, "new/deep/kept.md", "kept\n");
+        write(&w, "new/deep/other.md", "other\n");
+        write(&w, "new/top.md", "top\n");
+        write(&w, "src/a/b.rs", "b\n");
+        restore_but(&w, &before, &["new/deep/kept.md", "src"], &[]).unwrap();
+        assert_eq!(fs::read_to_string(w.join("new/deep/kept.md")).unwrap(), "kept\n", "its new directories stay");
+        assert!(!w.join("new/deep/other.md").exists() && !w.join("new/top.md").exists(), "what else they hold goes");
+        assert_eq!(fs::read_to_string(w.join("src/a/b.rs")).unwrap(), "b\n", "a kept directory keeps everything under it");
+        assert_eq!(fs::read_to_string(w.join("docs/old.md")).unwrap(), "old\n");
+        assert!(!w.join("docs/added.md").exists());
+    }
+
+    #[test]
+    fn a_file_turned_into_a_directory_holding_a_kept_path_stays_a_directory() {
+        let w = tmp("restore-shelter");
+        write(&w, "notes", "a file\n");
+        let before = snapshot(&w).unwrap();
+        fs::remove_file(w.join("notes")).unwrap();
+        write(&w, "notes/kept.md", "kept\n");
+        write(&w, "notes/other.md", "other\n");
+        restore_but(&w, &before, &["notes/kept.md"], &[]).unwrap();
+        assert_eq!(fs::read_to_string(w.join("notes/kept.md")).unwrap(), "kept\n");
+        assert!(!w.join("notes/other.md").exists());
+        // Kept nothing under it: the file comes back.
+        restore_but(&w, &before, &[] as &[&str], &[]).unwrap();
+        assert_eq!(fs::read_to_string(w.join("notes")).unwrap(), "a file\n");
     }
 
     #[test]

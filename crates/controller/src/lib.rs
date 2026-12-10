@@ -18,6 +18,10 @@
 //! Line G runs on BladeRunner14 (B-55, ADR-0014): [`remote::RemoteRunner`] is the
 //! second Strategy behind [`Runner`], driving the laptop over `ssh`, and
 //! [`af_remote`] is the forced command there, the `af-remote` binary.
+//!
+//! A line whose rig names a graph (B-78, ADR-0020) runs its seat as the graph's
+//! sessions: [`graph_run`] walks the graph as a state machine over its data,
+//! each node a Command executed by the Docker runner.
 
 pub mod af_remote;
 pub mod budget;
@@ -26,6 +30,7 @@ pub mod detached;
 pub mod error;
 pub mod explainer;
 pub mod github;
+pub mod graph_run;
 pub mod mutation;
 pub mod mutants_weekly;
 pub mod part;
@@ -50,9 +55,10 @@ pub use error::Error;
 pub use github::{Github, Posted, post_result, post_stuck};
 pub use mutation::post_then_mutate;
 pub use part::{
-    FailedCase, FailureStep, HOLD_FILE, MAX_RUNS, PartPlan, PartState, PartThread, REAL_CASE, RECORDS_DIR, RigRerun, RunState,
-    Quorum, STUCK_HEADLINE, SolverPlan, consensus, held_lines, last_branch, last_record, part1_base, plan_failure, plan_failure_under,
-    plan_failure_with, plan_part, record_run, rerun_feedback, solve_branch, solve_branch_run, to_comment, to_comment_under,
+    FailedCase, FailureStep, HOLD_FILE, MAX_RUNS, NO_PART1, Origin, PartPlan, PartState, PartThread, REAL_CASE, RECORDS_DIR,
+    RigRerun, RunState, Quorum, STUCK_HEADLINE, SolverPlan, consensus, held_lines, last_branch, last_record, part1_base,
+    part1_newest, part2_origin, plan_failure, plan_failure_under, plan_failure_with, plan_part, record_run, rerun_feedback,
+    solve_branch, solve_branch_run, to_comment, to_comment_under,
 };
 pub use retry::{
     COMMENT_RETRY_DELAY, GitRemote, Pushed, Remote, post_result_with_retry, push_branch, push_command, retry_allowed,
