@@ -256,6 +256,12 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-78 | A line's shape is a graph in `config/graphs/`: sessions, kept files, conditions and bounds, run by the controller and checked when read and by `controller check-graphs`; a rerun's part 2 starts only from the same rerun | [Lines as graphs](#lines-as-graphs) | B-74 | |
 | B-79 | omp runs on dev in the Docker runner, with the proxy as its only provider | [Lines as graphs](#lines-as-graphs) | B-78 | |
 | B-80 | `controller diagram` prints the floor and each line's graph as Mermaid in the floor's notation | [Lines as graphs](#lines-as-graphs) | B-78 | |
+| B-88 | Rig classes in `config/classes.toml`; lines, graph nodes, the validator's and explainer's roles and every limit in `config/rigs.toml`; `controller check-config` | [Rigs in configuration](#rigs-in-configuration) | B-78 | `VALIDATOR_MODEL`, `explainer::MODEL`, the `AF_*` limits |
+| B-89 | Each harness's model list and provider written per seat from the class, in place of copies baked into images | [Rigs in configuration](#rigs-in-configuration) | B-88 | `pi-models.json` and `codex-config.toml` in the image |
+| B-90 | The explainer runs through the shared runner with prompt layers, so its class may name any harness | [Rigs in configuration](#rigs-in-configuration) | B-88 | the explainer's own command line |
+| B-91 | Model servers in `config/servers.toml`, read by the tower, the probes and the condition checks | [Rigs in configuration](#rigs-in-configuration) | B-88 | `backend_for_model` and the four backends in code |
+| B-92 | Hosts in configuration for the remote runner | [Rigs in configuration](#rigs-in-configuration) | B-91 | line G's constants |
+| B-93 | The build pass and the bootstrap's scripts retire, and the toolchain images move into configuration | [Rigs in configuration](#rigs-in-configuration) | B-88 | the build pass, `seed/` |
 
 B-10 is configuration, so its tests are smoke checks on hasami.
 
@@ -923,6 +929,80 @@ B-79 runs omp on dev. The Docker runner gains omp as a third harness beside Clau
 The single-rig results were archived before any graph ran: on 2026-12-09 the run record, controller state, logs and suites on dev were copied read-only to `~/af/archive/baseline-2026-12-09/`, 217 run rows, and the data repo's `main` was tagged `baseline-2026-12-09` (Scott: "save the previous data for comparison later"). Lines B and C get their graphs in a config pull request once B-78 merges. Line B plans on omp and Opus 5.5, builds on omp and Haiku 5.5 and reviews on Codex and Kimi K3. Line C plans on pi and `coder`, builds on pi and `workhorse` and reviews on Claude Code and GLM-5.4. The reviewers are rig classes the factory had not run before (Scott). Each part of days 1 to 9 reruns on both lines, three runs a line and part, with `aoc-intake rerun DD P rig-b rig-c`.
 
 Tests for B-78 cover `config/rigs.toml` accepting `graph` and refusing it with a `host`, `harness`, `model`, `provider` or `units`, and a rig without `graph` running as now; the graph check refusing a graph for each rule above and naming it, accepting the graph above, and `controller check-graphs` exiting non-zero on an invalid graph; a seat running its nodes in order, each container with its node's harness, model, adapters, `AGENTS.md` from its op's recipe part and its op's user prompt, and the line's key; a kept path kept, an added path deleted and a changed path put back, and `keep = "all"` keeping every path; the first edge in order whose `when` holds taken, for `first_line`, `exists` and `tool_calls = 0`; an edge's `max` spent after its takes; `feedback` reaching the next node's prompt; `no route`; a node at the wall limit or budget ending the seat; `inspect` checking the seat as now; a rework run starting at `rework_from` with only the `rework_keep` paths; the row's `graph`, `nodes`, the `record_as` node's harness and model, and the summed counters; the vote counting the line as the `record_as` model; and a rerun's part 2 seat started from the same rerun's part 1 branch, not run and recorded `no part 1` when that part 1 ran without the line's crate, started empty when the day has no part 1 rerun, and never seeded from `main`, while a live part 2 keeps the fallback. Tests for B-80 cover `controller diagram`'s Mermaid for the graph above and for a one-session line: node shapes, positions, kept files, conditions and bounds. Tests for B-79 cover the omp argv, environment and `models.yml` for a dev seat with the proxy as its only provider and no other secret, and a recorded omp stream counted for turns, tool calls and tokens.
+
+### Rigs in configuration
+
+B-88 to B-93 put the factory's rigs and roles in configuration ([ADR-0022](decisions/ADR-0022-rig-classes-and-roles-in-configuration.md)). Scott, 2026-12-10, after asking to move the explainer from Fable 5.2 to Sonnet 5.5: "this is a change in Rig Class for the Explainer Rig and should NOT require a rebuild", and "we want it ALL in config". The names are the series' (Scott, 2026-12-09). A rig class is an agent, a harness with a model, together with its setup and its image, and a class is the unit of statistics. A rig is a class at a position on a line, with the model server, proxy key, limits and allocation it uses. A role belongs to the recipe's operation. The identifiers `rig-a` to `rig-g` stay until the event ends.
+
+B-88 adds rig classes and puts the validator, the explainer and the limits in configuration. `config/classes.toml` names the image each harness runs in and each class in use:
+
+```toml
+# The image a harness runs in, unless its class names one.
+[images]
+claude-code = "af-puzzle:stage0"
+pi = "af-puzzle:stage0"
+codex = "af-puzzle:stage0"
+omp = "af-puzzle:omp"
+
+# A rig class: a harness and a model, with the model adapter prompts/model/<adapter>.md and
+# .toml (by default the model's name) and an image (by default the harness's).
+[classes]
+claude-code-opus = { harness = "claude-code", model = "claude-opus-5-5" }
+claude-code-sonnet = { harness = "claude-code", model = "claude-sonnet-5-5" }
+claude-code-coder = { harness = "claude-code", model = "coder" }
+claude-code-glm = { harness = "claude-code", model = "glm-5.4" }
+pi-coder = { harness = "pi", model = "coder" }
+pi-workhorse = { harness = "pi", model = "workhorse" }
+pi-kimi = { harness = "pi", model = "kimi-k3" }
+codex-glm = { harness = "codex", model = "glm-5.4" }
+codex-kimi = { harness = "codex", model = "kimi-k3" }
+omp-opus = { harness = "omp", model = "claude-opus-5-5" }
+omp-haiku = { harness = "omp", model = "claude-haiku-5-5" }
+omp-qwen-mtp = { harness = "omp", model = "qwen3.6-35b-a3b-mtp" }
+```
+
+`config/rigs.toml` gives the limits, each line's class or graph with the rig's own resources, and the roles:
+
+```toml
+[limits]
+wall_seconds = 2700        # a seat or a role's run
+tokens = 50000000          # a run's token budget
+runs = 3                   # runs per rig and part
+solution_seconds = 60      # a solution's run on one input
+solution_memory_mb = 4096
+min_left_usd = 0.5         # budget a key needs left before a seat starts
+
+[rigs]
+rig-a = { class = "claude-code-opus", provider = "anthropic" }
+rig-b = { graph = "b" }
+rig-c = { graph = "c" }
+rig-d = { class = "claude-code-coder", provider = "litellm" }
+rig-e = { class = "pi-kimi", provider = "litellm" }
+rig-f = { class = "codex-glm", provider = "litellm" }
+rig-g = { class = "omp-qwen-mtp", provider = "llama", host = "bladerunner" }
+
+[roles]
+validator = { class = "claude-code-sonnet", provider = "anthropic", key = "LITELLM_KEY_VALIDATOR", tokens = 20000000 }
+explainer = { class = "claude-code-sonnet", provider = "anthropic", key = "LITELLM_KEY_EXPLAINER", tokens = 20000000 }
+```
+
+A rig names a `class` and its `provider`, or a `graph`. It may also set `host`, `units`, `key` (by default `LITELLM_KEY_` and its name in capitals) and any limit, which overrides `[limits]` for that rig. A graph node names a `class` and a `provider` in place of `harness`, `model` and `provider`. A rig or node may still name `harness` and `model` in place of a class, which makes an unnamed class with the default adapter and image; tests' fixtures use that form, and `controller check-config` refuses it in the file it checks. The `effort` key goes, since a class's settings live in its model adapter's `.toml` and the controller only ever recorded `effort`.
+
+Each role names a class, a provider, a key and any limit. The validator's class may name any harness the Docker runner starts. The explainer's must name Claude Code until B-90, since its runner builds a Claude Code command line; the check refuses another harness for it. The explainer runs on Sonnet 5.5 from B-88's deploy (Scott, 2026-12-10: "where we HAD Fable, i want to use Sonnet"). Fable's three rows, days 7 and 8, cost a mean of $8.16; at Sonnet's prices the same tokens cost about $1.65, and Sonnet's thirteen rows for days 1 to 6 a mean of $0.93. The build pass's validator runs the validator's role, and its solver rig A's class.
+
+The controller reads every image and limit from these files. `AF_PART_SECONDS`, `AF_EXPLAINER_SECONDS`, `AF_SOLVER_TOKENS`, `AF_VALIDATOR_TOKENS`, `AF_SOLUTION_SECONDS` and `AF_PUZZLE_IMAGE` are retired, and a pass started with one of them set stops and logs its name, so a stale override cannot quietly differ from the file. The environment keeps secrets and addresses. Each row records its rig's `class`, the class's name or `""` for an unnamed one, and each graph node records its own; a role's row records its role's class. The control tower labels the validator and the explainer from their roles' classes, and the budget check reads their keys from the roles. `controller check-config` checks `config/classes.toml`, `config/rigs.toml` and every graph: each class's harness is one the runner starts and its adapter files exist, each rig, node and role names a class that exists, each role's harness is one its runner accepts, and each limit is a positive number. `controller check-graphs` runs the same check. `aoc-intake` on hasami reads `config/rigs.toml`, so the gate deploys with the controller.
+
+Tests for B-88 cover `config/classes.toml` parsed, with a class's adapter defaulting to its model and its image to its harness's; a rig and a graph node naming a class run with that class's harness, model, adapter and image; a rig or node naming a class that does not exist refused and seated nowhere; the inline form making an unnamed class; the validator's seat running its role's class, key and token limit, and the explainer's container running its role's model and key; the explainer's role refused with a harness other than Claude Code; each limit taken from `[limits]` and overridden per rig and per role; a retired variable in the environment stopping the pass with its name; each row and graph node recording its class; the tower's validator and explainer labels from their classes; `controller check-config` exiting non-zero for a missing class, a missing adapter, an unknown harness, a role's refused harness and an unnamed class, and zero for the live files; and `aoc-intake` reading the new `config/rigs.toml`. The existing tests that set a retired variable, or that read `VALIDATOR_MODEL` or `explainer::MODEL`, change by hand in B-88's PR, in a marked `test(B-88)` commit.
+
+B-89 writes each harness's model list and provider per seat. pi's `models.json` and Codex's `config.toml` are written into the seat's home from its class's model and its provider, as B-79 writes omp's `models.yml`, in place of the copies baked into the puzzle image and compiled into `af-remote`. A class on a model the proxy adds then needs no image rebuild. A Claude Code class may name the small, fast model the harness uses for background work, which dev's Claude Code seats now leave to the harness's default.
+
+B-90 runs the explainer through the shared runner. Its container is built from the same harness arguments, proxy variables and prompt layers as a seat's, detached as B-51 starts it, with its prompt in `prompts/recipe/explainer.md` and `prompts/user/explainer.md` in place of the controller's code, so its class may name any harness the runner starts.
+
+B-91 puts the model servers in `config/servers.toml`: each server, the models it serves and how to probe it (Studio's oMLX, dev-ai's vLLM and Ollama, Anthropic, BladeRunner14's llama.cpp), in place of `backend_for_model` and the four backends in the tower's code. The tower's stations, backend lines and waiting counts, the probes and B-75's condition checks read it, since conditions attach to shared servers (Scott, 2026-12-09). The Grafana dashboard's per-rig panels and `config/publish.toml`'s list of rigs are generated from `config/rigs.toml` and `config/servers.toml`.
+
+B-92 puts hosts in configuration. A host names its SSH target, its model server's image, arguments and GPU service, its limits and the harnesses its runner starts, in place of the constants in `remote.rs` and `af_remote.rs`. A remote rig's provider comes from its own entry, where line G's is now forced to `llama`, and the controller places a rig by the host list.
+
+B-93 retires the build pass and the bootstrap's scripts. Builds have run as Claude Code sessions on Studio since B-48 (ADR-0013), and the build pass's seats hard-wire Claude Code on Opus and Sonnet, so the build pass, `seed/factory.sh` and the build image are deleted rather than configured, with their tests, by hand. The toolchain images move into `[images]`.
 
 ## Containment
 
