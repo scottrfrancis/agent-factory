@@ -43,7 +43,7 @@ use serde_json::{Value, json};
 const REPO: &str = "scottrfrancis/agent-factory";
 const NETWORK: &str = "af-rigs";
 const PROXY_IN_NETWORK: &str = "http://litellm:4000";
-const VALIDATOR_MODEL: &str = "claude-sonnet-5-5";
+const VALIDATOR_MODEL: &str = "claude-fable-5-2";
 const SOLVER_MODEL: &str = "claude-opus-5-5";
 const RIG_WALL: Duration = Duration::from_secs(2700);
 

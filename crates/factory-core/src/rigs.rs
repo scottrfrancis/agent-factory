@@ -4,7 +4,7 @@
 //!
 //! The file names the solver rigs the controller runs on each puzzle part (plan: Rigs). Each rig
 //! gets its own proxy key with a budget, `LITELLM_KEY_<NAME>` in `~/.config/agent-factory/env`
-//! on dev.local. The validator seat is separate: Claude Code on Sonnet 5.5 (AI-017).
+//! on dev.local. The validator seat is separate: Claude Code on Fable 5.2 (B-88).
 //!
 //! A rig may name a `host`, the machine it runs on when that is not dev (line G on BladeRunner14,
 //! ADR-0014). The host is kept beside the rigs rather than in [`Rig`], which callers build by
