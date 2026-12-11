@@ -1344,11 +1344,16 @@ fn a_seat_running_when_its_line_is_held_finishes_and_is_recorded_and_the_next_pa
 }
 
 #[test]
-fn removing_a_name_seats_the_line_again_from_the_next_part_and_with_no_file_every_line_is_seated() {
+fn starting_a_held_line_seats_it_again_from_the_next_part_and_with_no_stop_every_line_is_seated() {
     let w = two_parts("hold-removed");
     hold(&w, "rig-b\n");
-    during_pass(&w, "key-rig-a", || fs::remove_file(w.af.join("HOLD")).unwrap());
-    // Part 1 (#12) started with rig-b held; part 2 (#13) started with no file.
+    // B-81: the pass moves HOLD's names into each line's control.json, so a held line starts again
+    // when its control.json says run (hand edit; the file it used to delete is renamed by then).
+    during_pass(&w, "key-rig-a", || {
+        let line = factory_core::line::Controller::open(&w.af.join("lines/B")).unwrap();
+        line.write_control(&factory_core::line::Control::default()).unwrap();
+    });
+    // Part 1 (#12) started with rig-b held; part 2 (#13) started with every line running.
     assert!(rows_of_rig(&w, "rig-b").iter().all(|r| r["issue"] != 12), "no row of rig-b on part 1: {:?}", puzzle_rows(&w));
     assert_eq!(rig_runs(&w, "key-rig-b"), 1, "rig-b was seated on part 2 only: {}", w.log("docker.log"));
     assert_eq!(rig_runs(&w, "key-rig-a"), 2, "{}", w.log("docker.log"));
