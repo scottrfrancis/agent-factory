@@ -48,7 +48,8 @@ fn an_inline_rig_with_units_may_be_run_by_its_line_too() {
 fn the_runner_is_rendered_back() {
     let c = RigConfig::parse(RIGS).unwrap();
     let text = c.render();
-    assert_eq!(text.matches("runner").count(), 1, "{text}");
+    // `host = "bladerunner"` also holds the word, so count the key itself.
+    assert_eq!(text.matches("runner =").count(), 1, "{text}");
     let again = RigConfig::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
     assert_eq!(again.runner("rig-g"), Some("line"));
     assert_eq!(again.runner("rig-c"), None);
