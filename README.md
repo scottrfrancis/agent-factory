@@ -4,15 +4,18 @@ A small software factory that solves Advent of Code 2026 puzzles with several ag
 
 ## How it works
 
-1. An OpenClaw job on hasami fetches each night's puzzle at 00:02 EST, caches it, and opens an issue for each part in the private data repo.
-2. dev.local polls those issues. A Rust controller runs every solver rig and a validator rig in their own containers, and a rig can reach only the LiteLLM proxy.
-3. When an answer passes the validator's tests, dev comments its branch and commit on the issue. hasami rebuilds and runs it in its own container, submits it, and comments AoC's verdict. A rejection becomes new tests and a rerun.
-4. Each accepted part ends with a merged PR in the data repo, and each day ends with a PR of the passing solutions and a scoreboard in the public repo. Every run leaves a record of time, tokens, cost and verdict.
+[`docs/floor.md`](docs/floor.md) describes the factory floor, its lines and one run, with diagrams.
+
+1. Intake on hasami fetches each night's puzzle once, caches it, and opens an issue for each part in the private data repo.
+2. dev.local polls those issues. A Rust controller runs a validator unit and each live line's unit in their own containers, and a unit can reach only the LiteLLM proxy.
+3. When two lines agree on an answer inside the bounds, dev comments it on the issue. hasami rebuilds and runs it in its own container, submits it, and comments AoC's verdict. A rejection becomes a new bound and a rerun.
+4. Each accepted part ends with a merged PR in the data repo, and each day ends with a PR in the public repo of every line's code, its redacted design files and a scoreboard. Every run leaves a record of time, tokens, cost and verdict.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
+| [`docs/floor.md`](docs/floor.md) | The factory floor: hosts, lines, one run and the vocabulary |
 | [`docs/plan.md`](docs/plan.md) | The build plan |
 | [`docs/decisions/`](docs/decisions/) | Architecture decision records |
 | [`ACTION_ITEMS.md`](ACTION_ITEMS.md) | Open items |
