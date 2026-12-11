@@ -130,7 +130,7 @@ fn read_rows(path: &Path) -> Result<Vec<Row>, Error> {
 }
 
 /// A board cell: the value as `show` writes it, or a dash for no value.
-fn cell<T>(value: Option<T>, show: impl FnOnce(T) -> String) -> String {
+pub(crate) fn cell<T>(value: Option<T>, show: impl FnOnce(T) -> String) -> String {
     value.map_or_else(|| "-".to_string(), show)
 }
 
@@ -195,6 +195,11 @@ impl DayRuns {
             }
         }
         Ok(DayRuns::new(day, records, ledger_answers(ledger, day)))
+    }
+
+    /// The day these are the runs of.
+    pub fn day(&self) -> u8 {
+        self.day
     }
 
     /// The runs, by rig and then part.

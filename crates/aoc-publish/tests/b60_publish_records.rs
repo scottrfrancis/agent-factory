@@ -365,7 +365,7 @@ impl World {
         commit_push(&data_seed, "records and crates");
 
         let (public_bare, public_seed) = seed_repo(&root, "public");
-        write(&public_seed.join("README.md"), "public\n");
+        write(&public_seed.join("README.md"), "public\n<!-- scorecard:start -->\n<!-- scorecard:end -->\n");
         write(
             &public_seed.join("config/publish.toml"),
             "lines = [\"rig-a\", \"rig-b\", \"rig-c\", \"rig-d\", \"rig-e\", \"rig-f\"]\n",
@@ -459,6 +459,7 @@ impl World {
             git(&self.public_bare, &["diff", "--name-only", "main", &branch])
                 .lines()
                 .map(String::from)
+                .filter(|f| f != "README.md" && f != "2026/scoreboard.md")
                 .collect();
         v.sort();
         v

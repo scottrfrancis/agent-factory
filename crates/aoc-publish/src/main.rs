@@ -9,9 +9,12 @@
 //! line `config/publish.toml` names that has a crate, passing or not, the
 //! redacted book chapter, the day's run records without answers, and the
 //! scoreboard without answers, naming each line withheld for a leak in its
-//! code. The checks read the day's puzzle pages and input in the cache; a
-//! day whose cache holds no page or no input fails. It prints one validated
-//! word: the outcome, `usage`, `leak` or `failed`.
+//! code. The PR also carries B-95's running scorecard of every day over at
+//! the last unlock: `2026/scoreboard.md`, and the public repo's `README.md`
+//! as `origin/main` holds it with its scorecard block replaced; a README
+//! without that block fails. The checks read the day's puzzle pages and
+//! input in the cache; a day whose cache holds no page or no input fails.
+//! It prints one validated word: the outcome, `usage`, `leak` or `failed`.
 //!
 //! Environment, from `~/.config/agent-factory/env`: `AOC_DATA_DIR` (a
 //! checkout of the data repo), `AF_PUBLIC_DIR` (a checkout of the public
@@ -28,8 +31,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aoc_publish::{
-    Cache, Config, DayRuns, Error, Outcome, PUBLIC_REPO, Publication, PublicRepo, Request, branch_name, parse_lines,
-    pr_open_or_merged, run_publication, write_board,
+    Cache, Config, DayRuns, Error, Outcome, PUBLIC_REPO, Publication, PublicRepo, README_PATH, Request, Scorecard,
+    branch_name, last_day_over, parse_lines, pr_open_or_merged, run_publication, write_board,
 };
 
 fn main() -> ExitCode {
@@ -88,12 +91,15 @@ fn publish(request: Request) -> Result<Outcome, Error> {
     let data = Git { checkout: PathBuf::from(env("AOC_DATA_DIR")?) };
     data.git(&["pull", "--ff-only", "--quiet"])?;
     let runs = DayRuns::read(&data.checkout, day, &ledger)?;
+    // The day is over, so the last day over is never before it.
+    let scorecard = Scorecard::read(&data.checkout, last_day_over(now).unwrap_or(day), &ledger)?;
     let cache = Cache::read(&af.join("cache/aoc/2026").join(format!("day-{day:02}")))?;
+    let readme = public.readme()?;
 
-    // Every named line's code and design files, the chapter, the records and
-    // the board, read and checked in memory. A publication the filter would
-    // refuse writes nothing, private or public.
-    let publication = Publication::assemble(day, &data.checkout, &lines, &runs, &cache)?;
+    // Every named line's code and design files, the chapter, the records, the
+    // board and the scorecard, read and checked in memory. A publication the
+    // filter would refuse writes nothing, private or public.
+    let publication = Publication::assemble(day, &data.checkout, &lines, &runs, &cache, &scorecard, &readme)?;
     // The day's PR state is read before either repo is written, so a state
     // the check does not know fails the run with nothing pushed.
     let checked = Checked { repo: &public, exists: public.pr_exists(&branch_name(day))? };
@@ -162,6 +168,11 @@ struct Git {
 
 impl Git {
     fn git(&self, args: &[&str]) -> Result<String, Error> {
+        self.output(args).map(|out| String::from_utf8_lossy(&out).trim().to_string())
+    }
+
+    /// What `git` writes to stdout, byte for byte.
+    fn output(&self, args: &[&str]) -> Result<Vec<u8>, Error> {
         let out = Command::new("git")
             .arg("-C")
             .arg(&self.checkout)
@@ -171,7 +182,15 @@ impl Git {
         if !out.status.success() {
             return Err(Error::Repo(format!("git {} failed", args.first().unwrap_or(&""))));
         }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        Ok(out.stdout)
+    }
+
+    /// The `README.md` of the repo's `main` as `origin` holds it now, not as
+    /// the checkout last saw it.
+    fn readme(&self) -> Result<String, Error> {
+        self.git(&["fetch", "--quiet", "origin", "main"])?;
+        let bytes = self.output(&["show", &format!("origin/main:{README_PATH}")])?;
+        String::from_utf8(bytes).map_err(|_| Error::Readme(format!("{README_PATH} on main is not UTF-8")))
     }
 }
 

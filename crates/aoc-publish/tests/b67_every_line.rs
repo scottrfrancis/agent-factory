@@ -336,7 +336,7 @@ impl World {
         commit_push(&data_seed, "records, book and crates");
 
         let (public_bare, public_seed) = seed_repo(&root, "public");
-        write(&public_seed.join("README.md"), "public\n");
+        write(&public_seed.join("README.md"), "public\n<!-- scorecard:start -->\n<!-- scorecard:end -->\n");
         write(
             &public_seed.join("config/publish.toml"),
             "lines = [\"rig-a\", \"rig-b\", \"rig-g\"]\n",
@@ -422,6 +422,7 @@ impl World {
         let mut v: Vec<String> = git(&self.public_bare, &["diff", "--name-only", "main", BRANCH])
             .lines()
             .map(String::from)
+            .filter(|f| f != "README.md" && f != "2026/scoreboard.md")
             .collect();
         v.sort();
         v
