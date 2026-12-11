@@ -24,6 +24,10 @@ use crate::Error;
 use crate::remote::RIG_OMP_HOME;
 use crate::stream::{Counters, StreamReader};
 
+/// The internal network a rig container on dev joins, shared only with the proxy.
+pub const NETWORK: &str = "af-rigs";
+/// The proxy's address inside [`NETWORK`].
+pub const PROXY_IN_NETWORK: &str = "http://litellm:4000";
 /// Where the workspace is mounted in a rig container, and its working directory.
 pub const RIG_WORKSPACE: &str = "/work";
 /// Where the puzzle text and input are mounted, read-only.

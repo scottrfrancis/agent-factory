@@ -58,6 +58,9 @@ pub fn post_stuck<G: Github + ?Sized>(gh: &G, issue: u64, body: &str) -> Result<
     Ok(Posted::New)
 }
 
+/// The private data repo: the puzzle issues, their inputs and the lines' crates (ADR-0008).
+pub const DATA_REPO: &str = "scottrfrancis/agent-factory-data";
+
 /// [`Github`] through the `gh` CLI and the login it already holds.
 #[derive(Debug, Clone)]
 pub struct GhCli {
@@ -84,6 +87,14 @@ impl GhCli {
     pub fn with_log(mut self, path: impl Into<PathBuf>) -> Self {
         self.log = Some(path.into());
         self
+    }
+
+    /// Issue `number` of the repo as `gh issue view --json` prints it: its number, title, body,
+    /// state, author and labels.
+    pub fn issue(&self, number: u64) -> Result<serde_json::Value, Error> {
+        let n = number.to_string();
+        let text = self.gh(&["issue", "view", &n, "--repo", &self.repo, "--json", "number,title,body,state,author,labels"], None)?;
+        serde_json::from_str(&text).map_err(|e| Error::Github(format!("gh issue view {number} printed no issue: {e}")))
     }
 
     fn gh(&self, args: &[&str], stdin: Option<&str>) -> Result<String, Error> {

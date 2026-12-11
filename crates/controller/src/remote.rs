@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::Error;
+use crate::prompts::{APPEND_FILE, Units, render_user};
 use crate::runner::{
     Limits, PROMPT_FILE, RunResult, RunSpec, RunStatus, Runner, STDERR_FILE, STREAM_FILE, check_limits, stop_set,
 };
@@ -87,6 +88,24 @@ pub const PLAN_MEMBER: &str = "plan";
 /// The units of a two-unit seat, in the order they run.
 pub const PLAN_UNIT: &str = "plan";
 pub const BUILD_UNIT: &str = "build";
+
+/// Where a rig is seated, from its `host` in the rig config: on dev by the Docker runner, on
+/// BladeRunner14 by the remote runner, or nowhere, for a host no runner reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    Dev,
+    Remote,
+    Unreachable,
+}
+
+/// The [`Placement`] of a rig whose config names `host`.
+pub fn placement(host: Option<&str>) -> Placement {
+    match host {
+        None => Placement::Dev,
+        Some(HOST) => Placement::Remote,
+        Some(_) => Placement::Unreachable,
+    }
+}
 
 /// A run's name: lowercase letters, digits and dashes, starting with a letter or digit, at most
 /// 100 characters, and never the model container's name.
@@ -711,6 +730,40 @@ pub struct PlanUnit {
     pub settings: PlanFile,
 }
 
+impl PlanUnit {
+    /// The plan unit of a two-unit seat on a puzzle's `(year, day, part)`: its user template
+    /// filled with `feedback`, and the recipe's halves and the plan settings `units` and
+    /// `settings` hold ([`two_units`]).
+    pub fn new(units: Units, settings: PlanFile, (year, day, part): (u16, u8, u8), feedback: &str) -> PlanUnit {
+        PlanUnit {
+            prompt: render_user(&units.plan_template, year, day, part, feedback),
+            plan_recipe: units.plan_recipe,
+            build_recipe: units.build_recipe,
+            settings,
+        }
+    }
+}
+
+/// A two-unit seat's layers (B-71) from `roots` for its harness and model adapter, with the plan
+/// unit's settings checked as `seat.json`'s `plan` object: an error names a missing user template
+/// or what is wrong with the model's `[plan]` settings.
+pub fn two_units(roots: &[PathBuf], harness: &str, adapter: &str) -> Result<(Units, PlanFile), String> {
+    let units = Units::load(roots, harness, adapter)?;
+    let settings = PlanFile::parse(&units.plan).map_err(|e| format!("the model's [plan] settings: {e}"))?;
+    Ok((units, settings))
+}
+
+/// One unit's `layers/`, by file name: the adapters when there are any, as
+/// [`APPEND_FILE`], and the unit's half of the recipe when it has one, as each of
+/// [`RECIPE_FILES`].
+pub fn unit_layers(appended: Option<&str>, recipe: Option<&str>) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = appended.map(|text| (APPEND_FILE.to_string(), text.to_string())).into_iter().collect();
+    if let Some(recipe) = recipe {
+        out.extend(RECIPE_FILES.map(|f| (f.to_string(), recipe.to_string())));
+    }
+    out
+}
+
 /// Starts line G's seats on the laptop over `ssh` (module docs). Like the Docker runner, it
 /// reads the prompt from its run directory and writes the stream and the harness's standard
 /// error there, and it also writes [`REMOTE_FILE`].
@@ -813,13 +866,8 @@ impl RemoteRunner {
     /// recipe when it has one.
     fn layers(&self, w: &mut tar::Writer, at: &str, recipe: Option<&str>) -> Result<(), Error> {
         w.dir(at).map_err(Error::Executor)?;
-        if let Some(text) = &self.appended {
-            w.file(&format!("{at}/{}", crate::prompts::APPEND_FILE), text.as_bytes(), false).map_err(Error::Executor)?;
-        }
-        if let Some(recipe) = recipe {
-            for f in RECIPE_FILES {
-                w.file(&format!("{at}/{f}"), recipe.as_bytes(), false).map_err(Error::Executor)?;
-            }
+        for (f, text) in unit_layers(self.appended.as_deref(), recipe) {
+            w.file(&format!("{at}/{f}"), text.as_bytes(), false).map_err(Error::Executor)?;
         }
         Ok(())
     }

@@ -37,6 +37,7 @@ mod weekly;
 use controller::github::GhCli;
 use controller::mutation::{MutationHost, MutationRun, container_command, diff_args, run_with_limit};
 use controller::equipment::{EXPLAINER, Equipped, VALIDATOR};
+use controller::runner::{NETWORK, PROXY_IN_NETWORK};
 use controller::{
     BuildAction, BuildTower, DockerRunner, Error, GitRemote, IssueView, Limits, Posted, RunResult, RunSpec,
     TestExecutor, append_cargo_output, may_start_run, next_build_action, post_result_with_retry, post_then_mutate, tests_unchanged,
@@ -47,8 +48,6 @@ use factory_core::{ResultComment, Rig, RigConfig};
 use serde_json::{Value, json};
 
 const REPO: &str = "scottrfrancis/agent-factory";
-const NETWORK: &str = "af-rigs";
-const PROXY_IN_NETWORK: &str = "http://litellm:4000";
 /// The build pass's solver: rig A, on its class (B-88).
 const BUILD_SOLVER: &str = "rig-a";
 
@@ -73,9 +72,15 @@ fn env_file(path: &Path) -> Result<HashMap<String, String>, String> {
         .collect())
 }
 
+/// `$AF_HOME`, by default `~/af`.
+fn af_home() -> Result<PathBuf, String> {
+    let home_dir = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+    Ok(std::env::var_os("AF_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir.join("af")))
+}
+
 fn config() -> Result<Config, String> {
     let home_dir = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
-    let home = std::env::var_os("AF_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir.join("af"));
+    let home = af_home()?;
     let env = env_file(&home_dir.join(".config/agent-factory/env"))?;
     let var = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
     Ok(Config {
@@ -727,6 +732,30 @@ fn report(command: &str, lines: Result<Vec<Result<String, String>>, String>) -> 
     }
 }
 
+/// A control or backlog subcommand (B-83, docs/line-backlogs.md 2.5), run in the factory checkout
+/// in the working directory on `$AF_HOME`: exit 2 for a command line that does not parse, and 1,
+/// with a message on standard error, for one that fails.
+fn controls(args: &[String]) -> ExitCode {
+    use controller::controls::{Command, USAGE};
+    let command = match Command::parse(args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("controller: {e}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match af_home().and_then(|home| std::env::current_dir().map_err(|e| e.to_string()).and_then(|cwd| command.run(&home, &cwd))) {
+        Ok(out) => {
+            print!("{out}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("controller: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let weekly = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
@@ -734,8 +763,9 @@ fn main() -> ExitCode {
         ["mutants-weekly"] => true,
         ["check-graphs"] => return check_graphs(),
         ["check-config"] => return check_config(),
+        [first, ..] if controller::controls::COMMANDS.contains(&first) => return controls(&args),
         _ => {
-            eprintln!("usage: controller [mutants-weekly | check-graphs | check-config]");
+            eprintln!("usage: controller [mutants-weekly | check-graphs | check-config]\n{}", controller::controls::USAGE);
             return ExitCode::from(2);
         }
     };
