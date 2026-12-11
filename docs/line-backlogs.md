@@ -1,8 +1,8 @@
 # Line backlogs: design and bake-off
 
-- Status: proposed, for Scott's review. Nothing in this document is built, run or deployed.
+- Status: accepted by Scott on 2026-12-11, with builds B-81 to B-84 first (section 5)
 - Date: 2026-12-09
-- Decision record: [ADR-0021](decisions/ADR-0021-each-line-drains-its-own-backlog.md), Proposed
+- Decision record: [ADR-0021](decisions/ADR-0021-each-line-drains-its-own-backlog.md), Accepted
 - Asked for by: the blogs session, for Scott, 2026-12-09 (blogs repo `agent-factory/plans/design-request-line-backlogs.md`)
 
 Each line gets its own backlog of work items and drains it whenever it is running, without waiting for the controller's pass or for the other lines. The controller fills and edits the backlogs and drains each line's results. Stop controls exist at the factory, line and rig levels, and a line reset aborts the item in progress. This document takes stock of today's controller (section 1), designs the change in the coded controller (section 2), scores that design against five orchestration frameworks (section 3), recommends a path (section 4) and lists the builds it needs (section 5).
@@ -358,7 +358,7 @@ Two ideas are worth taking from the frameworks. Attractor checkpoints after each
 
 If Scott wants the comparison measured for the series' post on frameworks against the controller, the Gas City spike above measures it. Its value is for the blog more than for the factory.
 
-[ADR-0021](decisions/ADR-0021-each-line-drains-its-own-backlog.md) records the operating model and this recommendation as Proposed, for Scott to accept or revise.
+[ADR-0021](decisions/ADR-0021-each-line-drains-its-own-backlog.md) records the operating model and this recommendation, which Scott accepted on 2026-12-11.
 
 ## 5. Build items
 

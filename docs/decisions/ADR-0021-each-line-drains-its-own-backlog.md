@@ -1,7 +1,7 @@
 # ADR-0021: Each line drains its own backlog, under factory, line and rig controls
 
-- Status: Proposed
-- Date: 2026-12-09
+- Status: Accepted
+- Date: 2026-12-11 (proposed 2026-12-09)
 - Deciders: Scott
 - Related ADRs: ADR-0005 (related), ADR-0017 (amends), ADR-0018 (related), ADR-0020 (amends)
 
