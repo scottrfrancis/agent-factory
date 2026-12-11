@@ -25,7 +25,8 @@
 //! * The marker `state/explainer-<slug>.json` holds the container's name as text.
 //! * A container gone with no log is recorded on `records/explainer.jsonl` with a `status`
 //!   that begins `failed` and `"explanation": "missing"`, as B-41 words a missing explanation.
-//! * The explainer's model is read from `controller::explainer::MODEL`, never written here.
+//! * The explainer's model, key, image and limits are the explainer role's in the fixture's
+//!   `config/rigs.toml` and `config/classes.toml` (B-88), `EXPLAINER_MODEL` here.
 //!
 //! The puzzle: "double the number". Examples 3 -> 6 and 10 -> 20, real input 21 -> 42.
 
@@ -453,6 +454,7 @@ impl World {
         // The two repositories GitHub would hold.
         let rigs_toml = THREE_RIGS.to_string();
         fs::write(af.join("config/rigs.toml"), &rigs_toml).unwrap();
+        fs::write(af.join("config/classes.toml"), CLASSES).unwrap();
         fs::copy(repo_root().join("config/litellm.yaml"), af.join("config/litellm.yaml")).unwrap();
         for (name, file, text) in [
             (DATA, "2026/day-05/input.txt", "21\n"),
@@ -637,6 +639,15 @@ impl World {
     fn data_bare(&self) -> PathBuf {
         self.remotes.join(format!("{DATA}.git"))
     }
+
+    /// The world's `config/rigs.toml` with `extra` (such as `wall_seconds = 2`) on the explainer's role.
+    fn explainer_limits(&self, extra: &str) {
+        let rigs = THREE_RIGS.replace(
+            "key = \"LITELLM_KEY_EXPLAINER\" }",
+            &format!("key = \"LITELLM_KEY_EXPLAINER\", {extra} }}"),
+        );
+        fs::write(self.af.join("config/rigs.toml"), rigs).unwrap();
+    }
 }
 
 const DEFAULT_PLAN: &str = "---\nprinciple: doubling\ncategory: number theory\ncues:\n  - \"Double the number\"\n---\n\n# Plan\n\n## Reasoning\n\nThe text says double.\n\n## Decisions\n\n### D1: chose u64\n\nWhy: the input is small.\n\n### D2: no table\n\nSet aside: a lookup table.\n\n## Self-test\n\nAll tests ran.\n";
@@ -649,8 +660,25 @@ const THREE_RIGS: &str = "{
     rig-b = { harness = \"pi\", model = \"claude-opus-5-5\", provider = \"anthropic\" },
     rig-c = { harness = \"pi\", model = \"coder\", provider = \"litellm\" },
   },
+  roles = {
+    validator = { class = \"claude-code-sonnet\", provider = \"anthropic\", key = \"LITELLM_KEY_VALIDATOR\" },
+    explainer = { class = \"claude-code-fable\", provider = \"anthropic\", key = \"LITELLM_KEY_EXPLAINER\" },
+  },
 }
 ";
+
+/// The image each harness runs in, and the classes of the validator's and the explainer's roles.
+const CLASSES: &str = "[images]
+claude-code = \"af-puzzle:stage0\"
+pi = \"af-puzzle:stage0\"
+
+[classes]
+claude-code-sonnet = { harness = \"claude-code\", model = \"claude-sonnet-5-5\" }
+claude-code-fable = { harness = \"claude-code\", model = \"claude-fable-5-2\" }
+";
+
+/// The model of the explainer role's class.
+const EXPLAINER_MODEL: &str = "claude-fable-5-2";
 
 fn rig_names() -> Vec<String> {
     RigConfig::parse(THREE_RIGS).unwrap().rigs.into_iter().map(|r| r.name).collect()
@@ -1158,7 +1186,7 @@ fn a_pass_starts_the_explainer_detached_and_goes_on_to_the_second_parts_seats_wh
     let pos = toks.iter().position(|t| *t == "--name").expect("--name in the argv");
     assert_eq!(toks[pos + 1], n[0], "{line}");
     assert!(line.contains("ANTHROPIC_API_KEY=key-explainer"), "{line}");
-    assert!(line.contains(&format!("--model {}", controller::explainer::MODEL)), "{line}");
+    assert!(line.contains(&format!("--model {}", EXPLAINER_MODEL)), "{line}");
     assert!(line.contains("dst=/evidence,readonly"), "{line}");
 
     // The pass did not wait: the second part's seats started after the explainer's container,
@@ -1229,7 +1257,7 @@ fn a_pass_after_the_container_exits_saves_its_log_writes_one_row_publishes_and_r
     assert_eq!(row["tokens"], 60, "{row}");
     assert_eq!(row["rig"], "explainer", "{row}");
     assert_eq!(row["role"], "explainer", "{row}");
-    assert_eq!(row["model"], controller::explainer::MODEL, "{row}");
+    assert_eq!(row["model"], EXPLAINER_MODEL, "{row}");
     assert_eq!(row["tokens_input"], 1000, "{row}");
     assert_eq!(row["tokens_cached"], 30000, "{row}");
     assert_eq!(row["tokens_output"], 8000, "{row}");
@@ -1285,7 +1313,8 @@ fn a_pass_after_the_part_is_published_does_nothing_for_it() {
 #[test]
 fn a_container_past_its_wall_limit_is_stopped_by_a_later_pass_and_recorded_wall_clock() {
     let w = live_world("wall");
-    let env = [("AF_EXPLAINER_SECONDS", "2")];
+    w.explainer_limits("wall_seconds = 2");
+    let env: [(&str, &str); 0] = [];
     w.run_ok(&env);
     assert_detached(&w);
     let n = names(&w);
@@ -1313,7 +1342,8 @@ fn a_container_past_its_wall_limit_is_stopped_by_a_later_pass_and_recorded_wall_
 #[test]
 fn a_container_whose_log_passes_the_token_budget_is_stopped_by_a_later_pass_and_recorded_token_budget() {
     let w = live_world("tokens");
-    let env = [("AF_VALIDATOR_TOKENS", "100")];
+    w.explainer_limits("tokens = 100");
+    let env: [(&str, &str); 0] = [];
     w.run_ok(&env);
     assert_detached(&w);
     let n = names(&w);
@@ -1335,7 +1365,8 @@ fn a_container_whose_log_passes_the_token_budget_is_stopped_by_a_later_pass_and_
 #[test]
 fn a_container_under_both_limits_is_not_stopped() {
     let w = live_world("under-limits");
-    let env = [("AF_VALIDATOR_TOKENS", "100")];
+    w.explainer_limits("tokens = 100");
+    let env: [(&str, &str); 0] = [];
     w.run_ok(&env);
     assert_detached(&w);
     let name = names(&w).first().cloned().unwrap_or_default();
@@ -1448,7 +1479,8 @@ fn the_closed_pass_finishes_a_part_whose_explainer_started_and_leaves_one_that_n
 #[test]
 fn the_closed_pass_stops_a_running_explainer_past_its_wall_limit() {
     let mut w = live_world("closed-wall");
-    let env = [("AF_EXPLAINER_SECONDS", "2")];
+    w.explainer_limits("wall_seconds = 2");
+    let env: [(&str, &str); 0] = [];
     w.run_ok(&env);
     assert_detached(&w);
     let name = names(&w).first().cloned().unwrap_or_default();
@@ -1505,7 +1537,8 @@ fn a_pass_with_stop_set_advances_a_running_explainer_and_starts_none() {
 #[test]
 fn a_pass_with_stop_set_stops_an_explainer_past_its_token_budget() {
     let w = live_world("stop-tokens");
-    let env = [("AF_VALIDATOR_TOKENS", "100")];
+    w.explainer_limits("tokens = 100");
+    let env: [(&str, &str); 0] = [];
     w.run_ok(&env);
     assert_detached(&w);
     let name = names(&w).first().cloned().unwrap_or_default();

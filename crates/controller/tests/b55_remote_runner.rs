@@ -18,7 +18,7 @@
 //!   and `stop`, where NAME is the `seat.json` run name.
 //! * `seat.json`: `run` (a name of lowercase letters, digits and dashes), `model` (the rig's
 //!   model), `thinking` (the model's `thinking` setting for the `omp` harness, from
-//!   `prompts/model/<model>.toml`), `wall_seconds` (`AF_PART_SECONDS`). The bundle's other
+//!   `prompts/model/<model>.toml`), `wall_seconds` (`[limits]` in `config/rigs.toml`). The bundle's other
 //!   members are `prompt.md`, `work/` (the seat's workspace), `puzzle/` (the puzzle directory)
 //!   and `layers/append-system-prompt.md` (the harness and model adapters, when there are any).
 //! * `collect` returns `work/...` and `times.json`; the controller replaces the seat's workspace
@@ -53,6 +53,7 @@ const HOST: &str = "bladerunner14.test";
 const WALL: u64 = 900;
 
 const RIGS_TOML: &str = r#"{
+  limits = { wall_seconds = 900 },
   rigs = {
     rig-a = { harness = "claude-code", model = "claude-opus-5-5", provider = "anthropic" },
     rig-d = { harness = "pi", model = "claude-opus-5-5", provider = "anthropic" },
@@ -229,7 +230,6 @@ impl World {
             .env("PATH", format!("{}:{orig}", self.fake.join("bin").display()))
             .env("HOME", &self.home)
             .env("AF_HOME", &self.af)
-            .env("AF_PART_SECONDS", WALL.to_string())
             .env("GH_TOKEN", "leak-gh-token")
             .stdin(Stdio::null())
             .stdout(fs::File::create(&out).unwrap())
@@ -508,7 +508,10 @@ fn at_the_wall_limit_the_ssh_session_ends_and_the_rigs_container_is_killed() {
     w.puzzle_issue(5, 12);
     w.lap.control("hang");
     let started = Instant::now();
-    w.run_ok(&[("AF_PART_SECONDS", "4")]);
+    let rigs = RIGS_TOML.replace("wall_seconds = 900", "wall_seconds = 4");
+    fs::write(w.cwd.join("config/rigs.toml"), &rigs).unwrap();
+    fs::write(w.af.join("config/rigs.toml"), &rigs).unwrap();
+    w.run_ok(&[]);
     assert!(started.elapsed() < Duration::from_secs(100), "the hung seat was ended at its limit");
 
     let name = run_name(&w, 12);

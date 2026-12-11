@@ -43,6 +43,7 @@ const HOST: &str = "bladerunner14.test";
 const WALL: u64 = 900;
 
 const RIGS_TOML: &str = r#"{
+  limits = { wall_seconds = 900 },
   rigs = {
     rig-a = { harness = "claude-code", model = "claude-opus-5-5", provider = "anthropic" },
     rig-g = { harness = "omp", model = "qwen3.6-35b-a3b-mtp", provider = "llama", host = "bladerunner" },
@@ -218,7 +219,6 @@ impl World {
             .env("PATH", format!("{}:{orig}", self.fake.join("bin").display()))
             .env("HOME", &self.home)
             .env("AF_HOME", &self.af)
-            .env("AF_PART_SECONDS", WALL.to_string())
             .env("GH_TOKEN", "leak-gh-token")
             .stdin(Stdio::null())
             .stdout(fs::File::create(&out).unwrap())

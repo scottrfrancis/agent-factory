@@ -13,8 +13,8 @@
 //! Contracts fixed by these tests:
 //!
 //! * An omp seat on dev runs in the image `af-puzzle:omp` (`images/puzzle-omp`, which B-55
-//!   builds on dev), and a seat of another harness in the puzzle image (`AF_PUZZLE_IMAGE`,
-//!   `af-puzzle:stage0` when unset), when the controller's environment names no other image.
+//!   builds on dev), and a seat of another harness in the puzzle image
+//!   (the harness's entry in `[images]` of `config/classes.toml`, `af-puzzle:stage0` here).
 //! * The pass reads omp's version with `omp --version` in `af-puzzle:omp`, and pi's in the
 //!   puzzle image.
 //! * The seat's container finds `agent/models.yml` in its writable `/home/rig/.omp`, declaring
@@ -332,6 +332,7 @@ impl World {
         // The two repositories GitHub would hold.
         let rigs_toml = RIGS.to_string();
         fs::write(af.join("config/rigs.toml"), &rigs_toml).unwrap();
+        fs::write(af.join("config/classes.toml"), CLASSES).unwrap();
         for (name, file, text) in [
             (DATA, "2026/day-05/input.txt", "21\n"),
             (FACTORY, "config/rigs.toml", rigs_toml.as_str()),
@@ -515,6 +516,16 @@ impl World {
         self.remotes.join(format!("{DATA}.git"))
     }
 }
+
+/// The image each harness runs in: omp's own, the puzzle image for the others.
+const CLASSES: &str = "[images]
+claude-code = \"af-puzzle:stage0\"
+pi = \"af-puzzle:stage0\"
+codex = \"af-puzzle:stage0\"
+omp = \"af-puzzle:omp\"
+
+[classes]
+";
 
 /// Line B's plan position as a one-position line on dev, and a pi seat on the same model, so the
 /// pass has a second line to agree with.

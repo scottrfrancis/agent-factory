@@ -71,7 +71,7 @@ const OMP_BUILD_USER: &str = include_str!("../../../prompts/user/omp-build.md");
 
 fn rigs_with(rig_g: &str) -> String {
     format!(
-        "{{\n  rigs = {{\n    rig-a = {{ harness = \"claude-code\", model = \"claude-opus-5-5\", provider = \"anthropic\" }},\n    rig-g = {{ {rig_g} }},\n  }},\n}}"
+        "{{\n  limits = {{ wall_seconds = {WALL} }},\n  rigs = {{\n    rig-a = {{ harness = \"claude-code\", model = \"claude-opus-5-5\", provider = \"anthropic\" }},\n    rig-g = {{ {rig_g} }},\n  }},\n}}"
     )
 }
 
@@ -708,7 +708,6 @@ impl World {
             .env("PATH", format!("{}:{orig}", self.fake.join("bin").display()))
             .env("HOME", &self.home)
             .env("AF_HOME", &self.af)
-            .env("AF_PART_SECONDS", WALL.to_string())
             .env("GH_TOKEN", "leak-gh-token")
             .stdin(Stdio::null())
             .stdout(fs::File::create(&out).unwrap())
