@@ -56,10 +56,13 @@
 //! and seated on no part, as a refused graph is. The validator and the explainer are the roles of
 //! `[roles]`, or the controller's own when it names none ([`equipment::role`]).
 //!
-//! The hold file `$AF_HOME/HOLD` (B-65) names lines to keep out of the run. It
-//! is read each time a part's seats are planned, so a line it names gets no
-//! seat on a part that starts while it does, and `<rig> held` is logged for the
-//! part. A rerun limited to named lines seats them even when held.
+//! A line is held (B-65) while its `control.json` in `$AF_HOME/lines/<L>/` stops
+//! it or any of its rigs (B-81). The controls are read each time a part's seats
+//! are planned, so a held line gets no seat on a part that starts while it is
+//! stopped, and `<rig> held` is logged for the part. The first read moves the
+//! names of the retired hold file, `$AF_HOME/HOLD`, into the lines' controls and
+//! renames it `HOLD.migrated`. A rerun limited to named lines seats them even
+//! when held.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -978,21 +981,15 @@ impl Part<'_> {
         plan
     }
 
-    /// Takes out of `plan` each line the hold file names (B-65), logging
-    /// `<rig> held` for each, and logs and ignores a name the rig config does
-    /// not hold. Nothing is recorded, so the line is seated again on a part
-    /// planned once its name is gone. A rerun limited to named lines holds
-    /// nothing: naming them is the choice to run them.
+    /// Takes out of `plan` each line held now (B-65, B-81), logging `<rig>
+    /// held` for each. [`controller::held_now`] moves the hold file's names into
+    /// the lines' `control.json` on its first read, and logs any name the rig
+    /// config does not hold. Nothing is recorded, so the line is seated
+    /// again on a part planned once it is started. A rerun limited to named
+    /// lines holds nothing: naming them is the choice to run them.
     fn skip_held(&self, plan: &mut PartPlan) {
-        if self.named.is_some() {
-            return;
-        }
-        let Ok(text) = fs::read_to_string(self.cfg.home.join(controller::HOLD_FILE)) else { return };
         let rigs: Vec<String> = self.rigs.rigs.iter().map(|r| r.name.clone()).collect();
-        let (held, unknown) = controller::held_lines(&text, &rigs);
-        for name in &unknown {
-            log(self.cfg, &format!("{}: the hold file names {name:?}, which config/rigs.toml does not hold: ignored", self.item()));
-        }
+        let held = controller::held_now(&self.cfg.home, &rigs, self.named.is_some());
         plan.solvers.retain(|s| {
             let keep = !held.contains(&s.rig);
             if !keep {
