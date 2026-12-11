@@ -5,7 +5,8 @@
 //! It keeps the data-diode shape of [`crate::filter`]. The paths are an allow
 //! list, all under `2026/day-DD/`: `scoreboard.md`, `book.md`,
 //! `records.jsonl`, and for each published line `<rig>/PLAN.md`,
-//! `DECISION.md`, `README.md` and its `src/` trees. [`Publication::assemble`]
+//! `DECISION.md`, `README.md` and its `src/` trees; since B-95, also
+//! `2026/scoreboard.md` and the root `README.md`. [`Publication::assemble`]
 //! reads and checks all of it in memory and writes nothing, so a refusal
 //! leaves nothing behind. Each kind of content has its own gate:
 //!
@@ -17,7 +18,11 @@
 //!   accepted answer of under three characters no markdown is published;
 //! * a record row is published without its `answer` field, and a row that
 //!   still holds an accepted answer fails the publication as a leak;
-//! * the scoreboard must hold no accepted answer, as before.
+//! * the scoreboard must hold no accepted answer, as before;
+//! * since B-95, the running scorecard's two summaries, `2026/scoreboard.md`
+//!   and the public `README.md` with its block replaced, are left out when
+//!   either holds an accepted answer of a day it covers, and the day's
+//!   scoreboard and the PR body say so ([`Scorecard::summaries`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -30,6 +35,7 @@ use crate::blacklist::{Cache, Check};
 use crate::day::{DayRuns, RECORDS_DIR};
 use crate::filter::{check_text, code_files, contains_answer, failed_check};
 use crate::redact::{Counts, Marker, Redactor, redactable};
+use crate::scorecard::{SCORECARD_PATH, SCORECARD_WITHHELD, Scorecard};
 use crate::{Error, check_day};
 
 /// The design files published from the root of each line's crate.
@@ -60,15 +66,19 @@ impl Publication {
     /// Reads `day` from the data checkout `data_dir`: each line of `lines`
     /// whose crate `2026/rigs/<rig>/day-DD/` exists, the chapter, the records
     /// and the board of `runs`, checked against `runs`' accepted answers and
-    /// the puzzle in `cache`.
+    /// the puzzle in `cache`; and the summaries of `scorecard`, with the
+    /// public repo's `readme`. A `readme` without its block fails.
     pub fn assemble(
         day: u8,
         data_dir: &Path,
         lines: &[String],
         runs: &DayRuns,
         cache: &Cache,
+        scorecard: &Scorecard,
+        readme: &str,
     ) -> Result<Publication, Error> {
         check_day(day)?;
+        let summaries = scorecard.summaries(readme)?;
         let dir = format!("2026/day-{day:02}");
         let accepted = runs.accepted_answers();
         let black = cache.blacklist(&accepted);
@@ -108,9 +118,13 @@ impl Publication {
             counts += out.add_markdown(&redactor, &chapter, format!("{dir}/book.md"))?;
         }
         out.files.insert(format!("{dir}/records.jsonl"), records.into_bytes());
-        let board = scoreboard(runs, &out.withheld, counts, markdown);
+        let mut board = scoreboard(runs, &out.withheld, counts, markdown);
+        if summaries.is_none() {
+            board.push_str(&format!("\n## Scorecard\n\n{SCORECARD_WITHHELD}\n"));
+        }
         check_text("the scoreboard", &board, &out.accepted)?;
         out.files.insert(format!("{dir}/scoreboard.md"), board.into_bytes());
+        out.files.extend(summaries.into_iter().flatten().map(|(path, text)| (path, text.into_bytes())));
         Ok(out)
     }
 
@@ -140,6 +154,13 @@ impl Publication {
     /// The lines withheld, sorted.
     pub fn withheld(&self) -> &[Withheld] {
         &self.withheld
+    }
+
+    /// True when the running scorecard was left out: every publication
+    /// [`Publication::assemble`] makes holds `2026/scoreboard.md` unless it
+    /// withheld the summaries.
+    pub fn scorecard_withheld(&self) -> bool {
+        !self.files.contains_key(SCORECARD_PATH)
     }
 
     /// The day's accepted answers, which the PR's title and body must not hold.

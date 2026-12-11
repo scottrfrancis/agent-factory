@@ -11,7 +11,9 @@
 //! Since B-67 the day's public PR carries every named line's code and design
 //! files, passing or not, the book chapter, the run records without answers
 //! and the scoreboard ([`Publication`], ADR-0016). Once the day is over,
-//! [`run_publication`] opens it from the branch [`branch_name`].
+//! [`run_publication`] opens it from the branch [`branch_name`]. Since B-95
+//! it also carries the running [`Scorecard`] of every day that is over,
+//! `2026/scoreboard.md` and the block of the public `README.md`.
 //!
 //! The filter is a data diode (the data-diode list control pattern). Its
 //! white list is the paths a PR may hold. The [`Blacklist`] holds the
@@ -36,6 +38,7 @@ mod private;
 mod publication;
 mod redact;
 mod request;
+mod scorecard;
 mod strip;
 
 use std::collections::BTreeMap;
@@ -43,7 +46,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub use blacklist::{Blacklist, Cache, Check};
-pub use clock::{day_over_at, due_day};
+pub use clock::{day_over_at, due_day, last_day_over};
 pub use day::{DayRuns, RECORDS_DIR, RecordName, Row, Run, ledger_answers};
 pub use filter::{Solution, stage, stage_with};
 pub use lines::parse_lines;
@@ -52,6 +55,7 @@ pub use private::{accepted_answers, write_board, write_private};
 pub use publication::{BOOK_DIR, DESIGN_FILES, MARKDOWN_WITHHELD, Publication, Withheld};
 pub use redact::{Counts, MIN_ANSWER, Marker, Redactor, redactable};
 pub use request::Request;
+pub use scorecard::{README_PATH, SCORECARD_PATH, SCORECARD_WITHHELD, Scorecard};
 
 /// The public repo, where published solutions and scoreboards land.
 pub const PUBLIC_REPO: &str = "scottrfrancis/agent-factory";
@@ -82,6 +86,9 @@ pub enum Error {
     /// The day's puzzle cache lacks a page or the input.
     #[error("cache: {0}")]
     Cache(String),
+    /// The public `README.md` lacks the scorecard's block, or is not UTF-8.
+    #[error("readme: {0}")]
+    Readme(String),
 }
 
 /// What a run did.
@@ -182,10 +189,15 @@ pub fn run_publication<R: PublicRepo>(
     open_day(repo, config, now, day, publication.accepted(), || {
         let withheld: Vec<String> =
             publication.withheld().iter().map(|w| format!("{} ({})", w.rig, w.check.name())).collect();
+        let scorecard = if publication.scorecard_withheld() {
+            SCORECARD_WITHHELD
+        } else {
+            "Scorecard: `2026/scoreboard.md` and the README's block cover every day that is over."
+        };
         let summary = format!(
             "Day {day} is over. This PR adds each named line's `src/` and design files, the design files \
              and the book chapter redacted, the day's run records without answers, and the scoreboard.\n\n\
-             Rigs: {}\n\nWithheld: {}\n\n",
+             Rigs: {}\n\nWithheld: {}\n\n{scorecard}\n\n",
             listed(publication.published().iter().map(String::as_str).collect()),
             listed(withheld.iter().map(String::as_str).collect()),
         );
