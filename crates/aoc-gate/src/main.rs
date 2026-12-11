@@ -17,7 +17,8 @@
 //! part whose steps after acceptance the ledger does not all mark done, from
 //! its issue, open or closed, with no request to AoC. A failed merge holds
 //! back none of the steps after it and is retried on later passes, and a pass
-//! whose only failure was a merge prints `merge-failed`.
+//! whose only failure was a merge prints `merge-failed`. A puzzle run holds its own lock,
+//! `state/gate-puzzle.lock` under `AF_HOME`, from before it lists an issue until it exits (B-96).
 //!
 //! Environment, from `~/.config/agent-factory/env`: `GH_TOKEN` (the bot
 //! account), `AOC_SESSION` and `AOC_USER_AGENT` for the puzzle path, and
@@ -62,9 +63,11 @@ const OUTPUT_CAP: u64 = 1024 * 1024;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The puzzle pass's lock lives to the end of `main`, so it is released after the word.
+    let mut held = None;
     let result = match args.as_slice() {
         [a] if a == "build" => run_build(),
-        [a] if a == "puzzle" => run_puzzle(),
+        [a] if a == "puzzle" => run_puzzle(&mut held),
         _ => {
             println!("usage");
             return ExitCode::from(2);
@@ -136,8 +139,9 @@ fn build_pass(env: &Env, checked: &mut Option<(Checked, String)>) -> Result<Stri
     Ok("idle".into())
 }
 
-fn run_puzzle() -> Result<String, Error> {
+fn run_puzzle(held: &mut Option<fs::File>) -> Result<String, Error> {
     let env = env()?;
+    *held = Some(puzzle_lock(&env.af)?);
     let started = Instant::now();
     let mut checked = None;
     // One listing of every state serves the pass and the nights report: an
@@ -152,6 +156,27 @@ fn run_puzzle() -> Result<String, Error> {
         show_nights(&env.af, issues);
     }
     result
+}
+
+/// Takes the puzzle gate's own exclusive lock, `$AF_HOME/state/gate-puzzle.lock`, waiting while
+/// another run holds it (B-96). A pass reads the ledger for an accepted answer and only then
+/// submits, so two runs at once could both read the ledger before either writes `accepted`, and
+/// both submit the part. The lock is taken before any issue is listed and held until the word is
+/// printed, so a second run reads the ledger as the first left it. It is a different file from
+/// the scripts' `/tmp/af-gate-puzzle.lock`, so a caller that still wraps the gate in `flock`
+/// cannot deadlock against it. The file is created when missing and never deleted: the kernel
+/// releases the lock when the process ends, so a crashed run leaves no stale lock.
+fn puzzle_lock(af: &Path) -> Result<fs::File, Error> {
+    let dir = af.join("state");
+    fs::create_dir_all(&dir).map_err(|e| host(&format!("{}: {e}", dir.display())))?;
+    let path = dir.join("gate-puzzle.lock");
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| host(&format!("{}: {e}", path.display())))?;
+    lock.lock().map_err(|e| host(&format!("{}: {e}", path.display())))?;
+    Ok(lock)
 }
 
 fn puzzle_pass(env: &Env, issues: &[Issue], checked: &mut Option<(Checked, String)>) -> Result<String, Error> {
