@@ -29,8 +29,18 @@
 //! leave. B-62's check of a whole example block is the example rule applied
 //! to the whole block, so the gate repeats it, except for a block of under
 //! eight characters, which the rule lets through.
+//!
+//! The rows of `records.jsonl` take the answer rule alone (B-97), from the
+//! [`RecordRedactor`]: in every string value of a row, at any depth, each
+//! accepted answer becomes `[answer]` wherever it stands, inside a longer
+//! word or number too, and then each answer in the day's records of three
+//! characters or more as a whole word. Keys and numbers are left as they
+//! are, and the gate in front of the records is B-67's check that no
+//! accepted answer is left anywhere in them.
 
 use std::collections::HashSet;
+
+use serde_json::Value;
 
 use crate::blacklist::{decode, example_blocks};
 
@@ -115,9 +125,7 @@ pub struct Redactor {
 impl Redactor {
     /// The rules for `answers`, the puzzle `pages` and the `input`.
     pub fn new(answers: &[String], pages: &[&str], input: &str) -> Redactor {
-        let mut answers: Vec<String> = answers.iter().map(|a| a.trim().to_string()).filter(|a| redactable(a)).collect();
-        answers.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-        answers.dedup();
+        let answers = longest_first(answers, redactable);
         let input: Vec<String> = input.lines().map(|l| l.trim().to_string()).collect();
         let input_spans = input.iter().flat_map(|l| spans(l, INPUT_CHARS)).map(String::from).collect();
         let prose = pages
@@ -158,7 +166,7 @@ impl Redactor {
                     counts.add(m, 1);
                 }
                 None => {
-                    let (line, n) = replace_answers(bodies[i], &self.answers);
+                    let (line, n) = replace_answers(bodies[i], &self.answers, Bound::Word);
                     out.push_str(&line);
                     counts.add(Marker::Answer, n);
                 }
@@ -174,7 +182,7 @@ impl Redactor {
     /// gate a redacted text must pass.
     pub fn find(&self, text: &str) -> Option<Marker> {
         let lines: Vec<&str> = text.lines().collect();
-        if lines.iter().any(|l| replace_answers(l, &self.answers).1 > 0) {
+        if lines.iter().any(|l| replace_answers(l, &self.answers, Bound::Word).1 > 0) {
             return Some(Marker::Answer);
         }
         self.line_marks(&lines).into_iter().flatten().next()
@@ -196,6 +204,54 @@ impl Redactor {
     }
 }
 
+/// The answer rules for the rows of `records.jsonl` (B-97), built once
+/// from the day's answers. A row is JSON, and only its string values are
+/// redacted; its keys and numbers are left for the gate to find.
+#[derive(Debug, Clone)]
+pub(crate) struct RecordRedactor {
+    /// The accepted answers, replaced anywhere, longest first.
+    accepted: Vec<String>,
+    /// The records' answers of [`MIN_ANSWER`] characters or more, replaced
+    /// as whole words, longest first.
+    answers: Vec<String>,
+}
+
+impl RecordRedactor {
+    /// The rules for the day's `accepted` answers and the `answers` in its
+    /// records.
+    pub(crate) fn new(accepted: &[String], answers: &[String]) -> RecordRedactor {
+        RecordRedactor {
+            accepted: longest_first(accepted, |a| !a.is_empty()),
+            answers: longest_first(answers, redactable),
+        }
+    }
+
+    /// Replaces the answers in every string of `value`, at any depth, with
+    /// `[answer]`: each accepted answer wherever it stands, then each of the
+    /// records' answers as a whole word. Returns the number replaced.
+    pub(crate) fn redact(&self, value: &mut Value) -> u32 {
+        match value {
+            Value::String(text) => {
+                let (anywhere, n) = replace_answers(text, &self.accepted, Bound::Anywhere);
+                let (words, m) = replace_answers(&anywhere, &self.answers, Bound::Word);
+                *text = words;
+                n + m
+            }
+            Value::Array(items) => items.iter_mut().map(|v| self.redact(v)).sum(),
+            Value::Object(members) => members.values_mut().map(|v| self.redact(v)).sum(),
+            Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+        }
+    }
+}
+
+/// `answers` trimmed, the ones `keep` takes, longest first and each once.
+fn longest_first(answers: &[String], keep: fn(&str) -> bool) -> Vec<String> {
+    let mut out: Vec<String> = answers.iter().map(|a| a.trim().to_string()).filter(|a| keep(a)).collect();
+    out.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    out.dedup();
+    out
+}
+
 /// A line without its terminator, `\n` or `\r\n`.
 fn body(line: &str) -> &str {
     line.strip_suffix('\n').map_or(line, |l| l.strip_suffix('\r').unwrap_or(l))
@@ -205,22 +261,32 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// `line` with each of `answers` that stands as a whole word replaced by
-/// `[answer]`, the longest first, and the number replaced. An answer's edge
-/// that is a word character needs a character that is not one beside it.
-fn replace_answers(line: &str, answers: &[String]) -> (String, u32) {
+/// Where an answer must stand for [`replace_answers`] to replace it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bound {
+    /// As a whole word: an answer's edge that is a word character needs a
+    /// character that is not one beside it.
+    Word,
+    /// Anywhere, inside a longer word or number too.
+    Anywhere,
+}
+
+/// `line` with each of `answers` that stands where `bound` asks replaced by
+/// `[answer]`, the longest first, and the number replaced. `answers` is
+/// sorted longest first and holds no empty answer.
+fn replace_answers(line: &str, answers: &[String], bound: Bound) -> (String, u32) {
     let mut out = String::with_capacity(line.len());
     let mut n = 0;
     let mut prev: Option<char> = None;
     let mut rest = line;
     while let Some(c) = rest.chars().next() {
-        let whole = |a: &&String| {
+        let fits = |a: &&String| {
             let edge = |x: Option<char>, y: Option<char>| !(x.is_some_and(is_word) && y.is_some_and(is_word));
             rest.starts_with(a.as_str())
-                && edge(prev, a.chars().next())
-                && edge(a.chars().next_back(), rest[a.len()..].chars().next())
+                && (bound == Bound::Anywhere
+                    || (edge(prev, a.chars().next()) && edge(a.chars().next_back(), rest[a.len()..].chars().next())))
         };
-        match answers.iter().find(whole) {
+        match answers.iter().find(fits) {
             Some(a) => {
                 out.push_str(Marker::Answer.text());
                 n += 1;
@@ -354,6 +420,7 @@ fn untag(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// Part 1: prose in an article, a three-line example block between paragraphs, and words
     /// outside the article. Part 2: a block with a blank line inside, and a block of two short
@@ -562,6 +629,57 @@ mod tests {
         // A marker that a rule would find again fails the gate.
         let odd = Redactor::new(&["answer".into()], &[], "");
         assert_eq!(odd.find(&odd.redact("an answer\n").0), Some(Marker::Answer));
+    }
+
+    fn records(accepted: &[&str], answers: &[&str]) -> RecordRedactor {
+        let own = |s: &[&str]| s.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        RecordRedactor::new(&own(accepted), &own(answers))
+    }
+
+    fn redacted(r: &RecordRedactor, value: serde_json::Value) -> (serde_json::Value, u32) {
+        let mut value = value;
+        let n = r.redact(&mut value);
+        (value, n)
+    }
+
+    #[test]
+    fn a_records_accepted_answer_is_replaced_anywhere_the_longest_first() {
+        let r = records(&["123", "12345"], &[]);
+        let text = json!("a12345b 123 x1234, 1123");
+        assert_eq!(redacted(&r, text), (json!("a[answer]b [answer] x[answer]4, 1[answer]"), 4));
+    }
+
+    #[test]
+    fn a_records_answer_of_three_characters_is_replaced_as_a_whole_word_and_two_are_left() {
+        let r = records(&[], &["9003003", "42", " 555 "]);
+        let text = json!("wrong 9003003, (555) 19003003 90030039 short 42");
+        assert_eq!(redacted(&r, text), (json!("wrong [answer], ([answer]) 19003003 90030039 short 42"), 2));
+    }
+
+    #[test]
+    fn an_accepted_answer_goes_first_and_is_counted_once() {
+        let r = records(&["3100555"], &["3100555", "9003003"]);
+        assert_eq!(redacted(&r, json!("x3100555 9003003")), (json!("x[answer] [answer]"), 2));
+    }
+
+    #[test]
+    fn every_string_of_a_row_is_redacted_at_any_depth_and_keys_and_numbers_are_left() {
+        let r = records(&["3100555"], &[]);
+        let row = json!({
+            "key-3100555": "3100555", "n": 3100555, "f": 0.31005559, "b": true, "z": null,
+            "a": [{"d": "x3100555"}, ["3100555 3100555", 3100555]],
+        });
+        let want = json!({
+            "key-3100555": "[answer]", "n": 3100555, "f": 0.31005559, "b": true, "z": null,
+            "a": [{"d": "x[answer]"}, ["[answer] [answer]", 3100555]],
+        });
+        assert_eq!(redacted(&r, row), (want, 4));
+    }
+
+    #[test]
+    fn a_blank_accepted_answer_replaces_nothing() {
+        let r = records(&["", "  "], &[""]);
+        assert_eq!(redacted(&r, json!("text")), (json!("text"), 0));
     }
 
     #[test]

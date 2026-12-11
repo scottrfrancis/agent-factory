@@ -21,7 +21,9 @@
 //! code that holds any of them is refused:
 //! [`stage_with`] refuses the whole publication, and [`Publication`]
 //! withholds the line. Markdown is scrubbed by the [`Redactor`] and must then
-//! pass its gate. Everything is read and checked in memory before a byte is
+//! pass its gate. Since B-97 the answers in the run records' text are
+//! scrubbed too, and no accepted answer may be left in the records after it.
+//! Everything is read and checked in memory before a byte is
 //! written, so a refusal leaves nothing behind. [`stage_with`] and [`run`]
 //! keep B-09's library interface: `src/` trees and a scoreboard. The public
 //! repo is behind the [`PublicRepo`] trait, a Strategy, so the binary wires

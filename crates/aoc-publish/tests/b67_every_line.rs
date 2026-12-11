@@ -502,18 +502,6 @@ fn assert_opened(w: &World, o: &Out) {
     assert_eq!(create, pr_create_without_title());
 }
 
-fn assert_nothing_published(w: &World, public_before: &str) {
-    assert!(w.gh_calls().iter().all(|c| !c.contains(&"create".to_string())), "a PR was opened");
-    assert_eq!(w.public_branches(), vec!["main".to_string()]);
-    assert_eq!(w.public_main(), public_before);
-}
-
-fn assert_leak(w: &World, o: &Out, public_before: &str) {
-    assert_eq!(o.stdout, "leak\n", "stderr: {}", o.stderr);
-    assert_eq!(o.code, 4);
-    assert_nothing_published(w, public_before);
-}
-
 /// Every file an ordinary day publishes for `rigs`, sorted.
 fn full_files(rigs: &[&str]) -> Vec<String> {
     let d = "2026/day-05";
@@ -878,9 +866,9 @@ fn records_jsonl_has_every_row_in_file_name_order_without_the_answer_field() {
 }
 
 #[test]
-fn a_row_whose_verdict_holds_an_accepted_answer_fails_as_leak_with_nothing_published() {
+fn a_row_whose_verdict_holds_an_accepted_answer_is_published_with_the_answer_replaced() {
+    // B-97 replaces an accepted answer in a row's text with `[answer]`, where B-67 failed the day.
     let w = World::new("records-leak");
-    let before = w.public_main();
     let r = rec("rig-b", 1, 11, 1, 6201.0, P1, false);
     let leaky = format!(
         "{}{{\"answer\":null,\"day\":5,\"role\":\"validator\",\"rig\":\"rig-b\",\"verdict\":\"got {P1} ok\"}}\n",
@@ -888,7 +876,11 @@ fn a_row_whose_verdict_holds_an_accepted_answer_fails_as_leak_with_nothing_publi
     );
     w.seed_data(&r.path(), &leaky, "a leaky row");
     let o = w.backfill();
-    assert_leak(&w, &o, &before);
+    assert_opened(&w, &o);
+    let got_text = w.pr_raw("2026/day-05/records.jsonl");
+    let got = parse_rows(&got_text);
+    assert!(got.iter().any(|r| r["role"] == "validator" && r["rig"] == "rig-b" && r["verdict"] == "got [answer] ok"), "{got_text}");
+    assert!(!got_text.contains(P1), "records.jsonl holds {P1}");
 }
 
 // ---- a line whose code fails a check ----
