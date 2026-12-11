@@ -776,6 +776,7 @@ pub fn part2_origin(rerun: bool, ran: bool, branch: Option<String>) -> Origin {
 }
 
 /// The hold file under `$AF_HOME` (`~/af/HOLD` on dev): the lines to keep out of the run (B-65).
+/// Retired by B-81: [`crate::hold::migrate_hold`] moves its names into the lines' `control.json`.
 pub const HOLD_FILE: &str = "HOLD";
 
 /// What a hold file's text names among `rigs`: the lines held, in the file's order and each

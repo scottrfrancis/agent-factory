@@ -12,12 +12,15 @@
 //! - [`status`]: the Control Tower's `metrics` and `status.json` writer.
 //! - [`floor`]: the Control Tower's floor: stations, label templates and backends.
 //! - [`mutants`]: the mutation report's rule and format, shared by the controller and the gate.
+//! - [`line`]: a line's files: its backlog of items, controls, results and verdicts, with the
+//!   controller's and the runner's handles.
 
 pub mod activity;
 pub mod classes;
 pub mod error;
 pub mod floor;
 pub mod graph;
+pub mod line;
 pub mod mutants;
 pub mod record;
 pub mod rigs;

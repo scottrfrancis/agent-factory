@@ -26,6 +26,9 @@
 //! Every rig, node and role names a rig class (B-88, ADR-0022), the Type Object of
 //! `factory_core::classes`: [`equipment`] gives each its class, proxy key and limits
 //! from `config/`, and checks the configuration for `controller check-config`.
+//!
+//! A line is held while its `control.json` stops it (B-81, ADR-0021): [`hold`] moves the
+//! retired hold file's names there on its first read, and says which rigs are held now.
 
 pub mod af_remote;
 pub mod budget;
@@ -36,6 +39,7 @@ pub mod error;
 pub mod explainer;
 pub mod github;
 pub mod graph_run;
+pub mod hold;
 pub mod mutation;
 pub mod mutants_weekly;
 pub mod part;
@@ -58,6 +62,7 @@ pub use build::{
 };
 pub use error::Error;
 pub use github::{Github, Posted, post_result, post_stuck};
+pub use hold::{HOLD_MIGRATED, HoldMigration, held_now, migrate_hold};
 pub use mutation::post_then_mutate;
 pub use part::{
     FailedCase, FailureStep, HOLD_FILE, MAX_RUNS, NO_PART1, Origin, PartPlan, PartState, PartThread, REAL_CASE, RECORDS_DIR,

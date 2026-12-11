@@ -33,4 +33,6 @@ pub enum Error {
     RunRecord(String),
     #[error("record file: {0}")]
     Io(String),
+    #[error("line file: {0}")]
+    Line(String),
 }
