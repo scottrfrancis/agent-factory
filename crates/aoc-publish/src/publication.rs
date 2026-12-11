@@ -16,8 +16,11 @@
 //! * markdown is redacted by the [`Redactor`] and must then pass its gate,
 //!   [`Redactor::find`], or the publication fails as a leak; on a day with an
 //!   accepted answer of under three characters no markdown is published;
-//! * a record row is published without its `answer` field, and a row that
-//!   still holds an accepted answer fails the publication as a leak;
+//! * a record row is published without its `answer` field and, since B-97,
+//!   with the answers in its strings replaced by the [`RecordRedactor`]; a
+//!   row that still holds an accepted answer, in a key or a number say,
+//!   fails the publication as a leak, and the scoreboard counts the answers
+//!   replaced;
 //! * the scoreboard must hold no accepted answer, as before;
 //! * since B-95, the running scorecard's two summaries, `2026/scoreboard.md`
 //!   and the public `README.md` with its block replaced, are left out when
@@ -34,7 +37,7 @@ use serde_json::Value;
 use crate::blacklist::{Cache, Check};
 use crate::day::{DayRuns, RECORDS_DIR};
 use crate::filter::{check_text, code_files, contains_answer, failed_check};
-use crate::redact::{Counts, Marker, Redactor, redactable};
+use crate::redact::{Counts, Marker, RecordRedactor, Redactor, redactable};
 use crate::scorecard::{SCORECARD_PATH, SCORECARD_WITHHELD, Scorecard};
 use crate::{Error, check_day};
 
@@ -82,7 +85,7 @@ impl Publication {
         let dir = format!("2026/day-{day:02}");
         let accepted = runs.accepted_answers();
         let black = cache.blacklist(&accepted);
-        let (records, record_answers) = records(data_dir, day, &accepted)?;
+        let (records, record_answers, replaced) = records(data_dir, day, &accepted)?;
         let redactor = cache.redactor(&[accepted.clone(), record_answers].concat());
         let markdown = accepted.iter().all(|a| redactable(a));
 
@@ -119,6 +122,7 @@ impl Publication {
         }
         out.files.insert(format!("{dir}/records.jsonl"), records.into_bytes());
         let mut board = scoreboard(runs, &out.withheld, counts, markdown);
+        board.push_str(&records_redactions(replaced));
         if summaries.is_none() {
             board.push_str(&format!("\n## Scorecard\n\n{SCORECARD_WITHHELD}\n"));
         }
@@ -206,10 +210,12 @@ fn redacted(redactor: &Redactor, what: &str, text: &str) -> Result<(String, Coun
 
 /// `records.jsonl`: every row of the day's record files, `day-DD-*.jsonl`
 /// under [`RECORDS_DIR`], files in byte order of their names and rows in
-/// file order, each without its `answer` field; and the answers taken out.
-/// A row that is not a JSON object is an error, and an accepted answer left
-/// anywhere in the rows is a leak.
-fn records(data_dir: &Path, day: u8, accepted: &[String]) -> Result<(String, Vec<String>), Error> {
+/// file order, each without its `answer` field and with the answers in its
+/// text replaced by the [`RecordRedactor`] (B-97); the answers taken out;
+/// and the number of answers replaced. Every row's answer is known before
+/// any row is redacted. A row that is not a JSON object is an error, and an
+/// accepted answer left anywhere in the redacted rows is a leak.
+fn records(data_dir: &Path, day: u8, accepted: &[String]) -> Result<(String, Vec<String>, u32), Error> {
     let dir = data_dir.join(RECORDS_DIR);
     let prefix = format!("day-{day:02}-");
     let mut names = Vec::new();
@@ -224,7 +230,7 @@ fn records(data_dir: &Path, day: u8, accepted: &[String]) -> Result<(String, Vec
         }
     }
     names.sort();
-    let mut out = String::new();
+    let mut rows = Vec::new();
     let mut answers = Vec::new();
     for name in names {
         let path = dir.join(&name);
@@ -241,14 +247,27 @@ fn records(data_dir: &Path, day: u8, accepted: &[String]) -> Result<(String, Vec
                 Some(Value::Number(a)) => answers.push(a.to_string()),
                 _ => {}
             }
-            out.push_str(&Value::Object(row).to_string());
-            out.push('\n');
+            rows.push(Value::Object(row));
         }
+    }
+    let redactor = RecordRedactor::new(accepted, &answers);
+    let mut out = String::new();
+    let mut replaced = 0;
+    for mut row in rows {
+        replaced += redactor.redact(&mut row);
+        out.push_str(&row.to_string());
+        out.push('\n');
     }
     if contains_answer(out.as_bytes(), accepted) {
         return Err(Error::Leak("an accepted answer appears in records.jsonl".into()));
     }
-    Ok((out, answers))
+    Ok((out, answers, replaced))
+}
+
+/// The scoreboard's line, at the end of its `## Redactions` section, with
+/// the number of answers `replaced` in `records.jsonl`.
+fn records_redactions(replaced: u32) -> String {
+    format!("- {} in records.jsonl: {replaced}\n", Marker::Answer.text())
 }
 
 /// The public scoreboard: the board of `runs` without answers, then a
@@ -302,14 +321,15 @@ mod tests {
         put(&d, "day-04-part-1-i1-rig-a-r1.jsonl", "{\"answer\":\"444\"}\n");
         put(&d, "day-05-part-1-i11-rig-a-r1.json", "{\"answer\":\"555\"}\n");
         fs::create_dir_all(d.join(RECORDS_DIR).join("day-05-dir.jsonl")).unwrap();
-        let (text, answers) = records(&d, 5, &["111".into()]).unwrap();
+        let (text, answers, _) = records(&d, 5, &["111".into()]).unwrap();
         assert_eq!(
             text,
             "{\"note\":\"kept\"}\n{\"role\":\"solver\"}\n{\"role\":\"validator\"}\n{\"a\":[1,{\"answer\":0}],\"z\":1}\n"
         );
         assert_eq!(answers, ["333", "222"]);
         let none = std::env::temp_dir().join(format!("b67-publication-{}-none", std::process::id()));
-        assert_eq!(records(&none, 5, &[]).unwrap(), (String::new(), Vec::new()));
+        let (text, answers, _) = records(&none, 5, &[]).unwrap();
+        assert_eq!((text, answers), (String::new(), Vec::new()));
     }
 
     #[test]
@@ -327,6 +347,27 @@ mod tests {
             let e = records(&d, 5, &[]).unwrap_err();
             assert!(matches!(e, Error::Record(_)) && e.to_string().contains("r1.jsonl line 3:"), "{bad:?}: {e}");
         }
+    }
+
+    #[test]
+    fn records_replace_the_answers_in_their_text_with_every_rows_answers_known_first() {
+        let d = tmp("redact");
+        // The wrong answer is in the later file, and replaced in the earlier one.
+        let first = "day-05-part-1-i11-rig-a-r1.jsonl";
+        put(&d, first, "{\"answer\":\"111222\",\"n\":111222,\"notes\":[\"x111222 or 9003003\"]}\n");
+        put(&d, "day-05-part-2-i12-rig-a-r1.jsonl", "{\"answer\":\"9003003\",\"verdict\":\"printed 111222\"}\n");
+        let Err(Error::Leak(_)) = records(&d, 5, &["111222".into()]) else { panic!("no leak") };
+        put(&d, first, "{\"answer\":\"111222\",\"n\":5,\"notes\":[\"x111222 or 9003003\"]}\n");
+        let (text, answers, replaced) = records(&d, 5, &["111222".into()]).unwrap();
+        assert_eq!(text, "{\"n\":5,\"notes\":[\"x[answer] or [answer]\"]}\n{\"verdict\":\"printed [answer]\"}\n");
+        assert_eq!(answers, ["111222", "9003003"]);
+        assert_eq!(replaced, 3);
+    }
+
+    #[test]
+    fn the_scoreboards_line_for_records_counts_the_answers_replaced_zero_included() {
+        assert_eq!(records_redactions(0), "- [answer] in records.jsonl: 0\n");
+        assert_eq!(records_redactions(3), "- [answer] in records.jsonl: 3\n");
     }
 
     fn runs() -> DayRuns {
