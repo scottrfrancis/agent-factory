@@ -173,6 +173,13 @@ mod tests {
     }
 
     #[test]
+    fn the_classes_are_listed_by_name_with_their_own_adapter_and_image() {
+        let c = Classes::parse("[images]\npi = \"i\"\n\n[classes]\npi-b = { harness = \"pi\", model = \"m\" }\npi-a = { harness = \"pi\", model = \"m\", adapter = \"lite\", image = \"own\" }\n").unwrap();
+        let listed: Vec<(&str, &str, &str)> = c.iter().map(|(n, k)| (n, k.adapter.as_str(), k.image.as_str())).collect();
+        assert_eq!(listed, [("pi-a", "lite", "own"), ("pi-b", "m", "i")]);
+    }
+
+    #[test]
     fn an_empty_file_has_no_image_and_no_class() {
         let c = Classes::parse("").unwrap();
         assert_eq!((c.image("pi"), c.iter().count()), (None, 0));

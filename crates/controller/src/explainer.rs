@@ -908,6 +908,22 @@ mod tests {
     }
 
     #[test]
+    fn an_unpriced_row_is_the_roles_rig_with_the_explainers_role_and_no_cost() {
+        let rig = factory_core::Rig { name: RIG.into(), harness: HARNESS.into(), model: "m-1".into(), provider: "anthropic".into(), effort: None };
+        let ctx = crate::usage::RunContext {
+            issue_kind: "puzzle".into(),
+            mode: "live".into(),
+            started_at: "2026-12-10T05:00:00Z".into(),
+            ended_at: "2026-12-10T05:01:00Z".into(),
+            ..Default::default()
+        };
+        let stream = "{\"type\":\"result\",\"subtype\":\"success\",\"usage\":{\"input_tokens\":10,\"output_tokens\":20}}\n";
+        let row = unpriced_row(&rig, &ctx, stream).unwrap();
+        assert_eq!((row.rig.as_str(), row.harness.as_str(), row.model.as_str(), row.role.as_str()), ("explainer", "claude-code", "m-1", "explainer"));
+        assert_eq!((row.tokens_input, row.tokens_output, row.cost_usd), (10, 20, 0.0));
+    }
+
+    #[test]
     fn the_explainers_own_key_is_the_one_its_role_has_by_default() {
         assert_eq!(factory_core::rigs::default_key(RIG), KEY_ENV);
     }

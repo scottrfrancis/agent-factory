@@ -325,7 +325,7 @@ mod tests {
     #[test]
     fn the_check_refuses_an_unnamed_class_and_a_missing_one() {
         let r = rigs(RIGS);
-        assert!(check_rig(&r, &classes(), "rig-a").is_ok());
+        assert_eq!(check_rig(&r, &classes(), "rig-a").unwrap(), "rig-a: class \"pi-coder\", pi on coder");
         assert!(check_rig(&r, &classes(), "rig-b").unwrap_err().contains("rig-b"));
         assert!(check_rig(&r, &classes(), "rig-c").unwrap_err().contains("pi-ghost"));
     }
