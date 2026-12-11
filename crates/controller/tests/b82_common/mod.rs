@@ -500,7 +500,8 @@ impl Proc {
 
     /// SIGTERM, as systemd stops a unit.
     pub fn term(&self) {
-        let ok = Command::new("kill").args(["-TERM", &self.child.id().to_string()]).status().unwrap();
+        // The toolchain image has no kill program, so the shell's builtin sends it.
+        let ok = Command::new("sh").args(["-c", &format!("kill -TERM {}", self.child.id())]).status().unwrap();
         assert!(ok.success(), "kill -TERM");
     }
 }
@@ -837,7 +838,7 @@ impl Drop for World {
                 if e.path().extension().is_some_and(|x| x == "pid")
                     && let Ok(pid) = fs::read_to_string(e.path())
                 {
-                    let _ = Command::new("kill").arg(pid.trim()).stderr(Stdio::null()).status();
+                    let _ = Command::new("sh").args(["-c", &format!("kill {}", pid.trim())]).stderr(Stdio::null()).status();
                 }
             }
         }
