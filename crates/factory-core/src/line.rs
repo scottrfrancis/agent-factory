@@ -46,7 +46,8 @@ const CONTROL_FILE: &str = "control.json";
 const CURRENT_FILE: &str = "current.json";
 const STATUS_FILE: &str = "status.json";
 const RESULTS_DIR: &str = "results";
-const RUNS_DIR: &str = "runs";
+/// The directory of a line's directory that holds each item's run directory, `runs/<id>/`.
+pub const RUNS_DIR: &str = "runs";
 const VERDICTS_DIR: &str = "verdicts";
 /// The directory of the items' bundles, `items/<id>/` (2.3).
 const ITEMS_DIR: &str = "items";

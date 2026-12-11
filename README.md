@@ -2,6 +2,12 @@
 
 A small software factory that solves Advent of Code 2026 puzzles with several agent rigs, each a harness paired with a model. It starts on December 1 with three rigs and grows during the event. The results feed a blog series that ends with a guide to getting started with software factories.
 
+## Results
+
+<!-- scorecard:start -->
+Each day's scoreboard is in [`2026/`](2026/), at `day-DD/scoreboard.md`. The nightly publish writes a summary of every day here (B-95).
+<!-- scorecard:end -->
+
 ## How it works
 
 [`docs/floor.md`](docs/floor.md) describes the factory floor, its lines and one run, with diagrams.
@@ -21,12 +27,15 @@ A small software factory that solves Advent of Code 2026 puzzles with several ag
 | [`ACTION_ITEMS.md`](ACTION_ITEMS.md) | Open items |
 | [`CLAUDE.md`](CLAUDE.md) | Instructions for agents working in this repo |
 | `session-logs/` | Session logs and handoffs |
-
-The proposed code layout (`crates/`, `images/`, `config/`, `contract/`, `openclaw/`) is in the plan.
+| [`2026/`](2026/) | Each finished day's code from every line, its redacted design files, run records without answers and scoreboard |
+| [`crates/`](crates/) | The Rust workspace: the controller on dev, the gate, intake and publish helpers on hasami, and the alarms |
+| [`config/`](config/) | Rig classes, rigs, roles, limits and line graphs, the proxy's models and the publish list |
+| [`images/`](images/) | The containers the rigs and the builds run in |
+| [`openclaw/`](openclaw/) | The hasami jobs, declared as code |
 
 ## Status
 
-The factory builds itself first: a hand-built seed runs build issues for its own components through the same issue loop the puzzles use, and the components replace the seed as they merge (ADR-0011). The first live night is 2026-12-01. The repo lives on GitHub as `agent-factory` under Scott's personal account, with the private `agent-factory-data` beside it (ADR-0008).
+The factory has solved AoC 2026 since 2026-12-01. Lines A to F solve each part on the floor, with lines C and D taking turns on the local coder model ([ADR-0018](docs/decisions/ADR-0018-lines-c-and-d-alternate-on-coder.md)); the resting line reruns the day's parts once the floor is done. Line G runs only as evals ([ADR-0017](docs/decisions/ADR-0017-line-g-leaves-the-floor.md)). The factory built its first components through its own issue loop ([ADR-0011](docs/decisions/ADR-0011-factory-builds-itself.md)), and later builds run in a Claude Code session ([ADR-0013](docs/decisions/ADR-0013-builds-on-studio-subagents.md)). Puzzle text, inputs and answers stay in the private `agent-factory-data` repo ([ADR-0008](docs/decisions/ADR-0008-public-code-private-data.md)).
 
 ## License
 

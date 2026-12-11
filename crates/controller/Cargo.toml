@@ -19,6 +19,11 @@ path = "src/main.rs"
 name = "af-remote"
 path = "src/bin/af-remote.rs"
 
+# A line's runner on dev, one process per line (docs/line-backlogs.md 2.4 and 2.10).
+[[bin]]
+name = "af-line"
+path = "src/bin/af-line.rs"
+
 [dependencies]
 factory-core = { path = "../factory-core" }
 acceptance = { path = "../acceptance" }

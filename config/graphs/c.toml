@@ -1,10 +1,11 @@
 # Line C: plan, build, review (B-78, ADR-0020; Scott, 2026-12-09).
-# The planner and builder are Scott's picks; the reviewer is a rig class the factory had not run before.
+# The planner and builder are Scott's picks. The reviewer runs Claude Code on dev-ai's workhorse (Scott,
+# 2026-12-11, once the Ollama cloud cap blocked GLM); it ran Claude Code on GLM through day 10.
 # Each node names a rig class in config/classes.toml (B-88).
 nodes = [
   { id = "C1", op = "plan",   class = "pi-coder",        provider = "litellm" },
   { id = "C2", op = "build",  class = "pi-workhorse",    provider = "litellm" },
-  { id = "C3", op = "review", class = "claude-code-glm", provider = "litellm" },
+  { id = "C3", op = "review", class = "claude-code-workhorse", provider = "litellm" },
 ]
 edges = [
   { from = "C1", to = "C2", keep = ["PLAN.md", "TESTS.md"] },
