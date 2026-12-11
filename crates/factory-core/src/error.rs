@@ -25,6 +25,8 @@ pub enum Error {
     TrailingText,
     #[error("rig config: {0}")]
     RigConfig(String),
+    #[error("rig classes: {0}")]
+    Classes(String),
     #[error("graph: {0}")]
     Graph(String),
     #[error("run record: {0}")]

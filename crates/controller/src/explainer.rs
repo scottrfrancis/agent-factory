@@ -21,7 +21,8 @@ use serde_json::{Map, Value, json};
 
 use crate::plan::{decision_entries, split_front_matter};
 
-/// The explainer's own proxy key, so its spend shows apart from the rigs'.
+/// The explainer's proxy key when `[roles]` names none: `LITELLM_KEY_` and its role's name, as
+/// `factory_core::rigs::default_key` names it (B-88).
 pub const KEY_ENV: &str = "LITELLM_KEY_EXPLAINER";
 
 /// The year whose data repo layout the prompt and the crate `README.md` name.
@@ -762,34 +763,24 @@ pub fn crate_readme(rig: &str, day: u8) -> String {
     )
 }
 
-/// The explainer's model: Fable 5.2, which no other seat uses (B-52).
-pub const MODEL: &str = "claude-fable-5-2";
-
 /// The explainer's rig name in the run record.
 pub const RIG: &str = "explainer";
 
-/// The explainer run's record row (B-46): rig `explainer`, harness
-/// `claude-code`, model [`MODEL`], filled from its own stream and priced from
-/// the proxy config like any Claude Code row.
-pub fn run_row(prices: &crate::usage::Prices, ctx: &crate::usage::RunContext, stream: &str) -> Result<factory_core::RunRecord, crate::error::Error> {
-    crate::usage::run_row(&rig(), prices, &ctx_for(ctx, stream), stream)
+/// The one harness the explainer's runner starts: it builds a Claude Code command line
+/// ([`container_command`]) until B-90 runs the explainer through the shared runner.
+pub const HARNESS: &str = "claude-code";
+
+/// The explainer run's record row (B-46): the explainer role's `rig`, its class's harness and
+/// model (B-88), filled from its own stream and priced from the proxy config like any Claude
+/// Code row.
+pub fn run_row(rig: &factory_core::Rig, prices: &crate::usage::Prices, ctx: &crate::usage::RunContext, stream: &str) -> Result<factory_core::RunRecord, crate::error::Error> {
+    crate::usage::run_row(rig, prices, &ctx_for(ctx, stream), stream)
 }
 
 /// The explainer's row as [`run_row`] fills it, with a cost of 0.0, for a
 /// caller that cannot price the run (see [`crate::usage::unpriced_row`]).
-pub fn unpriced_row(ctx: &crate::usage::RunContext, stream: &str) -> Result<factory_core::RunRecord, crate::error::Error> {
-    crate::usage::unpriced_row(&rig(), &ctx_for(ctx, stream), stream).map(|(row, _, _)| row)
-}
-
-/// The explainer as a rig: Claude Code on [`MODEL`] through the proxy.
-pub fn rig() -> factory_core::Rig {
-    factory_core::Rig {
-        name: RIG.to_string(),
-        harness: "claude-code".to_string(),
-        model: MODEL.to_string(),
-        provider: "anthropic".to_string(),
-        effort: None,
-    }
+pub fn unpriced_row(rig: &factory_core::Rig, ctx: &crate::usage::RunContext, stream: &str) -> Result<factory_core::RunRecord, crate::error::Error> {
+    crate::usage::unpriced_row(rig, &ctx_for(ctx, stream), stream).map(|(row, _, _)| row)
 }
 
 /// The context with role `explainer`, and the version from the stream's
@@ -798,7 +789,7 @@ fn ctx_for(ctx: &crate::usage::RunContext, stream: &str) -> crate::usage::RunCon
     let mut ctx = ctx.clone();
     ctx.role = RIG.to_string();
     if ctx.harness_version.is_empty() {
-        ctx.harness_version = crate::usage::harness_version("claude-code", stream, None);
+        ctx.harness_version = crate::usage::harness_version(HARNESS, stream, None);
     }
     ctx
 }
@@ -823,8 +814,8 @@ pub fn mounts_note() -> String {
 /// detached and takes no stdin, so its shell feeds this file to Claude Code.
 pub const PROMPT_PATH: &str = "/prompt.md";
 
-/// The explainer's container, program first: Claude Code on [`MODEL`] on the
-/// rigs' network, with the explainer's own proxy key and the proxy's address
+/// The explainer's container, program first: Claude Code on `model`, the explainer role's
+/// class's (B-88), in `image`, on the rigs' network, with the explainer's own proxy key and the proxy's address
 /// as its only environment, the evidence read-only at [`EVIDENCE_DIR`], the
 /// output directory at [`OUT_DIR`] and the `prompt` file read-only at
 /// [`PROMPT_PATH`]. It starts detached, with a name and no `--rm`, so the pass
@@ -833,6 +824,7 @@ pub const PROMPT_PATH: &str = "/prompt.md";
 /// appears in the argv.
 #[allow(clippy::too_many_arguments)]
 pub fn container_command(
+    model: &str,
     image: &str,
     name: &str,
     network: &str,
@@ -861,7 +853,7 @@ pub fn container_command(
     argv.push(format!("ANTHROPIC_BASE_URL={base_url}"));
     argv.push(image.into());
     let claude = [
-        "claude", "-p", "--model", MODEL, "--output-format", "stream-json", "--verbose",
+        "claude", "-p", "--model", model, "--output-format", "stream-json", "--verbose",
         "--dangerously-skip-permissions", "--bare", "--add-dir", EVIDENCE_DIR,
     ]
     .join(" ");
@@ -916,6 +908,11 @@ mod tests {
     }
 
     #[test]
+    fn the_explainers_own_key_is_the_one_its_role_has_by_default() {
+        assert_eq!(factory_core::rigs::default_key(RIG), KEY_ENV);
+    }
+
+    #[test]
     fn a_dry_run_prompt_names_the_dry_run_paths() {
         let p = prompt_in("dryrun/2023", 5, 1, &["rig-a"]);
         assert!(p.contains("`dryrun/2023/rigs/rig-a/day-05/PLAN.md`"), "{p}");
@@ -925,8 +922,7 @@ mod tests {
 
     #[test]
     fn the_container_is_detached_with_its_key_its_model_read_only_evidence_and_its_prompt_as_a_file() {
-        let argv =
-            container_command("img", "n", "net", "k", "http://p", Path::new("/e"), Path::new("/o"), Path::new("/r/prompt.md"));
+        let argv = container_command("m-1", "img", "n", "net", "k", "http://p", Path::new("/e"), Path::new("/o"), Path::new("/r/prompt.md"));
         let line = argv.join(" ");
         // B-51: detached, named, and kept until a later pass reads its log and removes it.
         assert!(line.starts_with("docker run -d --name n "), "{line}");
@@ -934,12 +930,12 @@ mod tests {
         assert!(line.contains("type=bind,src=/e,dst=/evidence,readonly"), "{line}");
         assert!(line.contains("type=bind,src=/o,dst=/out ") && !line.contains("dst=/out,readonly"), "{line}");
         assert!(line.contains("type=bind,src=/r/prompt.md,dst=/prompt.md,readonly"), "{line}");
-        assert!(line.contains("ANTHROPIC_API_KEY=k") && line.contains(&format!("--model {MODEL}")), "{line}");
+        assert!(line.contains("ANTHROPIC_API_KEY=k") && line.contains("--model m-1"), "{line}");
         // The image's shell feeds the prompt file to Claude Code, so the prompt is never in the argv.
         let n = argv.len();
         assert_eq!(argv[n - 4..n - 1], ["img", "sh", "-c"], "{line}");
         let script = &argv[n - 1];
-        assert!(script.starts_with(&format!("exec claude -p --model {MODEL} ")), "{script}");
+        assert!(script.starts_with("exec claude -p --model m-1 "), "{script}");
         assert!(script.contains(" --add-dir /evidence ") && script.ends_with(" < /prompt.md"), "{script}");
     }
 

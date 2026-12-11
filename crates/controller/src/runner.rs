@@ -66,11 +66,22 @@ pub struct RunSpec {
     pub proxy_base_url: String,
 }
 
+/// The harnesses the Docker runner starts, each by its own arguments ([`harness_args`]): the
+/// Strategy behind every seat takes a rig class on any of them (B-88).
+pub const HARNESSES: [&str; 4] = ["claude-code", "pi", "codex", "omp"];
+
 /// A run's wall-clock limit and token budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub wall: Duration,
     pub token_budget: u64,
+}
+
+impl Limits {
+    /// A run's limits from a rig's or a role's limits in `config/rigs.toml` (B-88).
+    pub fn of(l: &factory_core::rigs::Limits) -> Limits {
+        Limits { wall: Duration::from_secs(l.wall_seconds), token_budget: l.tokens }
+    }
 }
 
 /// How a run ended.
@@ -412,6 +423,20 @@ mod tests {
             provider: provider.into(),
             effort: None,
         }
+    }
+
+    #[test]
+    fn the_runner_starts_each_harness_it_names_and_no_other() {
+        for h in HARNESSES {
+            assert!(harness_args(&rig(h, "litellm")).is_ok(), "{h}");
+        }
+        assert!(harness_args(&rig("emacs", "litellm")).is_err());
+    }
+
+    #[test]
+    fn a_runs_limits_are_its_configured_wall_seconds_and_tokens() {
+        let l = factory_core::rigs::Limits { wall_seconds: 90, tokens: 7, ..factory_core::rigs::DEFAULT_LIMITS };
+        assert_eq!(Limits::of(&l), Limits { wall: Duration::from_secs(90), token_budget: 7 });
     }
 
     #[test]

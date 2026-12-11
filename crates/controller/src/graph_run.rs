@@ -21,8 +21,9 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use factory_core::{Rig, RigConfig};
+use factory_core::classes::Classes;
 use factory_core::graph::{Graph, INSPECT, Keep, Node, When, workspace_path};
+use factory_core::{Rig, RigConfig};
 use serde_json::{Value, json};
 
 use crate::af_remote;
@@ -47,7 +48,8 @@ const FIRST_LINE_CAP: u64 = 64 * 1024;
 type Snapshot = BTreeMap<PathBuf, af_remote::Node>;
 
 /// A line's graph as the controller runs it: the file's name, the SHA-256 of its bytes for the
-/// row, and the graph, which has passed the check.
+/// row, and the graph, its nodes resolved against the rig classes (B-88), which has passed the
+/// check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineGraph {
     pub name: String,
@@ -56,40 +58,50 @@ pub struct LineGraph {
 }
 
 impl LineGraph {
-    /// Reads `graphs/<name>.toml` from the first of `config_dirs` that holds it, and checks it
-    /// for the line `rig` names with its prompt files in `roots`. The error names the file and,
-    /// for a graph that breaks a rule, the rule.
-    pub fn load(config_dirs: &[PathBuf], roots: &[PathBuf], rig: &str, name: &str) -> Result<LineGraph, String> {
+    /// Reads `graphs/<name>.toml` from the first of `config_dirs` that holds it, gives each node
+    /// its class from `classes`, and checks it for the line `rig` names with its prompt files in
+    /// `roots`. The error names the file and, for a graph that breaks a rule, the rule; for a node
+    /// whose class `classes` lacks, the node and the class.
+    pub fn load(config_dirs: &[PathBuf], roots: &[PathBuf], rig: &str, name: &str, classes: &Classes) -> Result<LineGraph, String> {
         let rel = format!("graphs/{name}.toml");
         let (path, bytes) = config_dirs
             .iter()
             .map(|d| d.join(&rel))
             .find_map(|p| fs::read(&p).ok().map(|b| (p, b)))
             .ok_or_else(|| format!("config/{rel} is missing"))?;
-        let graph = Graph::parse(&String::from_utf8_lossy(&bytes)).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut graph = Graph::parse(&String::from_utf8_lossy(&bytes)).map_err(|e| format!("{}: {e}", path.display()))?;
+        graph.resolve(classes).map_err(|e| format!("{}: {e}", path.display()))?;
         graph.check(rig, roots).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(LineGraph { name: name.to_string(), sha256: sha256_hex(&bytes), graph })
     }
 }
 
 /// `controller check-graphs` in `dir`: the graph of every rig in `dir/config/rigs.toml` that
-/// names one, read from `dir/config/graphs/` and checked for that rig's line against
+/// names one, read from `dir/config/graphs/`, its nodes given their classes from
+/// `dir/config/classes.toml` when there is one, and checked for that rig's line against
 /// `dir/prompts/`, as the pass checks it. One line for each, `Ok` when it passes; an error when
-/// the rig config itself cannot be read.
+/// the rig config or the classes cannot be read.
 pub fn check_config(dir: &Path) -> Result<Vec<Result<String, String>>, String> {
+    let rigs = read_rigs(dir)?;
+    let classes = crate::equipment::load_classes(&[dir.join("config")])?;
+    Ok(load_lines(dir, &rigs, &classes)
+        .into_iter()
+        .map(|(rig, line)| line.map(|l| format!("{rig}: config/graphs/{}.toml passes", l.name)).map_err(|e| format!("{rig}: {e}")))
+        .collect())
+}
+
+/// `dir/config/rigs.toml`.
+pub fn read_rigs(dir: &Path) -> Result<RigConfig, String> {
     let path = dir.join("config/rigs.toml");
     let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let rigs = RigConfig::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    RigConfig::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The graph of each rig in `rigs` that names one, by rig, read from `dir/config/graphs/` with
+/// its nodes' classes from `classes`, and checked against `dir/prompts/`.
+pub fn load_lines(dir: &Path, rigs: &RigConfig, classes: &Classes) -> Vec<(String, Result<LineGraph, String>)> {
     let (configs, roots) = ([dir.join("config")], [dir.join("prompts")]);
-    Ok(rigs
-        .graphs
-        .iter()
-        .map(|(rig, name)| {
-            LineGraph::load(&configs, &roots, rig, name)
-                .map(|_| format!("{rig}: config/graphs/{name}.toml passes"))
-                .map_err(|e| format!("{rig}: {e}"))
-        })
-        .collect())
+    rigs.graphs.iter().map(|(rig, name)| (rig.clone(), LineGraph::load(&configs, &roots, rig, name, classes))).collect()
 }
 
 /// A graph seat's layers for its record (B-78): those of the node its row is recorded as, from
@@ -98,7 +110,7 @@ pub fn check_config(dir: &Path) -> Result<Vec<Result<String, String>>, String> {
 /// line alike.
 pub fn record_layers(roots: &[PathBuf], line: &LineGraph, recipe_sha256: &str) -> Result<Layers, String> {
     let n = line.graph.record_as();
-    let mut layers = Layers::for_op(roots, &n.op, &n.harness, &n.model)?;
+    let mut layers = Layers::for_op(roots, &n.op, &n.harness, n.adapter())?;
     layers.hashes.recipe = recipe_sha256.to_string();
     Ok(layers)
 }
@@ -107,7 +119,7 @@ pub fn record_layers(roots: &[PathBuf], line: &LineGraph, recipe_sha256: &str) -
 /// its `user/<harness>-<op>.md` filled as every template is.
 pub fn node_prompt(roots: &[PathBuf], graph: &Graph, id: &str, (year, day, part): (u16, u8, u8), feedback: &str) -> Result<String, String> {
     let n = graph.node(id).ok_or_else(|| format!("the graph has no node {id}"))?;
-    Ok(Layers::for_op(roots, &n.op, &n.harness, &n.model)?.user_prompt(year, day, part, feedback))
+    Ok(Layers::for_op(roots, &n.op, &n.harness, n.adapter())?.user_prompt(year, day, part, feedback))
 }
 
 /// One node's session, the Command the walk executes: the node, its place among the seat's
@@ -397,7 +409,7 @@ pub fn gather(run_dir: &Path, walked: &Walked) -> io::Result<()> {
     Ok(())
 }
 
-/// A node's entry in its seat's row: what it was, when it ran, its tokens by type and its tool
+/// A node's entry in its seat's row: what it was (its class among it, B-88), when it ran, its tokens by type and its tool
 /// calls from its own `stream` in its harness's format, its cost at its own model's `prices`
 /// (null when it cannot be priced), how its session ended and the node its edge led to, or
 /// null when it took none.
@@ -409,7 +421,7 @@ pub fn node_entry(node: &Node, visit: &Visit, stream: &str, prices: Option<&Pric
         Err(e) => format!("failed: {e}"),
     };
     json!({
-        "id": node.id, "op": node.op, "harness": node.harness, "model": node.model, "provider": node.provider,
+        "id": node.id, "op": node.op, "class": node.class, "harness": node.harness, "model": node.model, "provider": node.provider,
         "started_at": utc_rfc3339(visit.started_at), "ended_at": utc_rfc3339(visit.ended_at),
         "wall_seconds": (visit.ended_at - visit.started_at).max(0.0),
         "tokens_input": usage.input, "tokens_cached": usage.cache_read, "tokens_output": usage.output,
@@ -963,18 +975,39 @@ edges = [
         let (a, b, p) = (tmp("cfg-a"), tmp("cfg-b"), tmp("prompts"));
         prompts(&p);
         write(&b, "graphs/b.toml", PBR);
-        let line = LineGraph::load(&[a.clone(), b.clone()], &[p.clone()], "rig-b", "b").unwrap();
+        let classes = Classes::default();
+        let line = LineGraph::load(&[a.clone(), b.clone()], &[p.clone()], "rig-b", "b", &classes).unwrap();
         assert_eq!((line.name.as_str(), line.sha256.clone()), ("b", sha256_hex(PBR.as_bytes())));
-        assert_eq!(line.graph, graph(PBR));
+        let mut resolved = graph(PBR);
+        resolved.resolve(&classes).unwrap();
+        assert_eq!(line.graph, resolved);
+        assert_eq!(line.graph.nodes[0].image, "af-puzzle:stage0", "each node has its class's image");
         write(&a, "graphs/b.toml", &format!("{PBR}# first\n"));
-        let first = LineGraph::load(&[a.clone(), b.clone()], &[p.clone()], "rig-b", "b").unwrap();
+        let first = LineGraph::load(&[a.clone(), b.clone()], &[p.clone()], "rig-b", "b", &classes).unwrap();
         assert_ne!(first.sha256, line.sha256, "the working directory's comes first");
-        let e = LineGraph::load(&[a.clone()], &[p.clone()], "rig-b", "c").unwrap_err();
+        let e = LineGraph::load(&[a.clone()], &[p.clone()], "rig-b", "c", &classes).unwrap_err();
         assert!(e.contains("config/graphs/c.toml"), "{e}");
-        let e = LineGraph::load(&[b.clone()], &[p.clone()], "rig-c", "b").unwrap_err();
+        let e = LineGraph::load(&[b.clone()], &[p.clone()], "rig-c", "b", &classes).unwrap_err();
         assert!(e.contains("node-ids") && e.contains("b.toml"), "{e}");
         write(&a, "graphs/bad.toml", "nodes = 1\n");
-        assert!(LineGraph::load(&[a], &[p], "rig-b", "bad").unwrap_err().contains("bad.toml"));
+        assert!(LineGraph::load(&[a.clone()], &[p.clone()], "rig-b", "bad", &classes).unwrap_err().contains("bad.toml"));
+        write(&a, "graphs/ghost.toml", &PBR.replace(r#"harness = "pi", model = "coder""#, r#"class = "pi-ghost""#));
+        let e = LineGraph::load(&[a], &[p], "rig-b", "ghost", &classes).unwrap_err();
+        assert!(e.contains("ghost.toml") && e.contains("B1") && e.contains("pi-ghost"), "{e}");
+    }
+
+    #[test]
+    fn a_class_nodes_adapter_is_its_classs_for_its_prompt_and_its_layers() {
+        let p = tmp("class-adapter");
+        prompts(&p);
+        write(&p, "model/lite.md", "LITE\n");
+        let classes = Classes::parse("[images]\npi = \"i\"\n\n[classes]\npi-lite = { harness = \"pi\", model = \"workhorse\", adapter = \"lite\" }\n").unwrap();
+        let mut g = graph(&PBR.replace(r#"harness = "pi", model = "workhorse""#, r#"class = "pi-lite""#));
+        g.resolve(&classes).unwrap();
+        let line = LineGraph { name: "b".into(), sha256: "cd".into(), graph: g };
+        assert_eq!(record_layers(&[p.clone()], &line, "whole").unwrap().model_adapter, "LITE\n");
+        let entry = node_entry(&line.graph.nodes[1], &visit("B2", None), "", None);
+        assert_eq!((entry["class"].as_str(), entry["model"].as_str()), (Some("pi-lite"), Some("workhorse")));
     }
 
     #[test]

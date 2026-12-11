@@ -1,23 +1,26 @@
 //! The explainer in the puzzle pass (docs/plan.md#explainer, B-39, B-51).
 //!
 //! Once every rig's line on a part has ended, passing or failing, the pass
-//! starts one explainer container for the part: Claude Code on
-//! [`explainer::MODEL`] with the explainer's own proxy key, the rigs' crates,
+//! starts one explainer container for the part: Claude Code on the model of
+//! the explainer role's class, in its class's image, with the role's own proxy
+//! key and within the role's limits (B-88), the rigs' crates,
 //! `PLAN.md` files and run files from their last branches for the part, or
 //! from `main` for a rig whose branch the gate merged and deleted, mounted
 //! read-only at `/evidence`, a writable output directory at `/out`, and the
 //! prompt read-only at `/prompt.md`. The container runs detached (B-51), so
 //! the pass goes on to the next issue, and only one runs at a time, since a
 //! day's two parts share its chapter. Each later pass looks at it
-//! ([`controller::detached::look`]): it is stopped past its wall limit or
-//! its token budget, and once it has ended its log is saved as the run's
+//! ([`controller::detached::look`]): it is stopped past its role's wall limit
+//! or token budget, and once it has ended its log is saved as the run's
 //! `stream.jsonl`, its row is written with the container's own times, and it
 //! is removed. Then the program puts each rig's `DECISION.md` and its own
 //! short `README.md` into the rig's crate and the chapter and table of
 //! contents into the book, runs the pointer and coverage checks into each
 //! rig's record row, and opens and merges a PR of the files into the data
 //! repo's `main`. The closed pass, and a pass with `STOP` set, advance a
-//! started explainer the same way and start none.
+//! started explainer the same way and start none. A role whose class is
+//! missing, or runs a harness other than Claude Code, starts no container,
+//! and the pass logs why.
 //!
 //! The marker file in `$AF_HOME/state` names the container and is written
 //! before it starts, so a restart never starts the explainer twice and finds
@@ -27,21 +30,18 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use controller::detached::{Detached, DockerDetached, Look, look};
 use controller::explainer::{self, LineState};
 use controller::runner::{PROMPT_FILE, STDERR_FILE, STREAM_FILE};
 use controller::usage::{Prices, RunContext, utc_rfc3339};
 use controller::github::GhCli;
-use controller::{Counters, FailureStep, Github, Limits, PartState, PartThread, RunStatus, plan_failure_with};
+use controller::equipment::{EXPLAINER, Equipped};
+use controller::{Counters, FailureStep, Github, Limits, PartState, PartThread, Quorum, RunStatus, plan_failure_limited};
 use serde_json::{Value, json};
 
 use super::{DATA_REPO, Part, alone_to_the_gate, extract, holds, origin_solve_branches, suite_has_cases, write_atomic};
 use crate::{NETWORK, PROXY_IN_NETWORK, append, git, log, now, sh};
-
-/// The explainer's wall-clock limit, unless `AF_EXPLAINER_SECONDS` says otherwise.
-const EXPLAINER_WALL: Duration = Duration::from_secs(2700);
 
 /// The file in the explainer's work directory naming the rigs it explained.
 const RIGS_FILE: &str = "rigs.txt";
@@ -249,15 +249,17 @@ impl Part<'_> {
         if explainer_running(&cfg.home) || !self.lines_ended()? {
             return Ok(());
         }
-        let key = match cfg.key(explainer::KEY_ENV) {
-            Ok(k) => k,
+        let key_name = self.rigs.key(EXPLAINER);
+        let started = self.lines.explainer.clone().and_then(|e| cfg.key(&key_name).map(|k| (e, k)));
+        let (ex, key) = match started {
+            Ok(ek) => ek,
             Err(e) => {
                 log(cfg, &format!("{}: explainer not started: {e}", self.item()));
                 return Ok(());
             }
         };
         let missing = self.explanation_missing_path();
-        if !crate::has_budget(cfg, explainer::KEY_ENV) {
+        if !self.has_budget(EXPLAINER) {
             // With the explainer out, the explanation is recorded as missing, and it runs on a
             // later pass once the key has budget again (B-41).
             log(cfg, &format!("{}: explainer not started, {}: the explanation is missing", self.item(), controller::budget::BUDGET_OUT));
@@ -296,7 +298,8 @@ impl Part<'_> {
         let _ = fs::set_permissions(&prompt_path, fs::Permissions::from_mode(0o644));
         let name = format!("af-{}-explainer-{ts}", self.slug());
         let argv = explainer::container_command(
-            &cfg.puzzle_image,
+            &ex.rig.model,
+            &ex.class.image,
             &name,
             NETWORK,
             &key,
@@ -319,11 +322,11 @@ impl Part<'_> {
     /// its explanation missing, and marked published, so no pass waits on it.
     fn advance_explainer(&self, m: Marker, marker_path: &Path) -> Result<(), String> {
         let cfg = self.cfg;
-        let wall = std::env::var("AF_EXPLAINER_SECONDS").ok().and_then(|v| v.parse().ok()).map_or(EXPLAINER_WALL, Duration::from_secs);
-        let limits = Limits { wall, token_budget: cfg.validator_tokens };
+        let ex = self.lines.explainer.as_ref().map_err(|e| format!("explainer {} not advanced: {e}", m.name))?;
+        let limits = Limits::of(&self.rigs.limits(EXPLAINER));
         let mut row = json!({
             "kind": "explainer", "issue": self.number, "day": self.issue.day, "part": self.issue.part,
-            "model": explainer::MODEL, "ended": now(),
+            "class": ex.class_name, "model": ex.rig.model, "ended": now(),
         });
         let (logs, started, finished, stopped) = match look(&DockerDetached, &m.name, &limits, m.started, super::epoch_seconds()) {
             Look::Running => return Ok(()),
@@ -351,7 +354,7 @@ impl Part<'_> {
         // The container's own times, or the controller's when the daemon reports none.
         let started = started.unwrap_or(m.started);
         let ended = finished.unwrap_or_else(super::epoch_seconds).max(started);
-        if let (Value::Object(r), Some(Value::Object(full))) = (&mut row, self.explainer_record(&m.run_dir, started, ended)) {
+        if let (Value::Object(r), Some(Value::Object(full))) = (&mut row, self.explainer_record(ex, &m.run_dir, started, ended)) {
             r.extend(full);
         }
         append(&cfg.home.join("records/explainer.jsonl"), &row.to_string())?;
@@ -365,10 +368,10 @@ impl Part<'_> {
 
     /// The explainer run's full record row (B-46), from its own stream, priced
     /// from `config/litellm.yaml` at the explainer model's prices like any
-    /// Claude Code row. A run the config cannot price keeps every other field,
-    /// with `cost_usd` null; a stream that cannot be read gives `None`. Both are
-    /// logged.
-    fn explainer_record(&self, run_dir: &Path, started: f64, ended: f64) -> Option<Value> {
+    /// Claude Code row, with its role's class (B-88). A run the config cannot
+    /// price keeps every other field, with `cost_usd` null; a stream that cannot
+    /// be read gives `None`. Both are logged.
+    fn explainer_record(&self, ex: &Equipped, run_dir: &Path, started: f64, ended: f64) -> Option<Value> {
         let cfg = self.cfg;
         let stream = fs::read_to_string(run_dir.join(controller::runner::STREAM_FILE)).unwrap_or_default();
         let ctx = RunContext {
@@ -385,12 +388,12 @@ impl Part<'_> {
         let priced = super::config_text(cfg, "litellm.yaml")
             .ok_or_else(|| "no config/litellm.yaml".to_string())
             .and_then(|t| Prices::from_litellm_yaml(&t).map_err(|e| e.to_string()))
-            .and_then(|p| explainer::run_row(&p, &ctx, &stream).map_err(|e| e.to_string()));
-        let row = match priced {
+            .and_then(|p| explainer::run_row(&ex.rig, &p, &ctx, &stream).map_err(|e| e.to_string()));
+        let mut row = match priced {
             Ok(r) => serde_json::to_value(&r).ok()?,
             Err(e) => {
                 log(cfg, &format!("{}: explainer run not priced: {e}", self.item()));
-                let r = match explainer::unpriced_row(&ctx, &stream) {
+                let r = match explainer::unpriced_row(&ex.rig, &ctx, &stream) {
                     Ok(r) => r,
                     Err(e) => {
                         log(cfg, &format!("{}: explainer stream not counted: {e}", self.item()));
@@ -402,6 +405,7 @@ impl Part<'_> {
                 v
             }
         };
+        row["class"] = json!(ex.class_name);
         Some(row)
     }
 
@@ -423,7 +427,8 @@ impl Part<'_> {
         if plan.is_empty() && !thread.at_the_gate() {
             let mut next = state.clone();
             next.empty_suite = !suite_has_cases(&suite_dir);
-            if let FailureStep::Rerun(r) = plan_failure_with(&mut next, alone_to_the_gate(self.mode)) {
+            let runs = |rig: &str| self.rigs.limits(rig).runs;
+            if let FailureStep::Rerun(r) = plan_failure_limited(&mut next, alone_to_the_gate(self.mode), &Quorum::AnyTwo, &runs) {
                 reruns = r.into_iter().map(|r| r.rig).collect();
             }
         }
