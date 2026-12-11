@@ -1,9 +1,10 @@
 # Line B: plan, build, review (B-78, ADR-0020; Scott, 2026-12-09).
 # The planner and builder are Scott's picks; the reviewer is a rig class the factory had not run before.
+# Each node names a rig class in config/classes.toml (B-88).
 nodes = [
-  { id = "B1", op = "plan",   harness = "omp",   model = "claude-opus-5-5",  provider = "litellm" },
-  { id = "B2", op = "build",  harness = "omp",   model = "claude-haiku-5-5", provider = "litellm" },
-  { id = "B3", op = "review", harness = "codex", model = "kimi-k3",          provider = "litellm" },
+  { id = "B1", op = "plan",   class = "omp-opus",        provider = "litellm" },
+  { id = "B2", op = "build",  class = "omp-haiku",       provider = "litellm" },
+  { id = "B3", op = "review", class = "codex-kimi",      provider = "litellm" },
 ]
 edges = [
   { from = "B1", to = "B2", keep = ["PLAN.md", "TESTS.md"] },

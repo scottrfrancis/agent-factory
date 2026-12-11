@@ -1,0 +1,27 @@
+# Rig classes (B-88, ADR-0022). A rig class is an agent, a harness with a model, together with
+# its setup and its image; a class is the unit of statistics. Each rig in config/rigs.toml, each
+# graph node in config/graphs/ and each role names one. `controller check-config` checks this
+# file with the others.
+
+# The image a harness runs in, unless its class names one.
+[images]
+claude-code = "af-puzzle:stage0"
+pi = "af-puzzle:stage0"
+codex = "af-puzzle:stage0"
+omp = "af-puzzle:omp"
+
+# A rig class: a harness and a model, with the model adapter prompts/model/<adapter>.md and
+# .toml (by default the model's name) and an image (by default the harness's).
+[classes]
+claude-code-opus = { harness = "claude-code", model = "claude-opus-5-5" }
+claude-code-sonnet = { harness = "claude-code", model = "claude-sonnet-5-5" }
+claude-code-coder = { harness = "claude-code", model = "coder" }
+claude-code-glm = { harness = "claude-code", model = "glm-5.4" }
+pi-coder = { harness = "pi", model = "coder" }
+pi-workhorse = { harness = "pi", model = "workhorse" }
+pi-kimi = { harness = "pi", model = "kimi-k3" }
+codex-glm = { harness = "codex", model = "glm-5.4" }
+codex-kimi = { harness = "codex", model = "kimi-k3" }
+omp-opus = { harness = "omp", model = "claude-opus-5-5" }
+omp-haiku = { harness = "omp", model = "claude-haiku-5-5" }
+omp-qwen-mtp = { harness = "omp", model = "qwen3.6-35b-a3b-mtp" }
