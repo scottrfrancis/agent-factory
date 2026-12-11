@@ -368,7 +368,10 @@ pub fn copy_kept(from: &Path, to: &Path, paths: &[String]) -> io::Result<usize> 
     Ok(n)
 }
 
-fn copy_tree(src: &Path, dest: &Path) -> io::Result<usize> {
+/// Copies `src`, a file or every regular file under a directory, to `dest`, leaving out symbolic
+/// links and anything reached through one; a missing `src` copies nothing. Gives the number of
+/// files copied. The line runner starts an item's crate with it (B-82).
+pub(crate) fn copy_tree(src: &Path, dest: &Path) -> io::Result<usize> {
     let Ok(meta) = fs::symlink_metadata(src) else { return Ok(0) };
     if meta.is_file() {
         if let Some(parent) = dest.parent() {

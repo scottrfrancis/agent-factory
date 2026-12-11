@@ -12,7 +12,8 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -93,6 +94,14 @@ pub enum RunStatus {
     WallClock,
     /// Stopped once its tokens passed the budget.
     TokenBudget,
+    /// Stopped from outside, by a reset or a signal (B-82): the flag the runner was given with
+    /// `with_stop` was set.
+    Stopped,
+}
+
+/// Whether the flag a runner was given with `with_stop` is set.
+pub(crate) fn stop_set(stop: &Option<Arc<AtomicBool>>) -> bool {
+    stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst))
 }
 
 /// A run's status and the counters read from its stream.
@@ -146,6 +155,10 @@ pub struct DockerRunner {
     /// A directory mounted read-only at [`crate::prompts::RIG_LAYERS`], holding
     /// the file a Claude Code seat appends to its system prompt.
     layers_dir: Option<PathBuf>,
+    /// The container's labels, each `key=value`, by which a line runner finds its containers (B-82).
+    labels: Vec<String>,
+    /// Set from outside to stop the run, as a line's reset or a `SIGTERM` does (B-82).
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl Default for DockerRunner {
@@ -158,7 +171,15 @@ impl DockerRunner {
     /// A runner with the default limits and no run directory: it builds
     /// commands, and [`Runner::run`] refuses to start without a run directory.
     pub fn new() -> Self {
-        Self { run_dir: None, memory: "8g".into(), cpus: "6".into(), layer_flags: Vec::new(), layers_dir: None }
+        Self {
+            run_dir: None,
+            memory: "8g".into(),
+            cpus: "6".into(),
+            layer_flags: Vec::new(),
+            layers_dir: None,
+            labels: Vec::new(),
+            stop: None,
+        }
     }
 
     /// A runner for one run, reading its prompt from `run_dir/prompt.md` and
@@ -176,6 +197,19 @@ impl DockerRunner {
         self
     }
 
+    /// The same runner, giving the container `labels`, each `key=value`.
+    pub fn with_labels(mut self, labels: Vec<String>) -> Self {
+        self.labels = labels;
+        self
+    }
+
+    /// The same runner, stopping the container with `docker kill` once `stop` is set, and
+    /// ending the run as [`RunStatus::Stopped`].
+    pub fn with_stop(mut self, stop: Arc<AtomicBool>) -> Self {
+        self.stop = Some(stop);
+        self
+    }
+
     /// The argv, program first, of the rig container. The prompt goes in on
     /// stdin, so it never appears in the argv.
     pub fn command(&self, spec: &RunSpec) -> Vec<String> {
@@ -188,6 +222,10 @@ impl DockerRunner {
         .iter()
         .map(|s| s.to_string())
         .collect();
+        for label in &self.labels {
+            argv.push("--label".into());
+            argv.push(label.clone());
+        }
         argv.push("--mount".into());
         argv.push(format!("type=bind,src={},dst={RIG_WORKSPACE}", spec.workspace.display()));
         if let Some(p) = &spec.puzzle_dir {
@@ -388,7 +426,8 @@ impl DockerRunner {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-            if let Some(stop) = check_limits(limits, started.elapsed(), reader.counters.tokens) {
+            let stopped = || stop_set(&self.stop).then_some(RunStatus::Stopped);
+            if let Some(stop) = check_limits(limits, started.elapsed(), reader.counters.tokens).or_else(stopped) {
                 status = stop;
                 let stop_argv = self.stop_command(name);
                 let _ = Command::new(&stop_argv[0])

@@ -29,6 +29,10 @@
 //!
 //! A line is held while its `control.json` stops it (B-81, ADR-0021): [`hold`] moves the
 //! retired hold file's names there on its first read, and says which rigs are held now.
+//!
+//! Each line drains its own backlog in a process of its own, `af-line` (B-82, ADR-0021):
+//! [`line_runner`] runs each item's nodes with the Docker and remote runners, acts on resets,
+//! stops and pins, and writes only through the line's runner handle.
 
 pub mod af_remote;
 pub mod budget;
@@ -40,6 +44,7 @@ pub mod explainer;
 pub mod github;
 pub mod graph_run;
 pub mod hold;
+pub mod line_runner;
 pub mod mutation;
 pub mod mutants_weekly;
 pub mod part;
