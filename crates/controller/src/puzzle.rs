@@ -277,6 +277,71 @@ fn execute_in(
     Ok(Ok(String::from_utf8_lossy(&out).into_owned()))
 }
 
+/// The line `puzzle.md` holds in place of intake's `Input:` line, a link into the private data
+/// repo that no seat can reach (B-73).
+pub const NO_DOWNLOAD: &str = "Your puzzle input is /puzzle/input.txt. It is complete and exact: there is nothing to download.";
+
+/// The issue's text as a seat reads it in `puzzle.md`, for the validator and every solver
+/// (B-73), and as a rendered item's bundle holds it (B-83). Intake's `Input:` line is replaced
+/// in place by [`NO_DOWNLOAD`], and emphasised code loses its `*` ([`plain_code`]). Lines
+/// between ``` fences are kept as they are, and every line keeps its ending. The issue's own
+/// text is unchanged.
+pub fn seat_puzzle_md(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut fenced = false;
+    for line in text.split_inclusive('\n') {
+        let body = line.strip_suffix('\n').unwrap_or(line);
+        let body = body.strip_suffix('\r').unwrap_or(body);
+        let fence = body.trim_start().starts_with("```");
+        if fenced || fence {
+            out.push_str(body);
+        } else if is_input_line(body) {
+            out.push_str(NO_DOWNLOAD);
+        } else {
+            out.push_str(&plain_code(body));
+        }
+        out.push_str(&line[body.len()..]);
+        fenced ^= fence;
+    }
+    out
+}
+
+/// Whether `line` is intake's `Input:` line: `Input: ` and a link, with nothing after it.
+fn is_input_line(line: &str) -> bool {
+    line.strip_prefix("Input: ").is_some_and(|url| url.starts_with("https://") && !url.contains(char::is_whitespace))
+}
+
+/// `line` with the `*` taken off emphasised code (B-73): emphasis that wraps an inline code span,
+/// `` *`x`* ``, and a span that holds only emphasised text, `` `*x*` ``, both become `` `x` ``
+/// for any non-empty `x`. Emphasis on prose, and a span that holds a lone `*`, stay.
+fn plain_code(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find('`') {
+        let Some(len) = rest[open + 1..].find('`') else { break };
+        let close = open + 1 + len;
+        let (before, span, after) = (&rest[..open], &rest[open + 1..close], &rest[close + 1..]);
+        let wrapped = !span.is_empty() && before.ends_with('*') && after.starts_with('*');
+        let inner = span.strip_prefix('*').and_then(|s| s.strip_suffix('*')).filter(|x| !x.is_empty()).unwrap_or(span);
+        out.push_str(if wrapped { &before[..before.len() - 1] } else { before });
+        out.push('`');
+        out.push_str(inner);
+        out.push('`');
+        rest = if wrapped { &after[1..] } else { after };
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Reads a regular file, refusing a symlink.
+pub fn read_regular(path: &Path) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

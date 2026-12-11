@@ -74,10 +74,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use acceptance::Suite;
+use controller::fill::{mode_of, rerun_rigs};
 use controller::github::GhCli;
 use controller::graph_run::{self, GraphRecord, LineGraph, NO_ROUTE, NodeRun, Session};
-use controller::prompts::{self, Fallbacks, Hashes, Layers, Role, Units};
-use controller::remote::{self, Dropout, PlanFile, PlanUnit, RemoteFacts, RemoteRunner, RemoteTarget, UnitTime};
+use controller::prompts::{self, Fallbacks, Hashes, Layers, Role};
+#[cfg(test)]
+use controller::puzzle::NO_DOWNLOAD;
+use controller::puzzle::{read_regular, seat_puzzle_md};
+use controller::remote::{self, Dropout, Placement, PlanUnit, RemoteFacts, RemoteRunner, RemoteTarget, UnitTime, placement};
 use controller::usage::{
     HarnessVersions, Prices, RunContext, Usage, harness_version, lines_of_rust, unpriced_row, utc_rfc3339, version_line,
 };
@@ -97,12 +101,8 @@ mod explain;
 
 pub(crate) use explain::running_explainer;
 
-pub const DATA_REPO: &str = "scottrfrancis/agent-factory-data";
+pub use controller::github::DATA_REPO;
 const PUZZLE_LABEL: &str = "puzzle";
-/// The label intake gives a backfill day's issues (docs/plan.md#intake).
-const BACKFILL_LABEL: &str = "backfill";
-/// The label `aoc-intake rerun DD P` gives a rerun's issue (docs/plan.md#gate).
-const RERUN_LABEL: &str = "rerun";
 /// The verdict of a two-unit seat whose plan unit wrote no `PLAN.md` (B-71).
 const NO_PLAN: &str = "no plan";
 /// What the verdict of a solver seat stopped at its wall limit adds, since it was built and
@@ -202,22 +202,6 @@ fn list_puzzle_issues(state: &str) -> Result<Vec<Listed>, String> {
         .collect())
 }
 
-/// The record's mode for a puzzle issue's rows: `dry-run` for a dry run on a
-/// past year's puzzle, `rerun` when the issue carries the `rerun` label,
-/// `backfill` when it carries the `backfill` label, else `live`
-/// (docs/plan.md#record).
-fn mode_of(labels: &[String], dry_run: bool) -> &'static str {
-    if dry_run {
-        "dry-run"
-    } else if labels.iter().any(|l| l == RERUN_LABEL) {
-        "rerun"
-    } else if labels.iter().any(|l| l == BACKFILL_LABEL) {
-        "backfill"
-    } else {
-        "live"
-    }
-}
-
 /// Whether a single line's answer that passes the suite inside the bounds goes to the gate on
 /// its own on a part of `mode` (B-59): only on a rerun, which the gate answers from its ledger,
 /// and there an empty suite counts as passed. On any other part an answer goes to the gate only
@@ -248,17 +232,6 @@ fn quorum(mode: &str, has_cases: bool, rigs: &RigConfig) -> Quorum {
         return Quorum::AnyTwo;
     }
     Quorum::TwoModels(rigs.rigs.iter().map(|r| (r.name.clone(), r.model.clone())).collect())
-}
-
-/// The rigs a rerun's `rig:<name>` labels limit it to (B-56), in the labels'
-/// order, or `None` for an issue that seats every rig: one without the
-/// `rerun` label, or a rerun with no `rig:` label.
-fn rerun_rigs(labels: &[String]) -> Result<Option<Vec<String>>, String> {
-    if !labels.iter().any(|l| l == RERUN_LABEL) {
-        return Ok(None);
-    }
-    let rigs = factory_core::thread::rig_labels(labels).map_err(|e| e.to_string())?;
-    Ok((!rigs.is_empty()).then_some(rigs))
 }
 
 /// The suite of the part's newest earlier run (B-56): the written suite
@@ -403,24 +376,6 @@ pub(crate) fn lines(cfg: &Config, rigs: &mut RigConfig) -> Result<Lines, String>
     }
     out.classes = classes;
     Ok(out)
-}
-
-/// Where a rig is seated, from its `host` in the rig config: on dev by the Docker runner, on
-/// BladeRunner14 by the remote runner (docs/plan.md#line-g-on-bladerunner14), or nowhere, for a
-/// host no runner reaches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Placement {
-    Dev,
-    Remote,
-    Unreachable,
-}
-
-fn placement(host: Option<&str>) -> Placement {
-    match host {
-        None => Placement::Dev,
-        Some(remote::HOST) => Placement::Remote,
-        Some(_) => Placement::Unreachable,
-    }
 }
 
 /// A seat's cost. A rig on a host of its own calls its model there and never through the proxy,
@@ -692,61 +647,6 @@ fn rejected_note(rejected: &[String]) -> String {
         return String::new();
     }
     format!(" Answers rejected for this part so far: {}.", rejected.join(", "))
-}
-
-/// The line `puzzle.md` holds in place of intake's `Input:` line, a link into the private data
-/// repo that no seat can reach (B-73).
-const NO_DOWNLOAD: &str = "Your puzzle input is /puzzle/input.txt. It is complete and exact: there is nothing to download.";
-
-/// The issue's text as a seat reads it in `puzzle.md`, for the validator and every solver
-/// (B-73). Intake's `Input:` line is replaced in place by [`NO_DOWNLOAD`], and emphasised code
-/// loses its `*` ([`plain_code`]). Lines between ``` fences are kept as they are, and every line
-/// keeps its ending. The issue's own text is unchanged.
-fn seat_puzzle_md(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut fenced = false;
-    for line in text.split_inclusive('\n') {
-        let body = line.strip_suffix('\n').unwrap_or(line);
-        let body = body.strip_suffix('\r').unwrap_or(body);
-        let fence = body.trim_start().starts_with("```");
-        if fenced || fence {
-            out.push_str(body);
-        } else if is_input_line(body) {
-            out.push_str(NO_DOWNLOAD);
-        } else {
-            out.push_str(&plain_code(body));
-        }
-        out.push_str(&line[body.len()..]);
-        fenced ^= fence;
-    }
-    out
-}
-
-/// Whether `line` is intake's `Input:` line: `Input: ` and a link, with nothing after it.
-fn is_input_line(line: &str) -> bool {
-    line.strip_prefix("Input: ").is_some_and(|url| url.starts_with("https://") && !url.contains(char::is_whitespace))
-}
-
-/// `line` with the `*` taken off emphasised code (B-73): emphasis that wraps an inline code span,
-/// `` *`x`* ``, and a span that holds only emphasised text, `` `*x*` ``, both become `` `x` ``
-/// for any non-empty `x`. Emphasis on prose, and a span that holds a lone `*`, stay.
-fn plain_code(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(open) = rest.find('`') {
-        let Some(len) = rest[open + 1..].find('`') else { break };
-        let close = open + 1 + len;
-        let (before, span, after) = (&rest[..open], &rest[open + 1..close], &rest[close + 1..]);
-        let wrapped = !span.is_empty() && before.ends_with('*') && after.starts_with('*');
-        let inner = span.strip_prefix('*').and_then(|s| s.strip_suffix('*')).filter(|x| !x.is_empty()).unwrap_or(span);
-        out.push_str(if wrapped { &before[..before.len() - 1] } else { before });
-        out.push('`');
-        out.push_str(inner);
-        out.push('`');
-        rest = if wrapped { &after[1..] } else { after };
-    }
-    out.push_str(rest);
-    out
 }
 
 struct Part<'a> {
@@ -1830,9 +1730,7 @@ impl Part<'_> {
         // A two-unit rig (B-71) needs each unit's user prompt and its model's [plan] settings.
         let units = match self.rigs.units(name) {
             None => None,
-            Some(_) => match Units::load(&prompts::roots(&cfg.home), &rig.harness, &equipped.class.adapter)
-                .and_then(|u| PlanFile::parse(&u.plan).map(|p| (u, p)).map_err(|e| format!("the model's [plan] settings: {e}")))
-            {
+            Some(_) => match remote::two_units(&prompts::roots(&cfg.home), &rig.harness, &equipped.class.adapter) {
                 Ok(u) => Some(u),
                 Err(e) => {
                     log(cfg, &format!("{}: {name} not started: {e}", self.item()));
@@ -1911,12 +1809,7 @@ impl Part<'_> {
         };
         let run = state.rigs.get(name).map_or(1, |s| s.runs);
         let seat = self.seat(equipped, false, run, ws, &ctx.puzzle, &ctx.records, key, &prompt, ctx.ts, &layers, &base)?;
-        let plan = units.map(|(u, settings)| PlanUnit {
-            prompt: prompts::render_user(&u.plan_template, self.year(), day, part, feedback.trim()),
-            plan_recipe: u.plan_recipe,
-            build_recipe: u.build_recipe,
-            settings,
-        });
+        let plan = units.map(|(u, settings)| PlanUnit::new(u, settings, (self.year(), day, part), feedback.trim()));
         // A rerun's part 2 never starts from main's solved crate (B-78).
         let not_run = (prior.is_none() && origin == Origin::NoPart1).then_some(NO_PART1);
         if not_run.is_some() {
@@ -2038,12 +1931,7 @@ impl Part<'_> {
             base: base.to_string(),
             remote: None,
             appended: layers.appended(),
-            thinking: layers
-                .settings
-                .iter()
-                .find(|(k, _)| k == "thinking")
-                .and_then(|(_, v)| v.as_str())
-                .map(str::to_string),
+            thinking: layers.thinking(),
             server: layers.server.clone(),
             omp: layers.omp.clone(),
             plan: None,
@@ -2392,17 +2280,17 @@ impl Part<'_> {
 /// Claude Code seat appends to its system prompt, mounted read-only beside the workspace, never
 /// inside it; `None` for another harness, or with nothing to append.
 fn layer_files(run_dir: &Path, layers: &Layers) -> Result<(Vec<String>, Option<PathBuf>), String> {
-    let layers_dir = match layers.appended() {
-        Some(text) if layers.harness == "claude-code" => {
+    let (flags, appended) = prompts::seat_channel(layers);
+    let layers_dir = match appended {
+        Some(text) => {
             let dir = run_dir.join("layers");
             fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             fs::write(dir.join(prompts::APPEND_FILE), text).map_err(|e| e.to_string())?;
             Some(dir)
         }
-        _ => None,
+        None => None,
     };
-    let append_file = format!("{}/{}", prompts::RIG_LAYERS, prompts::APPEND_FILE);
-    Ok((prompts::harness_flags(layers, &append_file), layers_dir))
+    Ok((flags, layers_dir))
 }
 
 /// The Docker runner as a graph seat's [`Session`] (B-78): each node a fresh container on the
@@ -2598,15 +2486,6 @@ fn status_word(r: &Result<RunResult, String>) -> String {
 fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, path)).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// Reads a regular file, refusing a symlink.
-fn read_regular(path: &Path) -> Result<String, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if !meta.file_type().is_file() {
-        return Err(format!("{} is not a regular file", path.display()));
-    }
-    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The explainer's files at a rig's crate path, never the rig's.
