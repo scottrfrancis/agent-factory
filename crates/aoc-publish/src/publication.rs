@@ -317,7 +317,8 @@ mod tests {
         let d = tmp("leak");
         put(&d, "day-05-part-1-i11-rig-a-r1.jsonl", "{\"answer\":\"111\",\"verdict\":\"pass\"}\n");
         assert!(records(&d, 5, &["111".into()]).is_ok());
-        put(&d, "day-05-part-1-i11-rig-a-r1.jsonl", "{\"answer\":\"111\",\"verdict\":\"saw 9111 ok\"}\n");
+        // B-97 replaces an answer in a row's text, so the leak case is in a number.
+        put(&d, "day-05-part-1-i11-rig-a-r1.jsonl", "{\"answer\":\"111\",\"wall_seconds\":9111}\n");
         assert!(records(&d, 5, &["222".into()]).is_ok());
         let Err(Error::Leak(m)) = records(&d, 5, &["111".into()]) else { panic!("no leak") };
         assert!(!m.contains("111"), "{m}");
