@@ -319,6 +319,20 @@ impl Layers {
     pub fn user_prompt(&self, year: u16, day: u8, part: u8, feedback: &str) -> String {
         render_user(&self.user_template, year, day, part, feedback)
     }
+
+    /// The model's `thinking` setting for the harness, which a seat on BladeRunner14 sends in
+    /// `seat.json`; `None` when it sets none.
+    pub fn thinking(&self) -> Option<String> {
+        self.settings.iter().find(|(k, _)| k == "thinking").and_then(|(_, v)| v.as_str()).map(str::to_string)
+    }
+}
+
+/// A seat's channel for its `layers` on dev: the harness's flags ([`harness_flags`]), and the
+/// text of the file a Claude Code seat finds at `/layers/append-system-prompt.md`, `None` for
+/// another harness, which takes its adapters in the flags, or with nothing to append.
+pub fn seat_channel(layers: &Layers) -> (Vec<String>, Option<String>) {
+    let appended = layers.appended().filter(|_| layers.harness == "claude-code");
+    (harness_flags(layers, &format!("{RIG_LAYERS}/{APPEND_FILE}")), appended)
 }
 
 /// Fills `{year}`, `{day}` (no padding), `{part}` and `{feedback}` in a

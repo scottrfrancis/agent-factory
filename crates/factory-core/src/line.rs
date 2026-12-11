@@ -48,6 +48,10 @@ const STATUS_FILE: &str = "status.json";
 const RESULTS_DIR: &str = "results";
 const RUNS_DIR: &str = "runs";
 const VERDICTS_DIR: &str = "verdicts";
+/// The directory of the items' bundles, `items/<id>/` (2.3).
+const ITEMS_DIR: &str = "items";
+/// The link to the line's pinned runner, which its systemd unit starts (2.10).
+const RUNNER_LINK: &str = "bin/af-line";
 
 /// The settings an item was rendered from (2.2): the factory commit, and the hash of each layer
 /// it produced, by layer name.
@@ -486,6 +490,55 @@ impl Controller {
     pub fn write_verdict(&self, consumer: &str, id: &str, verdict: &str) -> Result<(), Error> {
         let path = self.dir().join(VERDICTS_DIR).join(name(consumer)?).join(json_name(id)?);
         replace(&path, &to_json(&VerdictFile { item: id.to_string(), verdict: verdict.to_string() })?)
+    }
+
+    /// Writes item `id`'s bundle, `items/<id>/`, whole, before its add is appended (2.3): each of
+    /// `files`, by its path relative to the bundle, into a hidden temporary directory beside it,
+    /// renamed into place once every file is written, so a reader finds no bundle or all of it. A
+    /// bundle already there is an error, since an id is never reused. Returns the bundle's path
+    /// relative to the line's directory, as an item's `bundle` names it.
+    pub fn write_bundle(&self, id: &str, files: &BTreeMap<String, Vec<u8>>) -> Result<PathBuf, Error> {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let rel = Path::new(ITEMS_DIR).join(name(id)?);
+        let dest = self.dir().join(&rel);
+        if let Some(bad) = files.keys().find(|p| p.is_empty() || !Path::new(p).components().all(|c| matches!(c, Component::Normal(_)))) {
+            return Err(Error::Line(format!("{bad:?} is not a path inside a bundle")));
+        }
+        if fs::symlink_metadata(&dest).is_ok() {
+            return Err(Error::Line(format!("{} is there already", dest.display())));
+        }
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let tmp = self.dir().join(ITEMS_DIR).join(format!(".{id}.{}.{n}.tmp", std::process::id()));
+        let written = fs::create_dir_all(&tmp)
+            .and_then(|()| {
+                files.iter().try_for_each(|(path, bytes)| {
+                    let path = tmp.join(path);
+                    fs::create_dir_all(path.parent().unwrap_or(&tmp))?;
+                    let mut f = fs::File::create(&path)?;
+                    f.write_all(bytes)?;
+                    f.sync_all()
+                })
+            })
+            .and_then(|()| fs::rename(&tmp, &dest));
+        if written.is_err() {
+            let _ = fs::remove_dir_all(&tmp);
+        }
+        written.map_err(|e| io(&dest, e))?;
+        Ok(rel)
+    }
+
+    /// Points the line's runner, `bin/af-line`, at `binary` (2.10): a symbolic link made under a
+    /// hidden temporary name and renamed into place, so the link is never missing or half made.
+    pub fn link_runner(&self, binary: &Path) -> Result<(), Error> {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let link = self.dir().join(RUNNER_LINK);
+        let Some(dir) = link.parent() else { return Err(Error::Line(format!("{} names no file", link.display()))) };
+        let tmp = dir.join(format!(".af-line.{}.{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let made = fs::create_dir_all(dir).and_then(|()| std::os::unix::fs::symlink(binary, &tmp)).and_then(|()| fs::rename(&tmp, &link));
+        if made.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        made.map_err(|e| io(&link, e))
     }
 }
 
