@@ -2,15 +2,16 @@
 //! run by systemd as `af-line@<L>.service`; see [`controller::line_runner`].
 //!
 //! `AF_HOME` (default `$HOME/af`) holds `lines/<L>/` and `STOP`, the env file is
-//! `$HOME/.config/agent-factory/env`, and `AF_LINE_VERSION` is the runner's own version, which
-//! systemd sets for the pinned binary. `--once` returns as soon as the line can start nothing,
+//! `$HOME/.config/agent-factory/env`, and the runner's own version is `AF_LINE_VERSION` when set,
+//! or else the `<SHA>` of its executable's name, `af-line-<SHA>`, through the line's link to the
+//! pinned binary that its systemd unit starts (B-84). `--once` returns as soon as the line can start nothing,
 //! for tests. A `SIGTERM` ends the running item as `interrupted` and exits 0.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use controller::line_runner::LineRunner;
+use controller::line_runner::{self, LineRunner};
 
 /// Set by `SIGTERM`, as systemd stops the unit. The loop and the running Strategy look at it.
 static TERM: AtomicBool = AtomicBool::new(false);
@@ -47,7 +48,8 @@ fn main() -> ExitCode {
     };
     let af_home = std::env::var_os("AF_HOME").map(PathBuf::from).unwrap_or_else(|| home.join("af"));
     let env_file = home.join(".config/agent-factory/env");
-    let version = std::env::var("AF_LINE_VERSION").ok().filter(|v| !v.is_empty());
+    let named = || std::env::current_exe().ok().and_then(|exe| line_runner::version_of(&exe));
+    let version = std::env::var("AF_LINE_VERSION").ok().filter(|v| !v.is_empty()).or_else(named);
     match LineRunner::open(line, &af_home, &env_file, version).and_then(|r| r.run(once, &TERM)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

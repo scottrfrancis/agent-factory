@@ -45,7 +45,8 @@ const BACKLOG_FILE: &str = "backlog.jsonl";
 const CONTROL_FILE: &str = "control.json";
 const CURRENT_FILE: &str = "current.json";
 const STATUS_FILE: &str = "status.json";
-const RESULTS_DIR: &str = "results";
+/// The directory of a line's directory that holds each ended item's result, `results/<id>.json`.
+pub const RESULTS_DIR: &str = "results";
 /// The directory of a line's directory that holds each item's run directory, `runs/<id>/`.
 pub const RUNS_DIR: &str = "runs";
 const VERDICTS_DIR: &str = "verdicts";

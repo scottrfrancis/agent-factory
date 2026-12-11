@@ -6,16 +6,21 @@
 //! `fill = auto`, behind the live-class items already pending, and preempts a rerun item in
 //! progress; a rerun goes to the back of each line it names. The backlog's order is the only
 //! priority, so the policy is the one place that sets it. Every write goes through the line's
-//! controller handle. The pass does not call the policy yet: B-84 decides which lines the pass
-//! hands to runners.
+//! controller handle. On its pass the controller fills the lines a runner drains from their open
+//! rerun issues ([`fill_rerun`], B-84); live parts move to the lines with B-86.
 
 use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::fs;
 use std::path::Path;
 
+use factory_core::PuzzleIssue;
 use factory_core::graph::line_letter;
 use factory_core::line::{Controller, Fill, Item, LINES_DIR, LineReader, Op, Position};
+
+use crate::controls::{DataClone, issue_facts, now};
+use crate::line_runner::START_AFTER;
+use crate::render::{RenderRequest, render_item};
 
 /// The label intake gives a backfill day's issues (docs/plan.md#intake).
 pub const BACKFILL_LABEL: &str = "backfill";
@@ -23,6 +28,9 @@ pub const BACKFILL_LABEL: &str = "backfill";
 pub const RERUN_LABEL: &str = "rerun";
 /// An item's mode on a rerun, which a live-class item goes ahead of.
 const RERUN: &str = "rerun";
+/// The factory checkout under `$AF_HOME` whose `HEAD` the pass renders the lines' items from:
+/// dev's `~/af/agent-factory`, which a deploy pulls.
+pub const CHECKOUT_DIR: &str = "agent-factory";
 /// The modes that go to the front of a line and preempt a rerun item in progress.
 const LIVE_CLASS: [&str; 3] = ["live", "backfill", "dry-run"];
 
@@ -120,6 +128,48 @@ pub fn fill_issue(
     Ok(added)
 }
 
+/// The pass's fill of `lines`, the lines a runner drains, from the open puzzle issue `number`
+/// with `labels` (B-84): on a rerun, [`fill_issue`]'s policy, each item rendered with
+/// [`render_item`] from `HEAD` of `<home>/agent-factory` as run [`run_of`] of the issue, with no
+/// feedback. A part 1 starts empty. A part 2 starts `after` the line's newest item for the same
+/// day's part 1 ([`newest_part1`]), or with an empty `after`, which its runner ends `no part 1`.
+/// Any other mode adds nothing. The data repo is cloned for the input only when a line takes the
+/// issue. Returns the ids added.
+pub fn fill_rerun(home: &Path, number: u64, issue: &PuzzleIssue, labels: &[String], lines: &[char]) -> Result<Vec<String>, String> {
+    let fill = FillIssue::from_labels(number, labels, issue.dry_run_year().is_some())?;
+    if fill.mode != RERUN || lines.is_empty() {
+        return Ok(Vec::new());
+    }
+    let checkout = home.join(CHECKOUT_DIR);
+    let at = now();
+    let mut data: Option<DataClone> = None;
+    fill_issue(home, &fill, lines, &at, &mut |letter, id, run| {
+        let dir = home.join(LINES_DIR).join(letter.to_string());
+        let clone = match data.take() {
+            Some(d) => d,
+            None => DataClone::new()?,
+        };
+        let input = clone.input(&issue.input);
+        data = Some(clone);
+        let mut facts = issue_facts(number, issue, RERUN, input?, run);
+        if issue.part == 2 {
+            let ops = LineReader::open(&dir).and_then(|l| l.ops()).map_err(text)?;
+            facts.after = newest_part1(&ops, facts.year, issue.day).unwrap_or_default();
+            facts.start = START_AFTER.into();
+        }
+        let req = RenderRequest { checkout: &checkout, commit: "HEAD", id, facts: &facts, added_by: "", added_at: &at };
+        render_item(&Controller::open(&dir).map_err(text)?, &req)
+    })
+}
+
+/// The newest item for `year`'s `day`, part 1, in a line's log `ops`: the last one it adds.
+pub fn newest_part1(ops: &[Op], year: u16, day: u8) -> Option<String> {
+    ops.iter().rev().find_map(|o| match o {
+        Op::Add { item, .. } if (item.year, item.day, item.part) == (year, day, 1) => Some(item.id.clone()),
+        _ => None,
+    })
+}
+
 /// A live item's arrival on a line running a rerun item that has no result (2.7): appends a
 /// reset for that item, and re-adds it as a copy with a new id and `run` one higher, `added_by`
 /// `fill:reset`, before the first pending item behind the live item `live` other than the
@@ -199,6 +249,16 @@ mod tests {
             fs::create_dir_all(dir.join(other)).unwrap();
         }
         assert_eq!(next_id(&line, 'D').unwrap(), "D-0010", "a bundle with no add counts; a temporary one and another line's do not");
+    }
+
+    #[test]
+    fn a_part_2_starts_after_the_last_part_1_item_the_log_adds_for_its_day() {
+        let add = |id: &str, day, part| Op::Add { item: Item::new(id, 7, 2026, day, part), position: Position::Front };
+        let ops = [add("G-0001", 5, 1), add("G-0002", 5, 1), add("G-0003", 6, 1), add("G-0004", 5, 2), Op::Remove { id: "G-0002".into() }];
+        assert_eq!(newest_part1(&ops, 2026, 5).as_deref(), Some("G-0002"), "the last add, wherever it sits in the order");
+        assert_eq!(newest_part1(&ops, 2026, 6).as_deref(), Some("G-0003"));
+        assert_eq!(newest_part1(&ops, 2025, 5), None, "another year's day");
+        assert_eq!(newest_part1(&ops, 2026, 7), None);
     }
 
     #[test]

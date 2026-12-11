@@ -1,7 +1,9 @@
 # The factory's limits, rigs and roles (B-88, ADR-0022). A rig names a class from
 # config/classes.toml and its provider, or a graph in config/graphs/, and may set its own `key`
 # (by default LITELLM_KEY_ and its name in capitals) and any limit, which overrides [limits] for
-# that rig. `controller check-config` checks this file with the others.
+# that rig. `controller check-config` checks this file with the others. A rig with
+# `runner = "line"` is drained by its line's own runner, af-line, and gets no seat from the
+# controller's pass (B-84, ADR-0021).
 
 [limits]
 wall_seconds = 2700        # a seat or a role's run
@@ -18,7 +20,7 @@ rig-c = { graph = "c" }
 rig-d = { class = "claude-code-coder", provider = "litellm" }
 rig-e = { class = "pi-kimi", provider = "litellm" }
 rig-f = { class = "codex-glm", provider = "litellm" }
-rig-g = { class = "omp-qwen-mtp", provider = "llama", host = "bladerunner" }
+rig-g = { class = "omp-qwen-mtp", provider = "llama", host = "bladerunner", runner = "line" }
 
 # The rigs in the roles the factory fixes. The explainer's class must run Claude Code until B-90.
 [roles]

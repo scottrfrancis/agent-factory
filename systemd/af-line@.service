@@ -1,0 +1,15 @@
+[Unit]
+Description=agent-factory line %i's runner on dev.local, af-line (B-84, ADR-0021)
+
+[Service]
+# The line's link to its pinned runner, which `controller line %i pin SHA` points (2.10). A runner
+# pinned away exits between items, and systemd starts the binary the link names.
+ExecStart=%h/af/lines/%i/bin/af-line %i
+Restart=always
+RestartSec=5
+# A stop sends SIGTERM to the runner alone, which ends its own container or ssh session and
+# records the item `interrupted`; whatever is left gets SIGKILL after the timeout.
+KillMode=mixed
+
+[Install]
+WantedBy=default.target
