@@ -3,7 +3,7 @@
 - Status: Proposed
 - Date: 2026-12-10
 - Deciders: Scott
-- Related ADRs: ADR-0020 (extends: a line's shape is already configuration), ADR-0013 (related: the build pass it left idle), ADR-0014 (related: line G's host), ADR-0021 (related, proposed: stops in each line's control file)
+- Related ADRs: ADR-0020 (extends: a line's shape is already configuration), ADR-0013 (related: the build pass it left idle), ADR-0014 (related: line G's host), ADR-0021 (related: stops in each line's control file)
 
 ## Context
 
