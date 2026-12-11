@@ -9,9 +9,9 @@
 //! named for a proxy key: `hang.<key>` makes the solver, once its crate is on disk and its stream
 //! printed, sleep until the controller stops it; `bigtokens.<key>` makes it print a line whose
 //! usage is over any token budget (before it sleeps); `nobuild.<key>` removes the solver script
-//! the fake cargo builds from, so the crate does not build. The wall limit is `AF_PART_SECONDS`,
-//! 4 seconds here; the token budget is `AF_SOLVER_TOKENS`. The remote seat is B-55's (in
-//! `mod remote`), whose fake laptop `docker` gets a `hanglate` control that sleeps after the
+//! the fake cargo builds from, so the crate does not build. The wall limit is `wall_seconds` in
+//! `[limits]` of `config/rigs.toml`, 4 seconds here; the token budget is `tokens` there. The
+//! remote seat is B-55's (in `mod remote`), whose fake laptop `docker` gets a `hanglate` control that sleeps after the
 //! crate is written, which B-55's own `hang` does before.
 //!
 //! Interfaces fixed here: the row of `records/puzzle.jsonl` for a seat stopped at the wall and
@@ -655,6 +655,12 @@ impl World {
     fn data_bare(&self) -> PathBuf {
         self.remotes.join(format!("{DATA}.git"))
     }
+
+    /// The world's `config/rigs.toml` with `[limits]` set to `limits`, as `limits = { ... }`.
+    fn limits(&self, limits: &str) {
+        let rigs = THREE_RIGS.replacen("rigs = {", &format!("limits = {{ {limits} }},\n  rigs = {{"), 1);
+        fs::write(self.af.join("config/rigs.toml"), rigs).unwrap();
+    }
 }
 
 const DEFAULT_PLAN: &str = "---\nprinciple: doubling\ncategory: number theory\ncues:\n  - \"Double the number\"\n---\n\n# Plan\n\n## Reasoning\n\nThe text says double.\n\n## Decisions\n\n### D1: chose u64\n\nWhy: the input is small.\n\n### D2: no table\n\nSet aside: a lookup table.\n\n## Self-test\n\nAll tests ran.\n";
@@ -1085,7 +1091,7 @@ fn rerun_with_empty_suite(name: &str, part: u8, rigs: &[&str]) -> World {
 
 // ---- B-74 ---------------------------------------------------------------------------------------
 
-const WALL_FOUR: &[(&str, &str)] = &[("AF_PART_SECONDS", "4")];
+const WALL_FOUR: &str = "wall_seconds = 4";
 
 fn hang(w: &World, rig: &str) {
     fs::write(w.fake.join(format!("hang.key-{rig}")), "").unwrap();
@@ -1120,7 +1126,8 @@ fn a_seat_stopped_at_the_wall_whose_crate_prints_an_answer_inside_the_bounds_is_
     hang(&w, "rig-a");
     constant(&w, "rig-b", "9");
     constant(&w, "rig-c", "8");
-    w.run_ok(WALL_FOUR);
+    w.limits(WALL_FOUR);
+    w.run_ok(&[]);
 
     let row = row_of(&w, "rig-a");
     assert!(
@@ -1141,7 +1148,8 @@ fn a_seat_stopped_at_the_wall_counts_toward_agreement_on_a_live_part() {
     hang(&w, "rig-a");
     behave(&w, "rig-b", DOUBLE);
     constant(&w, "rig-c", "9");
-    w.run_ok(WALL_FOUR);
+    w.limits(WALL_FOUR);
+    w.run_ok(&[]);
 
     assert_eq!(commented_rigs(&w), ["rig-a", "rig-b"], "two lines print 42, one of them after the wall: {}", w.log("controller.log"));
     for r in w.new_results() {
@@ -1157,7 +1165,8 @@ fn a_seat_stopped_at_the_wall_on_a_rerun_is_commented() {
     let w = rerun_with_empty_suite("wall-rerun", 1, &["rig-a"]);
     behave(&w, "rig-a", DOUBLE);
     hang(&w, "rig-a");
-    w.run_ok(WALL_FOUR);
+    w.limits(WALL_FOUR);
+    w.run_ok(&[]);
 
     assert_eq!(commented_rigs(&w), ["rig-a"], "a rerun comments a lone answer inside the bounds: {}", w.log("controller.log"));
     assert_eq!(w.new_results()[0].answer.as_deref(), Some("42"));
@@ -1173,7 +1182,8 @@ fn a_seat_stopped_at_the_wall_whose_crate_does_not_build_is_a_build_failure_afte
     control(&w, "nobuild", "rig-a");
     constant(&w, "rig-b", "9");
     constant(&w, "rig-c", "8");
-    w.run_ok(WALL_FOUR);
+    w.limits(WALL_FOUR);
+    w.run_ok(&[]);
 
     let row = row_of(&w, "rig-a");
     let v = verdict(&row);
@@ -1192,7 +1202,8 @@ fn a_seat_stopped_by_its_token_budget_is_still_recorded_as_stopped_unchecked() {
     hang(&w, "rig-a");
     behave(&w, "rig-b", DOUBLE);
     constant(&w, "rig-c", "9");
-    w.run_ok(&[("AF_SOLVER_TOKENS", "100")]);
+    w.limits("tokens = 100");
+    w.run_ok(&[]);
 
     let row = row_of(&w, "rig-a");
     assert!(verdict(&row).starts_with("stopped") && verdict(&row).contains("TokenBudget"), "stopped, unchecked: {row}");
@@ -1223,7 +1234,10 @@ fn a_remote_seat_stopped_at_the_wall_is_checked_from_its_collected_workspace() {
     w.puzzle_issue(5, 12);
     // The fake laptop writes G's crate, then sleeps until the controller ends the session.
     w.lap.control("hanglate");
-    w.run_ok(&[("AF_PART_SECONDS", "4")]);
+    let rigs = fs::read_to_string(w.af.join("config/rigs.toml")).unwrap().replace("wall_seconds = 900", "wall_seconds = 4");
+    fs::write(w.cwd.join("config/rigs.toml"), &rigs).unwrap();
+    fs::write(w.af.join("config/rigs.toml"), &rigs).unwrap();
+    w.run_ok(&[]);
 
     let row = w.row("rig-g", 12);
     assert!(row.get("dropout").is_none_or(|d| d.is_null()), "reaching the wall limit is a run, not a dropout: {row}");
@@ -1257,6 +1271,7 @@ mod remote {
     const WALL: u64 = 900;
 
     const RIGS_TOML: &str = r#"{
+      limits = { wall_seconds = 900 },
       rigs = {
         rig-a = { harness = "claude-code", model = "claude-opus-5-5", provider = "anthropic" },
         rig-d = { harness = "pi", model = "claude-opus-5-5", provider = "anthropic" },
@@ -1446,7 +1461,6 @@ mod remote {
                 .env("PATH", format!("{}:{orig}", self.fake.join("bin").display()))
                 .env("HOME", &self.home)
                 .env("AF_HOME", &self.af)
-                .env("AF_PART_SECONDS", WALL.to_string())
                 .env("GH_TOKEN", "leak-gh-token")
                 .stdin(Stdio::null())
                 .stdout(fs::File::create(&out).unwrap())

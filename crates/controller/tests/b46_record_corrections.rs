@@ -23,18 +23,30 @@
 //!   `usage` (`input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`,
 //!   `output_tokens`) and `reasoning` from `usage.output_tokens_details.reasoning_tokens`; with no
 //!   `result` event it falls back to the last usage of each distinct message id.
-//! - `explainer::run_row(prices: &Prices, ctx: &RunContext, stream: &str) -> Result<RunRecord, E>`:
-//!   the explainer's row, rig `explainer`, harness `claude-code`, model `explainer::MODEL`,
-//!   priced from the stream like any Claude Code row.
+//! - `explainer::run_row(rig: &Rig, prices: &Prices, ctx: &RunContext, stream: &str) -> Result<RunRecord, E>`
+//!   (B-88: the rig is the explainer role's, `RigConfig::role_rig("explainer", ..)`): the
+//!   explainer's row, rig `explainer`, harness and model the role's class's, priced from the
+//!   stream like any Claude Code row.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use controller::explainer::{MODEL, plan_check_fields, plan_check_table, run_row as explainer_row};
+use controller::explainer::{plan_check_fields, plan_check_table, run_row as explainer_row};
 use controller::usage::{HarnessVersions, Prices, RunContext, Usage, model_seconds_reported, run_row, summarize_stream};
 use controller::{Counters, StreamReader};
-use factory_core::Rig;
+use factory_core::classes::Classes;
+use factory_core::{Rig, RigConfig};
 use serde_json::Value;
+
+/// The explainer's rig, from the role `explainer` of a configuration (B-88): Claude Code on Fable 5.2.
+fn explainer_rig() -> Rig {
+    let rigs = RigConfig::parse(
+        "[rigs]\nrig-a = { harness = \"pi\", model = \"coder\", provider = \"litellm\" }\n\n[roles]\nexplainer = { class = \"claude-code-fable\", provider = \"anthropic\", key = \"LITELLM_KEY_EXPLAINER\" }\n",
+    )
+    .unwrap();
+    let classes = Classes::parse("[images]\nclaude-code = \"af-puzzle:stage0\"\n\n[classes]\nclaude-code-fable = { harness = \"claude-code\", model = \"claude-fable-5-2\" }\n").unwrap();
+    rigs.role_rig("explainer", &classes).unwrap()
+}
 
 fn esc(s: &str) -> String {
     serde_json::to_string(s).unwrap()
@@ -371,10 +383,10 @@ fn the_explainers_row_is_priced_from_its_stream_at_its_models_prices() {
 "#;
     let mut c = ctx("live");
     c.role = "explainer".into();
-    let row = explainer_row(&prices, &c, stream).unwrap();
+    let row = explainer_row(&explainer_rig(), &prices, &c, stream).unwrap();
     assert_eq!(row.rig, "explainer");
     assert_eq!(row.harness, "claude-code");
-    assert_eq!(row.model, MODEL);
+    assert_eq!(row.model, "claude-fable-5-2");
     assert_eq!(row.tokens_output, 8000);
     assert_eq!(row.tokens_input, 1000);
     assert_eq!(row.tokens_cached, 30000);

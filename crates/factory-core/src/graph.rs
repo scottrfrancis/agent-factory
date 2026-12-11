@@ -1,14 +1,19 @@
 //! A line's graph, `config/graphs/<name>.toml` (docs/plan.md#lines-as-graphs, ADR-0020).
 //!
-//! A graph lists its nodes, each a session with an op, a harness, a model and a provider, and its
-//! edges, each saying which paths cross it (`keep`), when it holds (`when`), how often it may be
-//! taken in one run (`max`) and what the next node is told (`feedback`). `inspect` is the one
-//! built-in node: the controller checks the seat there, and the seat's run ends.
+//! A graph lists its nodes, each a session with an op, a rig class (or a harness and a model in
+//! place of one, an unnamed class) and a provider, and its edges, each saying which paths cross
+//! it (`keep`), when it holds (`when`), how often it may be taken in one run (`max`) and what the
+//! next node is told (`feedback`). `inspect` is the one built-in node: the controller checks the
+//! seat there, and the seat's run ends.
 //!
 //! [`Graph::parse`] reads the file's format and refuses what no part of the controller knows, such
 //! as a new kind of `when`. [`Graph::check`] then applies the plan's seven rules for the line that
 //! names the graph, and names the rule a graph breaks ([`Rule`]). The controller runs only a graph
 //! that passes both, so the walk over it always ends: every cycle holds an edge with a `max`.
+//!
+//! A node that names a class (B-88, ADR-0022) has an empty harness and model until
+//! [`Graph::resolve`] gives each node its class's harness, model, adapter and image, as a rig of
+//! the class is an instance of it (Type Object, [`crate::classes`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -16,6 +21,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::classes::Classes;
 use crate::error::Error;
 
 /// The built-in node that checks the seat: an edge may lead to it, and none leaves it.
@@ -40,16 +46,20 @@ pub struct Graph {
 }
 
 /// One session of a graph.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     /// Its position: the line's letter and a number, such as `B1`.
     pub id: String,
     /// The recipe part it runs, `prompts/recipe/<op>.md`, and its user prompt's suffix.
     pub op: String,
+    /// The rig class it names, or `""` for a node naming a harness and a model (B-88).
+    pub class: String,
     pub harness: String,
     pub model: String,
     pub provider: String,
+    /// Its class's model adapter and image, once [`Graph::resolve`] has run; empty before.
+    pub adapter: String,
+    pub image: String,
 }
 
 /// One edge of a graph.
@@ -144,13 +154,24 @@ impl std::error::Error for GraphError {}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawGraph {
-    nodes: Vec<Node>,
+    nodes: Vec<RawNode>,
     #[serde(default)]
     edges: Vec<RawEdge>,
     rework_from: Option<String>,
     #[serde(default)]
     rework_keep: Vec<String>,
     record_as: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNode {
+    id: String,
+    op: String,
+    class: Option<String>,
+    harness: Option<String>,
+    model: Option<String>,
+    provider: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -248,6 +269,30 @@ impl RawWhen {
     }
 }
 
+impl RawNode {
+    /// The node: a class and a provider, or a harness, a model and a provider, each a
+    /// [`is_part_name`], as its op is.
+    fn into_node(self) -> Result<Node, Error> {
+        let id = self.id;
+        let given = |v: Option<String>, key: &str| v.ok_or_else(|| bad(format!("node {id:?} names no {key}")));
+        let provider = given(self.provider, "provider")?;
+        let (class, harness, model) = match self.class {
+            Some(class) => {
+                if let Some(key) = [("harness", &self.harness), ("model", &self.model)].iter().find_map(|(k, v)| v.as_ref().map(|_| k)) {
+                    return Err(bad(format!("node {id:?} names class {class} beside {key}: a class names its harness and model")));
+                }
+                (class, String::new(), String::new())
+            }
+            None => (String::new(), given(self.harness, "harness")?, given(self.model, "model")?),
+        };
+        let session = if class.is_empty() { [("harness", &harness), ("model", &model)] } else { [("class", &class); 2] };
+        if let Some((field, v)) = [("op", &self.op), ("provider", &provider)].iter().chain(&session).find(|(_, v)| !is_part_name(v)) {
+            return Err(bad(format!("node {id:?}: {field} {v:?} is not a name of lowercase letters, digits, '.', '_' and '-'")));
+        }
+        Ok(Node { id, op: self.op, class, harness, model, provider, adapter: String::new(), image: String::new() })
+    }
+}
+
 impl RawEdge {
     fn into_edge(self) -> Result<Edge, Error> {
         if self.max == Some(0) {
@@ -265,29 +310,40 @@ impl RawEdge {
 }
 
 impl Graph {
-    /// Reads a graph file's TOML. A graph needs a node; each node's op, harness, model and
-    /// provider must be [`is_part_name`]s; `keep` is `"all"` or a list; a `when` is one of the
-    /// three kinds, its file a path inside the workspace; `max` is at least 1. Unknown keys are
-    /// errors, so a new part is refused rather than read as something it is not.
+    /// Reads a graph file's TOML. A graph needs a node; each node names a class or a harness and
+    /// a model, and a provider, each an [`is_part_name`], as its op is; `keep` is `"all"` or a
+    /// list; a `when` is one of the three kinds, its file a path inside the workspace; `max` is at
+    /// least 1. Unknown keys are errors, so a new part is refused rather than read as something it
+    /// is not.
     pub fn parse(text: &str) -> Result<Graph, Error> {
         let raw: RawGraph = toml::from_str(text).map_err(|e| bad(e.message().to_string()))?;
         if raw.nodes.is_empty() {
             return Err(bad("a graph needs a node"));
         }
-        for n in &raw.nodes {
-            for (field, v) in [("op", &n.op), ("harness", &n.harness), ("model", &n.model), ("provider", &n.provider)] {
-                if !is_part_name(v) {
-                    return Err(bad(format!("node {:?}: {field} {v:?} is not a name of lowercase letters, digits, '.', '_' and '-'", n.id)));
-                }
-            }
-        }
         Ok(Graph {
-            nodes: raw.nodes,
+            nodes: raw.nodes.into_iter().map(RawNode::into_node).collect::<Result<_, _>>()?,
             edges: raw.edges.into_iter().map(RawEdge::into_edge).collect::<Result<_, _>>()?,
             rework_from: raw.rework_from,
             rework_keep: raw.rework_keep,
             record_as: raw.record_as,
         })
+    }
+
+    /// Gives each node its class's harness, model, adapter and image (B-88): a node naming a class,
+    /// the class `classes` holds by that name, an error naming the node and the class when it holds
+    /// none; a node naming a harness and a model, their unnamed class ([`Classes::unnamed`]).
+    pub fn resolve(&mut self, classes: &Classes) -> Result<(), Error> {
+        for n in &mut self.nodes {
+            let class = match n.class.as_str() {
+                "" => classes.unnamed(&n.harness, &n.model).map_err(|e| bad(format!("node {}: {e}", n.id)))?,
+                name => classes
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| bad(format!("node {} names class {name}, which config/classes.toml does not hold", n.id)))?,
+            };
+            (n.harness, n.model, n.adapter, n.image) = (class.harness, class.model, class.adapter, class.image);
+        }
+        Ok(())
     }
 
     /// The node `id` names, if it is one of the graph's sessions.
@@ -421,12 +477,17 @@ impl Graph {
 }
 
 impl Node {
+    /// The model adapter's name: its class's once resolved, else its model's.
+    pub fn adapter(&self) -> &str {
+        if self.adapter.is_empty() { &self.model } else { &self.adapter }
+    }
+
     /// The prompt files the node's session needs, relative to a prompts root: its harness and
     /// model adapters, its recipe part and its user prompt. A model's settings file is optional.
     pub fn prompt_files(&self) -> [String; 4] {
         [
             format!("harness/{}.md", self.harness),
-            format!("model/{}.md", self.model),
+            format!("model/{}.md", self.adapter()),
             format!("recipe/{}.md", self.op),
             format!("user/{}-{}.md", self.harness, self.op),
         ]
@@ -596,6 +657,50 @@ edges = [
         assert!(Graph::parse(&TWO.replace(r#"provider = "litellm" },
   { id = "B2""#, r#"provider = "litellm", host = "x" },
   { id = "B2""#)).is_err());
+    }
+
+    #[test]
+    fn a_node_names_what_it_lacks_and_a_class_node_has_no_harness_or_model_until_resolved() {
+        let e = Graph::parse(&TWO.replace(r#"harness = "pi", model = "coder", provider = "litellm" },
+  { id = "B2""#, r#"model = "coder", provider = "litellm" },
+  { id = "B2""#)).unwrap_err().to_string();
+        assert!(e.contains("B1") && e.contains("harness"), "{e}");
+        let e = Graph::parse(&TWO.replace(r#"model = "coder", provider = "litellm" },
+  { id = "B2""#, r#"provider = "litellm" },
+  { id = "B2""#)).unwrap_err().to_string();
+        assert!(e.contains("model"), "{e}");
+        let classed = TWO.replace(r#"harness = "pi", model = "coder", provider = "litellm" },
+  { id = "B2""#, r#"class = "pi-lite", provider = "litellm" },
+  { id = "B2""#);
+        let g = graph(&classed);
+        assert_eq!((g.nodes[0].class.as_str(), g.nodes[0].harness.as_str(), g.nodes[0].model.as_str()), ("pi-lite", "", ""));
+        assert_eq!((g.nodes[1].class.as_str(), g.nodes[1].adapter.as_str(), g.nodes[1].image.as_str()), ("", "", ""));
+        assert!(Graph::parse(&classed.replace(r#"op = "plan""#, r#"op = "../plan""#)).is_err(), "a class node's op is a name too");
+        assert!(Graph::parse(&classed.replace(r#"provider = "litellm" },
+  { id = "B2""#, r#"provider = "Lite" },
+  { id = "B2""#)).is_err(), "and its provider");
+    }
+
+    #[test]
+    fn resolving_gives_each_node_its_class_and_names_a_node_whose_harness_has_no_image() {
+        let classes = Classes::parse("[images]\npi = \"img\"\n\n[classes]\npi-lite = { harness = \"pi\", model = \"workhorse\", adapter = \"lite\" }\n").unwrap();
+        let mut g = graph(&TWO.replace(r#"id = "B2", op = "build", harness = "pi", model = "coder""#, r#"id = "B2", op = "build", class = "pi-lite""#));
+        g.resolve(&classes).unwrap();
+        let b2 = &g.nodes[1];
+        assert_eq!((b2.harness.as_str(), b2.model.as_str(), b2.adapter.as_str(), b2.image.as_str()), ("pi", "workhorse", "lite", "img"));
+        assert_eq!(b2.prompt_files()[1], "model/lite.md", "the class's adapter");
+        assert_eq!((g.nodes[0].adapter(), g.nodes[0].image.as_str()), ("coder", "img"));
+        let mut omp = graph(&TWO.replace(r#"harness = "pi", model = "coder", provider = "litellm" },
+  { id = "B2""#, r#"harness = "omp", model = "coder", provider = "litellm" },
+  { id = "B2""#));
+        let e = omp.resolve(&classes).unwrap_err().to_string();
+        assert!(e.contains("B1") && e.contains("omp"), "{e}");
+    }
+
+    #[test]
+    fn an_unresolved_nodes_adapter_is_its_model() {
+        let n = &graph(TWO).nodes[0];
+        assert_eq!(n.adapter(), "coder");
     }
 
     #[test]

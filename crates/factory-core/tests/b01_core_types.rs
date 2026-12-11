@@ -17,8 +17,8 @@
 //!   `Debug` and `PartialEq`. `E` implements `Debug`.
 //! * `factory_core::RigConfig::parse(toml: &str) -> Result<_, E>` and
 //!   `render(&self) -> String`; TOML is one `[rigs.<name>]` table per rig with
-//!   required string keys `harness`, `model`, `provider` and optional `effort`;
-//!   unknown keys are rejected. Pub field `rigs: Vec<Rig>`, where `Rig` has pub
+//!   required string keys `harness`, `model`, `provider`; unknown keys are rejected,
+//!   and since B-88 so is `effort`. Pub field `rigs: Vec<Rig>`, where `Rig` has pub
 //!   `name`, `harness`, `model`, `provider`: `String` and `effort: Option<String>`.
 //! * `factory_core::RunRecord::from_jsonl(line: &str) -> Result<_, E>` and
 //!   `to_jsonl(&self) -> String` (one line, no newline); `Debug + PartialEq`.
@@ -258,7 +258,6 @@ const RIGS: &str = r#"
 harness = "claude-code"
 model = "opus-5.5"
 provider = "anthropic"
-effort = "high"
 
 [rigs.c]
 harness = "pi"
@@ -274,7 +273,7 @@ fn rig_config_parses_and_round_trips() {
     assert_eq!(a.harness, "claude-code");
     assert_eq!(a.model, "opus-5.5");
     assert_eq!(a.provider, "anthropic");
-    assert_eq!(a.effort.as_deref(), Some("high"));
+    assert_eq!(a.effort, None);
     let cc = c.rigs.iter().find(|r| r.name == "c").expect("rig C");
     assert_eq!(cc.effort, None);
     assert_eq!(RigConfig::parse(&c.render()).unwrap(), c);

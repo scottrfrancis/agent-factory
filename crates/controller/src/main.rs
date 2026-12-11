@@ -17,7 +17,12 @@
 //!
 //! `controller check-graphs` runs the check the pass runs on each line's graph
 //! (B-78, ADR-0020) on `config/` and `prompts/` in its working directory, with
-//! no secret, so a pull request can run it.
+//! no secret, so a pull request can run it. `controller check-config` checks the
+//! whole configuration there the same way: the rig classes, the rigs, the roles,
+//! the limits and every graph (B-88, ADR-0022).
+//!
+//! The rigs, roles, limits and images are configuration (B-88): a pass started
+//! with one of the variables that set them before B-88 stops, and says which.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -31,33 +36,30 @@ mod weekly;
 
 use controller::github::GhCli;
 use controller::mutation::{MutationHost, MutationRun, container_command, diff_args, run_with_limit};
+use controller::equipment::{EXPLAINER, Equipped, VALIDATOR};
 use controller::{
     BuildAction, BuildTower, DockerRunner, Error, GitRemote, IssueView, Limits, Posted, RunResult, RunSpec,
     TestExecutor, append_cargo_output, may_start_run, next_build_action, post_result_with_retry, post_then_mutate, tests_unchanged,
     push_branch, retry_allowed, verify_red,
 };
 use factory_core::thread::is_test_path;
-use factory_core::{ResultComment, Rig};
+use factory_core::{ResultComment, Rig, RigConfig};
 use serde_json::{Value, json};
 
 const REPO: &str = "scottrfrancis/agent-factory";
 const NETWORK: &str = "af-rigs";
 const PROXY_IN_NETWORK: &str = "http://litellm:4000";
-const VALIDATOR_MODEL: &str = "claude-sonnet-5-5";
-const SOLVER_MODEL: &str = "claude-opus-5-5";
-const RIG_WALL: Duration = Duration::from_secs(2700);
+/// The build pass's solver: rig A, on its class (B-88).
+const BUILD_SOLVER: &str = "rig-a";
 
 struct Config {
     home: PathBuf,
     build_image: String,
     toolchain_image: String,
-    puzzle_image: String,
     puzzle_toolchain_image: String,
     /// `~/.config/agent-factory/env`: the proxy keys, `LITELLM_KEY_<NAME>`, and line G's
     /// `AF_REMOTE_KEY` and `AF_REMOTE_HOST`.
     env: HashMap<String, String>,
-    validator_tokens: u64,
-    solver_tokens: u64,
 }
 
 fn env_file(path: &Path) -> Result<HashMap<String, String>, String> {
@@ -76,15 +78,11 @@ fn config() -> Result<Config, String> {
     let home = std::env::var_os("AF_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir.join("af"));
     let env = env_file(&home_dir.join(".config/agent-factory/env"))?;
     let var = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
-    let num = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
     Ok(Config {
         home,
         build_image: var("AF_BUILD_IMAGE", "af-build:stage0"),
         toolchain_image: var("AF_TOOLCHAIN_IMAGE", "af-toolchain:stage0"),
-        puzzle_image: var("AF_PUZZLE_IMAGE", "af-puzzle:stage0"),
         puzzle_toolchain_image: var("AF_PUZZLE_TOOLCHAIN_IMAGE", "af-puzzle-toolchain:stage0"),
-        validator_tokens: num("AF_VALIDATOR_TOKENS", 20_000_000),
-        solver_tokens: num("AF_SOLVER_TOKENS", 50_000_000),
         env,
     })
 }
@@ -275,39 +273,33 @@ fn gh_issue_create(title: &str, body: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// A build run of `rig` in the build image, on its key and within its limits from `rigs`.
 #[allow(clippy::too_many_arguments)]
 fn run_rig(
     cfg: &Config,
+    rigs: &RigConfig,
     run_dir: &Path,
     ws: &Path,
     name: &str,
-    rig: &str,
-    model: &str,
-    key: &str,
-    tokens: u64,
+    rig: &Rig,
     prompt: &str,
     tower: &RefCell<BuildTower>,
 ) -> Result<RunResult, String> {
-    let dir = run_dir.join(rig);
+    let dir = run_dir.join(&rig.name);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     fs::write(dir.join(controller::runner::PROMPT_FILE), prompt).map_err(|e| e.to_string())?;
     let spec = RunSpec {
         name: name.into(),
         image: cfg.build_image.clone(),
-        rig: Rig {
-            name: rig.into(),
-            harness: "claude-code".into(),
-            model: model.into(),
-            provider: "anthropic".into(),
-            effort: None,
-        },
+        rig: rig.clone(),
         workspace: ws.to_path_buf(),
         puzzle_dir: None,
         network: NETWORK.into(),
-        proxy_key: key.into(),
+        proxy_key: cfg.key(&rigs.key(&rig.name))?,
         proxy_base_url: PROXY_IN_NETWORK.into(),
     };
-    let limits = Limits { wall: RIG_WALL, token_budget: tokens };
+    let limits = Limits::of(&rigs.limits(&rig.name));
+    let rig = rig.name.as_str();
     tower.borrow_mut().live_start(rig, now());
     let result = DockerRunner::for_run(&dir)
         .run_observed(&spec, &limits, &mut |line| tower.borrow_mut().live_event(rig, line, now()))
@@ -350,6 +342,10 @@ fn list_build_issues() -> Result<Vec<IssueView>, String> {
 
 struct Run<'a> {
     cfg: &'a Config,
+    /// The rig config, the validator's role and rig A's class, which the build runs (B-88).
+    rigs: RigConfig,
+    validator: Equipped,
+    solver: Equipped,
     issue: u64,
     id: String,
     title: String,
@@ -379,9 +375,9 @@ impl Run<'_> {
 
         let lead = Instant::now();
         let started = Instant::now();
-        self.tower.borrow_mut().run_started("suite", "validator", VALIDATOR_MODEL);
+        self.tower.borrow_mut().run_started("suite", VALIDATOR, &self.validator.rig.model);
         let prompt = format!("You are the validator for build issue {id} ({title}) in this repository. Read CLAUDE.md first. The spec is {spec_text}. Write the acceptance tests for it and nothing else: Rust integration tests under crates/<crate>/tests/ for the crate this issue builds, even when that crate does not exist yet. Do not write implementation code, Cargo.toml files or any other file. The tests must fail now and pass once the spec is implemented, and they may use only the standard library and the crates CLAUDE.md allows. {feedback}");
-        let v = run_rig(cfg, run_dir, ws, &format!("af-{id}-{attempt}-validator"), "validator", VALIDATOR_MODEL, &cfg.key("LITELLM_KEY_VALIDATOR")?, cfg.validator_tokens, &prompt, &self.tower)?;
+        let v = run_rig(cfg, &self.rigs, run_dir, ws, &format!("af-{id}-{attempt}-validator"), &self.validator.rig, &prompt, &self.tower)?;
         log(cfg, &format!("{id} attempt {attempt}: validator {:?}", v.status));
         let suite_s = started.elapsed().as_secs_f64();
         self.tower.borrow_mut().run_ended("suite", suite_s, &v.counters);
@@ -407,9 +403,9 @@ impl Run<'_> {
         log(cfg, &format!("{id} attempt {attempt}: red on the base commit"));
 
         let started = Instant::now();
-        self.tower.borrow_mut().run_started("solving", "rig-a", SOLVER_MODEL);
+        self.tower.borrow_mut().run_started("solving", BUILD_SOLVER, &self.solver.rig.model);
         let prompt = format!("You are rig A, the solver for build issue {id} ({title}) in this repository. Read CLAUDE.md first. Build {spec_text}. The acceptance tests are {} and you must not change them. If a test sits in a crate that does not exist yet, create that crate and add it to the workspace members. Write the code until cargo test --offline --workspace passes for the whole workspace, then stop. Leave your changes uncommitted in the working tree. {feedback}", tests.join(" "));
-        let s = run_rig(cfg, run_dir, ws, &format!("af-{id}-{attempt}-solver"), "rig-a", SOLVER_MODEL, &cfg.key("LITELLM_KEY_RIG_A")?, cfg.solver_tokens, &prompt, &self.tower)?;
+        let s = run_rig(cfg, &self.rigs, run_dir, ws, &format!("af-{id}-{attempt}-solver"), &self.solver.rig, &prompt, &self.tower)?;
         log(cfg, &format!("{id} attempt {attempt}: solver {:?}", s.status));
         let solve_s = started.elapsed().as_secs_f64();
         self.tower.borrow_mut().run_ended("solve", solve_s, &s.counters);
@@ -531,12 +527,12 @@ fn build_pass(cfg: &Config) -> Result<(), String> {
             Ok(())
         }
         BuildAction::Run { issue, id, title, spec, attempt, verdict } => {
+            let (rigs, validator, solver) = build_rigs(cfg)?;
             // A build whose solver or validator key is spent waits, with no local failure
             // counted, while the puzzle pass goes on (B-41).
-            let out: Vec<&str> = [("validator", "LITELLM_KEY_VALIDATOR"), ("rig-a", "LITELLM_KEY_RIG_A")]
+            let out: Vec<&str> = [VALIDATOR, BUILD_SOLVER]
                 .into_iter()
-                .filter(|(_, k)| !has_budget(cfg, k))
-                .map(|(seat, _)| seat)
+                .filter(|seat| !has_budget(cfg, &rigs.key(seat), rigs.limits(seat).min_left_usd))
                 .collect();
             if !out.is_empty() {
                 log(cfg, &format!("{id} attempt {attempt}: waiting, {} for {}", controller::budget::BUDGET_OUT, out.join(" and ")));
@@ -548,7 +544,7 @@ fn build_pass(cfg: &Config) -> Result<(), String> {
             fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
             log(cfg, &format!("{id} attempt {attempt}: start (issue #{issue})"));
             let tower = RefCell::new(BuildTower::open(&cfg.home, &id, attempt));
-            let run = Run { cfg, issue, id: id.clone(), title, spec, attempt, verdict, tower };
+            let run = Run { cfg, rigs, validator, solver, issue, id: id.clone(), title, spec, attempt, verdict, tower };
             if let Err(why) = run.go(&run_dir, &ws) {
                 log(cfg, &format!("{id} attempt {attempt}: {why}"));
                 if why.starts_with(BUDGET_OUT_ERROR) {
@@ -575,6 +571,16 @@ fn build_pass(cfg: &Config) -> Result<(), String> {
     }
 }
 
+/// The build pass's rigs (B-88): the rig config, the validator's role, and rig A's class as the
+/// solver.
+fn build_rigs(cfg: &Config) -> Result<(RigConfig, Equipped, Equipped), String> {
+    let mut rigs = puzzle_pass::load_rigs(cfg)?;
+    let lines = puzzle_pass::lines(cfg, &mut rigs)?;
+    let validator = lines.validator.clone()?;
+    let solver = controller::equipment::rig(&rigs, &lines.classes, BUILD_SOLVER)?;
+    Ok((rigs, validator, solver))
+}
+
 /// The proxy's address on dev's host, where `/key/info` answers.
 const PROXY_ON_HOST: &str = "http://127.0.0.1:4400";
 
@@ -586,10 +592,11 @@ fn key_info(key: &str) -> Option<(f64, f64)> {
 }
 
 /// Whether the seat whose proxy key is `env_name` in the env file may start: its key has at
-/// least $0.50 left (docs/plan.md#controller, B-41). A key that is not set, or that the proxy
-/// gave no answer for, counts as having budget; a missing key is reported where it is used.
-pub(crate) fn has_budget(cfg: &Config, env_name: &str) -> bool {
-    cfg.key(env_name).map_or(true, |k| controller::budget::has_budget(key_info(&k)))
+/// least `min_left` dollars left, the seat's `min_left_usd` (docs/plan.md#controller, B-41,
+/// B-88). A key that is not set, or that the proxy gave no answer for, counts as having budget;
+/// a missing key is reported where it is used.
+pub(crate) fn has_budget(cfg: &Config, env_name: &str, min_left: f64) -> bool {
+    cfg.key(env_name).map_or(true, |k| controller::budget::has_left(key_info(&k), min_left))
 }
 
 /// Whether the run whose files are in `run_dir` was refused by the proxy for its key's budget,
@@ -608,22 +615,27 @@ const BUDGET_OUT_ERROR: &str = "budget-out:";
 /// shows as a backend that is down, or as a key left out.
 fn tower_pass(cfg: &Config) {
     use controller::probe::{bearer, models_url, ollama_version_url, parse_vllm_metrics, probe, vllm_metrics_url};
-    // A graph line shows as the node its row is recorded as (B-78).
-    let mut seats: Vec<(String, String, String)> = puzzle_pass::load_rigs(cfg)
-        .map(|mut c| {
-            puzzle_pass::lines(cfg, &mut c);
-            c.rigs.into_iter().map(|r| (r.name, r.harness, r.model)).collect()
-        })
+    // A graph line shows as the node its row is recorded as (B-78); the validator and the
+    // explainer as their roles' classes (B-88).
+    let config = puzzle_pass::load_rigs(cfg).and_then(|mut c| puzzle_pass::lines(cfg, &mut c).map(|l| (c, l)));
+    let seats: Vec<(String, String, String)> = config
+        .as_ref()
+        .map(|(c, _)| c.rigs.iter().map(|r| (r.name.clone(), r.harness.clone(), r.model.clone())).collect())
         .unwrap_or_default();
-    if !seats.iter().any(|(r, _, _)| r == "rig-a") {
-        seats.push(("rig-a".into(), "claude-code".into(), SOLVER_MODEL.into()));
-    }
     let names: Vec<&str> = seats.iter().map(|(r, _, _)| r.as_str()).collect();
+    let rigs = config.as_ref().ok().map(|(c, _)| c);
+    let key_of = |name: &str| rigs.map_or_else(|| factory_core::rigs::default_key(name), |c| c.key(name));
+    let min_left = |name: &str| rigs.map_or(factory_core::rigs::DEFAULT_LIMITS, |c| c.limits(name)).min_left_usd;
+    let role = |name: &str| {
+        let lines = config.as_ref().ok().map(|(_, l)| l);
+        let e = lines.and_then(|l| if name == VALIDATOR { l.validator.as_ref().ok() } else { l.explainer.as_ref().ok() });
+        e.map(|e| (e.rig.harness.clone(), e.rig.model.clone()))
+    };
 
     // Each key's spend, for the proxy's station and for the seats whose key is spent.
     let mut p = controller::tower::Probed::default();
     for name in controller::tower::key_seats(&names) {
-        let Ok(key) = cfg.key(&puzzle_pass::key_name(name)) else { continue };
+        let Ok(key) = cfg.key(&key_of(name)) else { continue };
         if let Some((spend, budget)) = key_info(&key) {
             p.keys.push((name.to_string(), spend, budget));
         }
@@ -633,16 +645,20 @@ fn tower_pass(cfg: &Config) {
     // After the idle pass, which clears every run: the explainer runs detached across passes, and
     // the alarms helper excuses its key's spend by it (B-53).
     let explaining = puzzle_pass::running_explainer(&cfg.home);
-    let explainer = explaining.as_deref().map(|item| (item, controller::tower::HARNESS, controller::explainer::MODEL));
+    let explainer_class = role(EXPLAINER);
+    let explainer = explaining.as_deref().zip(explainer_class.as_ref()).map(|(item, (h, m))| (item, h.as_str(), m.as_str()));
     controller::tower::explainer_pass(&cfg.home, explainer);
     controller::tower::rig_wall_pass(&cfg.home);
     let floor: Vec<(&str, &str, &str)> = seats.iter().map(|(r, h, m)| (r.as_str(), h.as_str(), m.as_str())).collect();
     controller::tower::floor_pass(&cfg.home, &floor);
     // A seat whose key is spent shows as stopped, labelled `budget-out` (B-41).
     let spent = |name: &str| {
-        p.keys.iter().any(|(k, spend, budget)| k == name && !controller::budget::has_budget(Some((*spend, *budget))))
+        p.keys.iter().any(|(k, spend, budget)| k == name && !controller::budget::has_left(Some((*spend, *budget)), min_left(name)))
     };
-    let out: Vec<(&str, &str, &str)> = std::iter::once(("validator", "claude-code", VALIDATOR_MODEL))
+    let validator = role(VALIDATOR);
+    let out: Vec<(&str, &str, &str)> = validator
+        .iter()
+        .map(|(h, m)| (VALIDATOR, h.as_str(), m.as_str()))
         .chain(floor.iter().copied())
         .filter(|(name, _, _)| spent(name))
         .collect();
@@ -678,9 +694,21 @@ fn pass(cfg: &Config) -> Result<(), String> {
 /// `controller check-graphs`: checks the graph of every line in `config/rigs.toml` that names
 /// one, in the working directory, and exits 0 only when every graph passes. It reads no secret.
 fn check_graphs() -> ExitCode {
-    match controller::graph_run::check_config(Path::new(".")) {
+    report("check-graphs", controller::graph_run::check_config(Path::new(".")))
+}
+
+/// `controller check-config`: checks `config/classes.toml`, `config/rigs.toml` and every graph in
+/// the working directory (B-88), and exits 0 only when all of it passes. It reads no secret.
+fn check_config() -> ExitCode {
+    report("check-config", controller::equipment::check(Path::new(".")))
+}
+
+/// Prints a check's lines, each passing one on standard output and each failing one on standard
+/// error, and exits 0 only when the check could run and every line passed.
+fn report(command: &str, lines: Result<Vec<Result<String, String>>, String>) -> ExitCode {
+    match lines {
         Err(e) => {
-            eprintln!("controller check-graphs: {e}");
+            eprintln!("controller {command}: {e}");
             ExitCode::FAILURE
         }
         Ok(lines) => {
@@ -705,8 +733,9 @@ fn main() -> ExitCode {
         [] => false,
         ["mutants-weekly"] => true,
         ["check-graphs"] => return check_graphs(),
+        ["check-config"] => return check_config(),
         _ => {
-            eprintln!("usage: controller [mutants-weekly | check-graphs]");
+            eprintln!("usage: controller [mutants-weekly | check-graphs | check-config]");
             return ExitCode::from(2);
         }
     };
@@ -717,6 +746,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // A stale override of a limit or an image must not quietly differ from the files (B-88).
+    if let Some(why) = controller::equipment::retired(|k| std::env::var_os(k).is_some()) {
+        let _ = fs::create_dir_all(cfg.home.join("logs"));
+        log(&cfg, &format!("pass not started: {why}"));
+        eprintln!("controller: {why}");
+        return ExitCode::FAILURE;
+    }
     for d in ["logs", "work", "records", "state", "suites"] {
         let _ = fs::create_dir_all(cfg.home.join(d));
     }

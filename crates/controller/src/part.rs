@@ -10,8 +10,15 @@ use factory_core::{ResultComment, Verdict};
 use crate::puzzle::apply_verdict;
 
 /// The most runs the controller starts for one rig, or for the validator, on
-/// one part: the first and two reruns.
+/// one part: the first and two reruns. `runs` in `config/rigs.toml` sets it per
+/// rig and role (B-88): [`plan_part_with`] and [`plan_failure_limited`] take it.
 pub const MAX_RUNS: u32 = 3;
+
+/// Each seat's most runs on a part, by its name: a rig's, or `validator`.
+pub type Runs<'a> = &'a dyn Fn(&str) -> u32;
+
+/// The validator's name among the seats a [`Runs`] answers for.
+pub const VALIDATOR: &str = "validator";
 
 /// Verdicts that narrow the bounds.
 pub const BOUND_VERDICTS: &[&str] = &["too-high", "too-low", "wrong"];
@@ -209,9 +216,14 @@ impl PartPlan {
 /// runs more than [`MAX_RUNS`] times. The validator writes the suite once and
 /// revises it after each new rejection, or when its suite is missing.
 pub fn plan_part(thread: &PartThread, rigs: &[String], state: &PartState, suite_exists: bool) -> PartPlan {
+    plan_part_with(thread, rigs, state, suite_exists, &|_| MAX_RUNS)
+}
+
+/// [`plan_part`] where each seat has `runs` of its own (B-88).
+pub fn plan_part_with(thread: &PartThread, rigs: &[String], state: &PartState, suite_exists: bool, runs: Runs<'_>) -> PartPlan {
     let v = &state.validator;
     let new_bounds = thread.bound_verdict_ids().iter().any(|id| !v.handled.contains(id));
-    let validator = !v.budget_out && v.runs < MAX_RUNS && (v.runs == 0 || !suite_exists || new_bounds);
+    let validator = !v.budget_out && v.runs < runs(VALIDATOR) && (v.runs == 0 || !suite_exists || new_bounds);
 
     let mut solvers = Vec::new();
     for rig in rigs {
@@ -225,7 +237,7 @@ pub fn plan_part(thread: &PartThread, rigs: &[String], state: &PartState, suite_
             continue;
         }
         let seen = state.rigs.get(rig).cloned().unwrap_or_default();
-        if seen.runs >= MAX_RUNS || seen.budget_out || seen.dropout {
+        if seen.runs >= runs(rig) || seen.budget_out || seen.dropout {
             continue;
         }
         let rejections = thread.rejections(rig);
@@ -510,6 +522,11 @@ pub fn plan_failure_with(state: &mut PartState, alone: bool) -> FailureStep {
 /// agreement the part is stuck, and the stuck comment names the lines that
 /// agreed and the model they share.
 pub fn plan_failure_under(state: &mut PartState, alone: bool, quorum: &Quorum) -> FailureStep {
+    plan_failure_limited(state, alone, quorum, &|_| MAX_RUNS)
+}
+
+/// [`plan_failure_under`] where each rig has `runs` of its own (B-88).
+pub fn plan_failure_limited(state: &mut PartState, alone: bool, quorum: &Quorum, runs: Runs<'_>) -> FailureStep {
     if state.stuck || state.rigs.values().all(|s| s.runs == 0) {
         return FailureStep::Idle;
     }
@@ -526,7 +543,7 @@ pub fn plan_failure_under(state: &mut PartState, alone: bool, quorum: &Quorum) -
     let reruns: Vec<RigRerun> = state
         .rigs
         .iter()
-        .filter(|(_, s)| !s.failed.is_empty() && s.runs < MAX_RUNS && !s.budget_out && !s.dropout)
+        .filter(|(rig, s)| !s.failed.is_empty() && s.runs < runs(rig) && !s.budget_out && !s.dropout)
         .map(|(rig, s)| RigRerun { rig: rig.clone(), cases: s.failed.clone() })
         .collect();
     if !reruns.is_empty() {
@@ -538,7 +555,7 @@ pub fn plan_failure_under(state: &mut PartState, alone: bool, quorum: &Quorum) -
         return FailureStep::Rerun(reruns);
     }
 
-    if state.rigs.values().any(|s| s.runs < MAX_RUNS && !s.budget_out && !s.dropout && !waits_alone(s, alone)) {
+    if state.rigs.iter().any(|(rig, s)| s.runs < runs(rig) && !s.budget_out && !s.dropout && !waits_alone(s, alone)) {
         // A rig with a run left but no failing case (its crate never
         // built, say) is not out of runs, so the part is not yet stuck. A
         // `budget-out` seat can answer nothing more, so the part waits for
@@ -1115,6 +1132,22 @@ mod plan_tests {
     }
 
     #[test]
+    fn each_seat_is_capped_at_its_own_runs() {
+        let comments =
+            [c(1, SCOTT_ACCOUNT, result("rig-a", H2, "42")), c(2, HASAMI, verdict(H2, "42", "wrong"))];
+        let t = PartThread::read(1, &comments);
+        let mut state = PartState::after_first_pass(&rigs());
+        state.rigs.get_mut("rig-a").unwrap().runs = 2;
+        state.validator.runs = 2;
+        let runs = |seat: &str| if seat == "rig-a" { 2 } else { 3 };
+        let p = plan_part_with(&t, &rigs(), &state, true, &runs);
+        assert!(p.solvers.is_empty(), "rig-a has had its two: {p:?}");
+        assert!(p.validator, "the validator has a third: {p:?}");
+        let p = plan_part_with(&t, &rigs(), &state, true, &|seat: &str| if seat == VALIDATOR { 2 } else { 3 });
+        assert_eq!((p.solvers.len(), p.validator), (1, false), "{p:?}");
+    }
+
+    #[test]
     fn the_validator_reruns_when_its_suite_is_missing() {
         let t = PartThread::read(1, &[]);
         let p = plan_part(&t, &rigs(), &PartState::after_first_pass(&rigs()), false);
@@ -1171,6 +1204,20 @@ mod plan_tests {
         // rig-b never built: no answer, no failing case, one run used.
         assert_eq!(plan_failure(&mut s, false), FailureStep::Idle);
         assert!(!s.stuck);
+    }
+
+    #[test]
+    fn a_failing_rig_reruns_only_while_it_has_runs_of_its_own_left() {
+        let two = |rig: &str| if rig == "rig-a" { 2 } else { 3 };
+        let mut s = failing(&[("rig-a", Some("1"), vec![failed("01")]), ("rig-b", Some("2"), vec![failed("01")])]);
+        s.rigs.get_mut("rig-a").unwrap().runs = 2;
+        let FailureStep::Rerun(r) = plan_failure_limited(&mut s, false, &Quorum::AnyTwo, &two) else { panic!("rig-b reruns") };
+        assert_eq!(r.iter().map(|r| r.rig.as_str()).collect::<Vec<_>>(), ["rig-b"]);
+        s.rigs.get_mut("rig-b").unwrap().runs = 3;
+        assert!(matches!(plan_failure_limited(&mut s, false, &Quorum::AnyTwo, &two), FailureStep::Stuck(_)), "neither has a run left");
+        let mut waits = failing(&[("rig-a", Some("1"), vec![failed("01")])]);
+        waits.rigs.get_mut("rig-a").unwrap().runs = 2;
+        assert_eq!(plan_failure_limited(&mut waits, false, &Quorum::AnyTwo, &two), FailureStep::Idle, "rig-b has runs left");
     }
 
     #[test]

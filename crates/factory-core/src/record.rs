@@ -30,6 +30,10 @@ pub const MODES: &[&str] = &["live", "backfill", "rerun", "dry-run"];
 #[serde(deny_unknown_fields)]
 pub struct RunRecord {
     pub rig: String,
+    /// The rig class the run's rig or role named, or `""` for an unnamed class (B-88). Absent
+    /// in rows written before B-88, whose class an analysis derives from harness and model.
+    #[serde(default)]
+    pub class: String,
     pub harness: String,
     pub harness_version: String,
     pub model: String,

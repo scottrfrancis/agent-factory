@@ -406,11 +406,18 @@ fn a_node_with_no_edge_left_to_take_ends_the_seat_with_no_answer_and_says_no_rou
 
 // ---- the seat's limits ----------------------------------------------------------------------
 
+/// The world's `config/rigs.toml` with `[limits]` set to `limits`, as `limits = { ... }`.
+fn limits(w: &World, limits: &str) {
+    let rigs = RIGS_B_GRAPH.replacen("rigs = {", &format!("limits = {{ {limits} }},\n  rigs = {{"), 1);
+    std::fs::write(w.af.join("config/rigs.toml"), rigs).unwrap();
+}
+
 #[test]
 fn a_node_at_the_wall_limit_takes_no_edge_and_the_seat_ends_as_a_one_session_seat_does() {
     let w = graph_rerun("wall", GRAPH_B);
     hang(&w, "rig-b", 2);
-    w.run_ok(&[("AF_PART_SECONDS", "4")]);
+    limits(&w, "wall_seconds = 4");
+    w.run_ok(&[]);
     assert_eq!(sequence(&w, "rig-b"), pairs(&[B1, B2]), "no review after the build hit the wall: {}", w.controller_log());
     let row = row_of(&w, "rig-b");
     assert_eq!(row["after_wall"], true, "checked after the wall limit, as B-74 checks one session: {row}");
@@ -422,7 +429,8 @@ fn a_node_over_the_token_budget_takes_no_edge_and_the_seat_ends_stopped() {
     let w = graph_rerun("budget", GRAPH_B);
     bigtokens(&w, "rig-b", 2);
     hang(&w, "rig-b", 2);
-    w.run_ok(&[("AF_SOLVER_TOKENS", "100")]);
+    limits(&w, "tokens = 100");
+    w.run_ok(&[]);
     assert_eq!(sequence(&w, "rig-b"), pairs(&[B1, B2]), "no review after the build spent the budget: {}", w.controller_log());
     let row = row_of(&w, "rig-b");
     assert!(verdict(&row).starts_with("stopped") && verdict(&row).contains("TokenBudget"), "stopped, unchecked: {row}");
@@ -448,7 +456,8 @@ fn the_nodes_share_the_seats_token_budget() {
     stream_of(&w, "rig-b", 1, &pi_stream(590, 10, 1));
     stream_of(&w, "rig-b", 2, &pi_stream(590, 10, 1));
     hang(&w, "rig-b", 2);
-    w.run_ok(&[("AF_SOLVER_TOKENS", "1000"), ("AF_PART_SECONDS", "20")]);
+    limits(&w, "tokens = 1000, wall_seconds = 20");
+    w.run_ok(&[]);
     assert_eq!(sequence(&w, "rig-b"), pairs(&[PLAN_B1, BUILD_B2]), "{}", w.controller_log());
     let row = row_of(&w, "rig-b");
     assert!(verdict(&row).contains("TokenBudget"), "B2 starts with the 400 tokens B1 left, and passes them: {row}");

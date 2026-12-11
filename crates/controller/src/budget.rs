@@ -2,13 +2,15 @@
 //!
 //! Before it starts a seat the controller reads that key's spend and budget
 //! from the proxy's `/key/info`, as the Control Tower's probe does, and skips
-//! a seat with less than [`MIN_LEFT_USD`] left. A run the proxy refuses
+//! a seat with less than its `min_left_usd` left (B-88), [`MIN_LEFT_USD`] unless
+//! `config/rigs.toml` says otherwise. A run the proxy refuses
 //! partway for its budget ends the same way, read from the harness's error.
 //! Either way the seat is `budget-out` on the part: never rerun there, never
 //! a local failure, and never a reason to write `STOP`. Pure logic, so the
 //! program only wires `curl` and the run files around it.
 
-/// The least a key must have left for a seat to start, in dollars.
+/// The least a key must have left for a seat to start, in dollars, when `config/rigs.toml`
+/// sets no `min_left_usd`.
 pub const MIN_LEFT_USD: f64 = 0.50;
 
 /// The word the part's state, the run record and the floor use for a seat
@@ -23,10 +25,15 @@ pub const REFUSAL_TEXT: &str = "Budget has been exceeded";
 /// answer for counts as having budget, so a probe that fails never holds a
 /// seat back.
 pub fn has_budget(info: Option<(f64, f64)>) -> bool {
+    has_left(info, MIN_LEFT_USD)
+}
+
+/// [`has_budget`] for a seat that needs `min_left` dollars left.
+pub fn has_left(info: Option<(f64, f64)>, min_left: f64) -> bool {
     match info {
         None => true,
         // Whole cents, so $0.50 left is exactly enough despite float rounding.
-        Some((spend, budget)) => ((budget - spend) * 100.0).round() >= (MIN_LEFT_USD * 100.0).round(),
+        Some((spend, budget)) => ((budget - spend) * 100.0).round() >= (min_left * 100.0).round(),
     }
 }
 
@@ -47,6 +54,14 @@ mod tests {
         assert!(!has_budget(Some((9.51, 10.0))));
         assert!(!has_budget(Some((9.6, 10.0))));
         assert!(!has_budget(Some((10.01, 10.0))));
+    }
+
+    #[test]
+    fn a_seat_needs_its_own_minimum_left() {
+        assert!(has_left(Some((8.0, 10.0)), 2.0));
+        assert!(!has_left(Some((8.01, 10.0)), 2.0));
+        assert!(has_left(Some((9.9, 10.0)), 0.1));
+        assert!(has_left(None, 5.0));
     }
 
     #[test]

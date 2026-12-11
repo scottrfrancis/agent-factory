@@ -5,12 +5,13 @@
 //! The spec names no new Rust items. These tests use the existing ones and fix how the spec's
 //! words read:
 //!
-//! - `explainer::MODEL == "claude-fable-5-2"`, `explainer::rig().model` and the row's `model`
-//!   say the same.
-//! - `explainer::container_command(..)` carries `--model claude-fable-5-2` (two adjacent
+//! - The explainer role of the fixture configuration names a class on `claude-fable-5-2` (B-88:
+//!   the model is configuration, not `explainer::MODEL`), and the rig the role gives, the
+//!   container's `--model` and the row's `model` say the same.
+//! - `explainer::container_command(model, ..)` carries `--model claude-fable-5-2` (two adjacent
 //!   arguments) and `ANTHROPIC_API_KEY=<key>`. Nothing else about how the container starts is
 //!   pinned, since B-51 changes it.
-//! - `explainer::run_row(prices, ctx, stream)` prices the row from the Fable entry of the config.
+//! - `explainer::run_row(rig, prices, ctx, stream)` prices the row from the Fable entry of the config.
 //! - The prompt's record section (from `## The decision record` to `## The chapter`) asks for a
 //!   `Design problem` heading after the `Plan check`. Its chapter section (from `## The chapter`)
 //!   asks for `The design problem` before the principle is taught, and for `How the rigs differ`
@@ -25,8 +26,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use controller::explainer::{MODEL, check_coverage, container_command, prompt, prompt_in, rig, run_row};
+use controller::explainer::{check_coverage, container_command, prompt, prompt_in, run_row};
 use controller::usage::{Prices, RunContext};
+use factory_core::classes::Classes;
+use factory_core::{Rig, RigConfig};
 
 static N: AtomicUsize = AtomicUsize::new(0);
 
@@ -51,13 +54,23 @@ fn any(problems: &[String], needles: &[&str]) -> bool {
 
 #[test]
 fn the_explainers_model_is_claude_fable_5_2() {
-    assert_eq!(MODEL, "claude-fable-5-2");
-    assert_eq!(rig().model, "claude-fable-5-2");
+    assert_eq!(explainer_rig().model, "claude-fable-5-2");
+}
+
+/// The explainer's rig, from the role `explainer` of the fixture configuration: Claude Code on Fable 5.2.
+fn explainer_rig() -> Rig {
+    let rigs = RigConfig::parse(
+        "[rigs]\nrig-a = { harness = \"pi\", model = \"coder\", provider = \"litellm\" }\n\n[roles]\nexplainer = { class = \"claude-code-fable\", provider = \"anthropic\", key = \"LITELLM_KEY_EXPLAINER\" }\n",
+    )
+    .unwrap();
+    let classes = Classes::parse("[images]\nclaude-code = \"af-puzzle:stage0\"\n\n[classes]\nclaude-code-fable = { harness = \"claude-code\", model = \"claude-fable-5-2\" }\n").unwrap();
+    rigs.role_rig("explainer", &classes).unwrap()
 }
 
 #[test]
 fn the_container_starts_claude_code_on_fable_with_the_explainers_key() {
     let argv = container_command(
+        &explainer_rig().model,
         "af-explainer:test",
         "explainer-1",
         "rignet",
@@ -115,7 +128,7 @@ fn the_explainers_row_names_fable_and_is_priced_at_fables_prices() {
     let prices = Prices::from_litellm_yaml(YAML).unwrap();
     let stream = r#"{"type":"result","subtype":"success","duration_api_ms":4000,"usage":{"input_tokens":1000,"cache_creation_input_tokens":200,"cache_read_input_tokens":30000,"output_tokens":8000}}
 "#;
-    let row = run_row(&prices, &ctx(), stream).unwrap();
+    let row = run_row(&explainer_rig(), &prices, &ctx(), stream).unwrap();
     assert_eq!(row.rig, "explainer");
     assert_eq!(row.model, "claude-fable-5-2");
     let want = 1000.0 * 8e-6 + 8000.0 * 4e-5 + 30000.0 * 2e-7 + 200.0 * 1e-5;

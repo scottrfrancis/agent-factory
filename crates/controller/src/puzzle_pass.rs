@@ -49,6 +49,13 @@
 //! name and hash and an entry for each node run. A rework starts at the graph's
 //! `rework_from` on only its `rework_keep` paths.
 //!
+//! Each rig, graph node and role names a rig class (B-88, ADR-0022), read once a pass from
+//! `config/classes.toml` beside `config/rigs.toml`: a seat runs its class's harness and model,
+//! with its class's model adapter, in its class's image, on its own proxy key and within its own
+//! limits, and its row records the class. A rig or node naming a class the file lacks is refused,
+//! and seated on no part, as a refused graph is. The validator and the explainer are the roles of
+//! `[roles]`, or the controller's own when it names none ([`equipment::role`]).
+//!
 //! The hold file `$AF_HOME/HOLD` (B-65) names lines to keep out of the run. It
 //! is read each time a part's seats are planned, so a line it names gets no
 //! seat on a part that starts while it does, and `<rig> held` is logged for the
@@ -71,15 +78,17 @@ use controller::remote::{self, Dropout, PlanFile, PlanUnit, RemoteFacts, RemoteR
 use controller::usage::{
     HarnessVersions, Prices, RunContext, Usage, harness_version, lines_of_rust, unpriced_row, utc_rfc3339, version_line,
 };
+use controller::equipment::{self, Equipped, VALIDATOR};
 use controller::{
     Counters, DockerRunner, FailedCase, FailureStep, Github, Limits, NO_PART1, Origin, PLAN_FILE, PartPlan, PartTower, PartState, PartThread, PlanFacts, Posted, Quorum, REAL_CASE, RigRerun,
-    RunResult, RunSpec, RunStatus, SolverPlan, may_start_run, plan_failure_under, plan_part, post_result_with_retry,
+    RunResult, RunSpec, RunStatus, SolverPlan, may_start_run, plan_failure_limited, plan_part_with, post_result_with_retry,
     post_stuck, puzzle_result, rerun_feedback, run_suite_timed, solve_branch, to_comment_under,
 };
-use factory_core::{PuzzleIssue, ResultComment, Rig, RigConfig};
+use factory_core::classes::Classes;
+use factory_core::{PuzzleIssue, ResultComment, Rig, RigConfig, rigs};
 use serde_json::{Value, json};
 
-use crate::{Config, DockerCargo, NETWORK, PROXY_IN_NETWORK, VALIDATOR_MODEL, append, git, log, now, sh};
+use crate::{Config, DockerCargo, NETWORK, PROXY_IN_NETWORK, append, git, log, now, sh};
 
 mod explain;
 
@@ -91,9 +100,6 @@ const PUZZLE_LABEL: &str = "puzzle";
 const BACKFILL_LABEL: &str = "backfill";
 /// The label `aoc-intake rerun DD P` gives a rerun's issue (docs/plan.md#gate).
 const RERUN_LABEL: &str = "rerun";
-/// A solution's time limit on one case, and its memory.
-const SOLUTION_LIMIT: Duration = Duration::from_secs(60);
-const SOLUTION_MEMORY_MB: u64 = 4096;
 /// The verdict of a two-unit seat whose plan unit wrote no `PLAN.md` (B-71).
 const NO_PLAN: &str = "no plan";
 /// What the verdict of a solver seat stopped at its wall limit adds, since it was built and
@@ -313,12 +319,16 @@ fn set_time(run_dir: &Path, key: &str, value: f64) -> Result<(), String> {
     fs::write(run_dir.join(TIMES_FILE), Value::Object(m).to_string()).map_err(|e| e.to_string())
 }
 
+/// Where the configuration is looked for: `config/` in the working directory, then under
+/// `$AF_HOME`.
+fn config_dirs(cfg: &Config) -> [PathBuf; 2] {
+    [PathBuf::from("config"), cfg.home.join("config")]
+}
+
 /// The first of `config/<name>` in the working directory and under
 /// `$AF_HOME/config`, as `load_rigs` looks for `rigs.toml`.
 fn config_text(cfg: &Config, name: &str) -> Option<String> {
-    [PathBuf::from("config").join(name), cfg.home.join("config").join(name)]
-        .iter()
-        .find_map(|p| fs::read_to_string(p).ok())
+    config_dirs(cfg).iter().find_map(|d| fs::read_to_string(d.join(name)).ok())
 }
 
 /// `config/rigs.toml` from the working directory, or from `$AF_HOME/config`.
@@ -329,31 +339,46 @@ pub(crate) fn load_rigs(cfg: &Config) -> Result<RigConfig, String> {
     RigConfig::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The pass's graph lines (B-78): each graph rig's graph, read and checked, and each graph rig
-/// refused, with why. A refused line is seated on no part, as an unknown rig is not; every other
-/// reader of the rig list still finds it.
-#[derive(Default)]
+/// The pass's lines and roles (B-78, B-88): each rig with its class, each graph rig's graph, read
+/// and checked, each rig refused, with why, the validator's and the explainer's roles, and the
+/// classes. A refused line is seated on no part, as an unknown rig is not; every other reader of
+/// the rig list still finds it.
 pub(crate) struct Lines {
     graphs: BTreeMap<String, LineGraph>,
     refused: BTreeMap<String, String>,
+    /// Each rig a part may seat, with its class: a graph line's is the node its row is recorded as.
+    equipped: BTreeMap<String, Equipped>,
+    pub(crate) validator: Result<Equipped, String>,
+    pub(crate) explainer: Result<Equipped, String>,
+    pub(crate) classes: Classes,
 }
 
-/// Reads and checks the graph of each rig in `rigs` that names one, from `config/graphs/` in the
-/// working directory or under `$AF_HOME`, as `config/rigs.toml` is found, against the prompt
-/// roots. Each such rig takes the harness, model and provider of the node its row is recorded as
-/// (ADR-0020), wherever the rest of the controller reads them: the floor, the vote's models and
-/// the row.
-pub(crate) fn lines(cfg: &Config, rigs: &mut RigConfig) -> Lines {
-    let configs = [PathBuf::from("config"), cfg.home.join("config")];
+/// Reads `config/classes.toml` and gives each rig in `rigs` its class, and reads and checks the
+/// graph of each rig that names one, from `config/graphs/` in the working directory or under
+/// `$AF_HOME`, as `config/rigs.toml` is found, against the prompt roots. Each graph rig takes the
+/// harness, model and provider of the node its row is recorded as (ADR-0020), wherever the rest
+/// of the controller reads them: the floor, the vote's models and the row. Classes that cannot be
+/// read are an error.
+pub(crate) fn lines(cfg: &Config, rigs: &mut RigConfig) -> Result<Lines, String> {
+    let configs = config_dirs(cfg);
+    let classes = equipment::load_classes(&configs)?;
     let roots = prompts::roots(&cfg.home);
-    let mut out = Lines::default();
+    let mut out = Lines {
+        graphs: BTreeMap::new(),
+        refused: rigs.resolve(&classes),
+        equipped: BTreeMap::new(),
+        validator: equipment::role(rigs, &classes, VALIDATOR),
+        explainer: equipment::explainer(rigs, &classes),
+        classes: Classes::default(),
+    };
     for (rig, name) in rigs.graphs.clone() {
-        match LineGraph::load(&configs, &roots, &rig, &name) {
+        match LineGraph::load(&configs, &roots, &rig, &name, &classes) {
             Ok(line) => {
-                let node = line.graph.record_as();
+                let e = equipment::recorded_node(&rig, line.graph.record_as());
                 if let Some(r) = rigs.rigs.iter_mut().find(|r| r.name == rig) {
-                    (r.harness, r.model, r.provider) = (node.harness.clone(), node.model.clone(), node.provider.clone());
+                    *r = e.rig.clone();
                 }
+                out.equipped.insert(rig.clone(), e);
                 out.graphs.insert(rig, line);
             }
             Err(e) => {
@@ -361,7 +386,20 @@ pub(crate) fn lines(cfg: &Config, rigs: &mut RigConfig) -> Lines {
             }
         }
     }
-    out
+    let sessions: Vec<String> =
+        rigs.rigs.iter().map(|r| r.name.clone()).filter(|n| rigs.graph(n).is_none() && !out.refused.contains_key(n)).collect();
+    for name in sessions {
+        match equipment::rig(rigs, &classes, &name) {
+            Ok(e) => {
+                out.equipped.insert(name, e);
+            }
+            Err(e) => {
+                out.refused.insert(name, e);
+            }
+        }
+    }
+    out.classes = classes;
+    Ok(out)
 }
 
 /// Where a rig is seated, from its `host` in the rig config: on dev by the Docker runner, on
@@ -405,28 +443,19 @@ fn stop_remote(cfg: &Config) {
     });
 }
 
-/// The env-file name of a rig's proxy key.
-pub(crate) fn key_name(rig: &str) -> String {
-    format!("LITELLM_KEY_{}", rig.to_uppercase().replace('-', "_"))
-}
-
-/// The image a dev seat of `harness` runs in, and its version is read in: omp's own image, which
-/// B-55 builds on dev from `images/puzzle-omp` (B-79), and `puzzle_image` for every other harness.
-fn rig_image<'a>(puzzle_image: &'a str, harness: &str) -> &'a str {
-    if harness == "omp" { remote::RIG_IMAGE } else { puzzle_image }
-}
-
 /// The pass's harness versions (B-46): pi's, omp's and Codex's streams carry no version, so
-/// the pass reads `<harness> --version` in the rig's image once per harness, on the
+/// the pass reads `<harness> --version` in the harness's image once per harness, on the
 /// first row that needs it, and shares the answer with every seat's thread. pi prints
 /// its version on standard error (B-48), so the read takes both streams, and one
 /// that finds a version on neither is a failure.
 type PassVersions = Mutex<HarnessVersions<Box<dyn FnMut(&str) -> Result<String, String> + Send>>>;
 
-fn pass_versions(cfg: &Config) -> PassVersions {
-    let puzzle_image = cfg.puzzle_image.clone();
+fn pass_versions(classes: &Classes) -> PassVersions {
+    let classes = classes.clone();
     Mutex::new(HarnessVersions::new(Box::new(move |harness: &str| {
-        let args = ["run", "--rm", "--network", "none", rig_image(&puzzle_image, harness), harness, "--version"];
+        // A harness's version is read in its image in `[images]` (B-88).
+        let image = classes.image(harness).ok_or_else(|| format!("harness {harness} has no image in [images]"))?;
+        let args = ["run", "--rm", "--network", "none", image, harness, "--version"];
         let out = std::process::Command::new("docker")
             .args(args)
             .stdin(std::process::Stdio::null())
@@ -452,12 +481,12 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
         }
         Err(e) => return Err(e),
     };
-    let lines = lines(cfg, &mut rigs);
+    let lines = lines(cfg, &mut rigs)?;
     for (rig, why) in &lines.refused {
         log(cfg, &format!("{rig} refused: {why}"));
     }
     let open = issues.len() as u64;
-    let versions = pass_versions(cfg);
+    let versions = pass_versions(&lines.classes);
     let remote_used = AtomicBool::new(false);
     let mut failed = Vec::new();
     let mut pending = 0;
@@ -541,8 +570,8 @@ pub fn explainers_pass(cfg: &Config) -> Result<(), String> {
         return Ok(());
     }
     let mut rigs = load_rigs(cfg)?;
-    let lines = lines(cfg, &mut rigs);
-    let versions = pass_versions(cfg);
+    let lines = lines(cfg, &mut rigs)?;
+    let versions = pass_versions(&lines.classes);
     let mut failed = Vec::new();
     let no_remote = AtomicBool::new(false);
     for listed in list_puzzle_issues("open")?.into_iter().chain(list_puzzle_issues("closed")?) {
@@ -565,7 +594,11 @@ struct Seat {
     puzzle: PathBuf,
     run_dir: PathBuf,
     key: String,
-    tokens: u64,
+    /// The seat's limits, its rig's or its role's (B-88).
+    limits: rigs::Limits,
+    /// Its class's name, `""` for an unnamed class, and the image it runs in (B-88).
+    class: String,
+    image: String,
     /// The harness flags built from the seat's prompt layers.
     flags: Vec<String>,
     /// The directory mounted at `/layers` for a Claude Code seat's appended prompt.
@@ -933,11 +966,12 @@ impl Part<'_> {
             .collect()
     }
 
-    /// The runs to start on the part: [`plan_part`] over the seated rigs. A
+    /// The runs to start on the part: [`plan_part_with`] over the seated rigs, each with its own
+    /// runs (B-88). A
     /// rerun limited to named rigs checks them against the earlier suite, so
     /// it never starts the validator.
     fn plan(&self, thread: &PartThread, state: &PartState) -> PartPlan {
-        let mut plan = plan_part(thread, &self.seated(), state, suite_written(&self.suite_dir()));
+        let mut plan = plan_part_with(thread, &self.seated(), state, suite_written(&self.suite_dir()), &|seat| self.rigs.limits(seat).runs);
         if self.named.is_some() {
             plan.validator = false;
         }
@@ -968,20 +1002,19 @@ impl Part<'_> {
         });
     }
 
-    /// Takes out of `plan` each seat whose proxy key has less than $0.50
-    /// left, and records it `budget-out` on the part, so it is never started
+    /// Takes out of `plan` each seat whose proxy key has less left than its
+    /// `min_left_usd` (B-88), and records it `budget-out` on the part, so it is never started
     /// or rerun there (docs/plan.md#controller, B-41). The other seats start
     /// as planned. Says whether any seat was taken out.
     fn skip_budget_out(&self, plan: &mut PartPlan, state: &mut PartState) -> bool {
-        let cfg = self.cfg;
         let mut skipped = Vec::new();
-        if plan.validator && !crate::has_budget(cfg, "LITELLM_KEY_VALIDATOR") {
+        if plan.validator && !self.has_budget(VALIDATOR) {
             plan.validator = false;
             state.validator.budget_out = true;
-            skipped.push("validator".to_string());
+            skipped.push(VALIDATOR.to_string());
         }
         plan.solvers.retain(|s| {
-            if crate::has_budget(cfg, &key_name(&s.rig)) {
+            if self.has_budget(&s.rig) {
                 return true;
             }
             state.rigs.entry(s.rig.clone()).or_default().budget_out = true;
@@ -989,9 +1022,15 @@ impl Part<'_> {
             false
         });
         for seat in &skipped {
-            log(cfg, &format!("{}: {seat} skipped, {}: its key has less than $0.50 left", self.item(), controller::budget::BUDGET_OUT));
+            let min = self.rigs.limits(seat).min_left_usd;
+            log(self.cfg, &format!("{}: {seat} skipped, {}: its key has less than ${min:.2} left", self.item(), controller::budget::BUDGET_OUT));
         }
         !skipped.is_empty()
+    }
+
+    /// Whether the key of the seat `name`, a rig or a role, has its `min_left_usd` left.
+    fn has_budget(&self, name: &str) -> bool {
+        crate::has_budget(self.cfg, &self.rigs.key(name), self.rigs.limits(name).min_left_usd)
     }
 
     /// Once the gate has accepted the part and every seat's run on it has
@@ -1174,7 +1213,6 @@ impl Part<'_> {
     fn round(&self, ctx: &Ctx, seats: &[Seat], gh: &GhCli, state: &mut PartState) -> Result<bool, String> {
         let cfg = self.cfg;
         let suite_dir = self.suite_dir();
-        let limits_wall = Duration::from_secs(num_env("AF_PART_SECONDS", 2700));
         let has_solvers = seats.iter().any(|s| !s.validator);
         // Every solver seat on a part runs with the same recipe; a mismatch is
         // recorded on the part (docs/plan.md#prompt-layers).
@@ -1209,7 +1247,7 @@ impl Part<'_> {
                 s.spawn(move || {
                     let spec = RunSpec {
                         name: seat.name.clone(),
-                        image: rig_image(&cfg.puzzle_image, &seat.rig.harness).into(),
+                        image: seat.image.clone(),
                         rig: seat.rig.clone(),
                         workspace: seat.ws.clone(),
                         puzzle_dir: Some(seat.puzzle.clone()),
@@ -1217,7 +1255,7 @@ impl Part<'_> {
                         proxy_key: seat.key.clone(),
                         proxy_base_url: PROXY_IN_NETWORK.into(),
                     };
-                    let limits = Limits { wall: limits_wall, token_budget: seat.tokens };
+                    let limits = Limits::of(&seat.limits);
                     let rig = seat.rig.name.as_str();
                     let started = Instant::now();
                     let started_at = epoch_seconds();
@@ -1536,6 +1574,7 @@ impl Part<'_> {
                 continue;
             }
             let Some(rig) = self.rigs.rigs.iter().find(|r| r.name == name) else { continue };
+            let class = self.lines.equipped.get(&name).map(|e| e.class_name.clone()).unwrap_or_default();
             let Some((ws, run_dir)) = self.last_workspace(&name) else {
                 log(self.cfg, &format!("{}: {name} agrees on {answer} but has no workspace to push", self.item()));
                 continue;
@@ -1556,7 +1595,9 @@ impl Part<'_> {
                 puzzle: ctx.puzzle.clone(),
                 run_dir,
                 key: String::new(),
-                tokens: 0,
+                limits: self.rigs.limits(&name),
+                class,
+                image: String::new(),
                 flags: Vec::new(),
                 layers_dir: None,
                 recipe: String::new(),
@@ -1643,17 +1684,17 @@ impl Part<'_> {
 
     /// No answer is at the gate and every seat has finished: rerun the rigs
     /// with failing cases with their own, or say once that the part is stuck
-    /// ([`plan_failure_under`]).
+    /// ([`plan_failure_limited`]).
     fn nothing_passed(&self, gh: &GhCli, thread: &PartThread, state: PartState) -> Result<bool, String> {
         let mut next = state;
         next.empty_suite = !suite_has_cases(&self.suite_dir());
-        match plan_failure_under(&mut next, alone_to_the_gate(self.mode), &self.quorum()) {
+        match plan_failure_limited(&mut next, alone_to_the_gate(self.mode), &self.quorum(), &|rig| self.rigs.limits(rig).runs) {
             FailureStep::Idle => Ok(false),
             FailureStep::Stuck(body) => self.stuck(gh, &next, &body).map(|()| false),
             FailureStep::Rerun(mut reruns) => {
                 // A rig whose key is spent is not rerun: it is `budget-out` on the part.
                 reruns.retain(|r| {
-                    if crate::has_budget(self.cfg, &key_name(&r.rig)) {
+                    if self.has_budget(&r.rig) {
                         return true;
                     }
                     if let Some(s) = next.rigs.get_mut(&r.rig) {
@@ -1725,24 +1766,19 @@ impl Part<'_> {
         })
     }
 
-    /// The validator's seat, or `None` without its key.
+    /// The validator's seat, on its role's class and key (B-88), or `None` without its key or with
+    /// its role refused.
     fn validator_seat(&self, ctx: &Ctx, state: &PartState, feedback: &str) -> Result<Option<Seat>, String> {
         let cfg = self.cfg;
-        let key = match cfg.key("LITELLM_KEY_VALIDATOR") {
-            Ok(k) => k,
+        let started = self.lines.validator.clone().and_then(|v| cfg.key(&self.rigs.key(VALIDATOR)).map(|k| (v, k)));
+        let (v, key) = match started {
+            Ok(vk) => vk,
             Err(e) => {
                 log(cfg, &format!("{}: validator not started: {e}", self.item()));
                 return Ok(None);
             }
         };
-        let rig = Rig {
-            name: "validator".into(),
-            harness: "claude-code".into(),
-            model: VALIDATOR_MODEL.into(),
-            provider: "anthropic".into(),
-            effort: None,
-        };
-        let layers = self.layers(Role::Validator, &rig);
+        let layers = self.layers(Role::Validator, &v);
         let ws = ctx.work.join("validator");
         fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
         for f in ["CLAUDE.md", "AGENTS.md"] {
@@ -1750,7 +1786,7 @@ impl Part<'_> {
         }
         let prompt = layers.user_prompt(self.year(), self.issue.day, self.issue.part, feedback);
         let run = state.validator.runs;
-        Ok(Some(self.seat(rig, true, run, ws, &ctx.puzzle_text, &ctx.records, key, cfg.validator_tokens, &prompt, ctx.ts, &layers, &ctx.base)?))
+        Ok(Some(self.seat(&v, true, run, ws, &ctx.puzzle_text, &ctx.records, key, &prompt, ctx.ts, &layers, &ctx.base)?))
     }
 
     /// A solver's seat, or `None` for a rig not in `rigs.toml` or without
@@ -1771,10 +1807,11 @@ impl Part<'_> {
     ) -> Result<Option<Seat>, String> {
         let cfg = self.cfg;
         let (day, part) = (self.issue.day, self.issue.part);
-        let Some(rig) = self.rigs.rigs.iter().find(|r| r.name == name) else { return Ok(None) };
+        let Some(equipped) = self.lines.equipped.get(name) else { return Ok(None) };
+        let rig = &equipped.rig;
         // A rig on BladeRunner14 needs the laptop's key and address, and no proxy key.
         let (key, remote) = match placement(self.rigs.host(name)) {
-            Placement::Dev => match cfg.key(&key_name(name)) {
+            Placement::Dev => match cfg.key(&self.rigs.key(name)) {
                 Ok(k) => (k, None),
                 Err(e) => {
                     log(cfg, &format!("{}: {name} not started: {e}", self.item()));
@@ -1796,7 +1833,7 @@ impl Part<'_> {
         // A two-unit rig (B-71) needs each unit's user prompt and its model's [plan] settings.
         let units = match self.rigs.units(name) {
             None => None,
-            Some(_) => match Units::load(&prompts::roots(&cfg.home), &rig.harness, &rig.model)
+            Some(_) => match Units::load(&prompts::roots(&cfg.home), &rig.harness, &equipped.class.adapter)
                 .and_then(|u| PlanFile::parse(&u.plan).map(|p| (u, p)).map_err(|e| format!("the model's [plan] settings: {e}")))
             {
                 Ok(u) => Some(u),
@@ -1828,14 +1865,14 @@ impl Part<'_> {
         // is recorded as (B-78).
         let roots = prompts::roots(&cfg.home);
         let layers = match line {
-            Some(l) => match graph_run::record_layers(&roots, l, &self.layers(Role::Solver, rig).hashes.recipe) {
+            Some(l) => match graph_run::record_layers(&roots, l, &self.layers(Role::Solver, equipped).hashes.recipe) {
                 Ok(layers) => layers,
                 Err(e) => {
                     log(cfg, &format!("{}: {name} not started: {e}", self.item()));
                     return Ok(None);
                 }
             },
-            None => self.layers(Role::Solver, rig),
+            None => self.layers(Role::Solver, equipped),
         };
         // A two-unit seat's units find their halves of the recipe in their layers.
         let layers = match (&units, line) {
@@ -1876,7 +1913,7 @@ impl Part<'_> {
             None => layers.user_prompt(self.year(), day, part, feedback.trim()),
         };
         let run = state.rigs.get(name).map_or(1, |s| s.runs);
-        let seat = self.seat(rig.clone(), false, run, ws, &ctx.puzzle, &ctx.records, key, cfg.solver_tokens, &prompt, ctx.ts, &layers, &base)?;
+        let seat = self.seat(equipped, false, run, ws, &ctx.puzzle, &ctx.records, key, &prompt, ctx.ts, &layers, &base)?;
         let plan = units.map(|(u, settings)| PlanUnit {
             prompt: prompts::render_user(&u.plan_template, self.year(), day, part, feedback.trim()),
             plan_recipe: u.plan_recipe,
@@ -1963,22 +2000,23 @@ impl Part<'_> {
         Ok((controller::part1_newest(&holding, &records, day, &rigs), controller::part1_base(&holding, &records, day, &rigs, rig)))
     }
 
+    /// A seat of the rig or role `e`, within its limits, in its class's image.
     #[allow(clippy::too_many_arguments)]
     fn seat(
         &self,
-        rig: Rig,
+        e: &Equipped,
         validator: bool,
         run: u32,
         ws: PathBuf,
         puzzle: &Path,
         records: &Path,
         key: String,
-        tokens: u64,
         prompt: &str,
         ts: u64,
         layers: &Layers,
         base: &str,
     ) -> Result<Seat, String> {
+        let rig = e.rig.clone();
         let run_dir = records.join(&rig.name);
         fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
         fs::write(run_dir.join(controller::runner::PROMPT_FILE), prompt).map_err(|e| e.to_string())?;
@@ -1986,6 +2024,7 @@ impl Part<'_> {
         let (flags, layers_dir) = layer_files(&run_dir, layers)?;
         let name = format!("af-{}-{}-r{run}-{ts}", self.slug(), rig.name);
         Ok(Seat {
+            limits: self.rigs.limits(&rig.name),
             rig,
             validator,
             run,
@@ -1994,7 +2033,8 @@ impl Part<'_> {
             puzzle: puzzle.to_path_buf(),
             run_dir,
             key,
-            tokens,
+            class: e.class_name.clone(),
+            image: e.class.image.clone(),
             flags,
             layers_dir,
             recipe: layers.hashes.recipe.clone(),
@@ -2015,15 +2055,16 @@ impl Part<'_> {
         })
     }
 
-    /// The seat's prompt layers from `prompts/` in the working directory or
-    /// under `$AF_HOME`, with the built-in contract and template for a layer
-    /// that is absent from both (docs/plan.md#prompt-layers).
-    fn layers(&self, role: Role, rig: &Rig) -> Layers {
+    /// The seat's prompt layers for the harness and model adapter of its class `e`, from
+    /// `prompts/` in the working directory or under `$AF_HOME`, with the built-in contract and
+    /// template for a layer that is absent from both (docs/plan.md#prompt-layers).
+    fn layers(&self, role: Role, e: &Equipped) -> Layers {
         let fallbacks = match role {
             Role::Solver => Fallbacks { recipe: CONTRACT, user_template: SOLVER_TEMPLATE },
             Role::Validator => Fallbacks { recipe: VALIDATOR_CONTRACT, user_template: VALIDATOR_TEMPLATE },
         };
-        Layers::load(&prompts::roots(&self.cfg.home), role, &rig.harness, &rig.model, fallbacks)
+        // The model adapter is the class's, by default the model's own (B-88).
+        Layers::load(&prompts::roots(&self.cfg.home), role, &e.rig.harness, &e.class.adapter, fallbacks)
     }
 
     /// The puzzle's year: a dry run's own, else the event's.
@@ -2070,10 +2111,10 @@ impl Part<'_> {
         };
         // The binary runs on the real input even with an empty suite, since
         // two rigs that agree on it go to the gate by consensus.
-        let limit = Duration::from_secs(num_env("AF_SOLUTION_SECONDS", SOLUTION_LIMIT.as_secs()));
+        let limit = Duration::from_secs(seat.limits.solution_seconds);
         let started = Instant::now();
         let (report, answer, failed, took) =
-            run_suite_timed(&self.cfg.puzzle_toolchain_image, &binary, &suite, limit, SOLUTION_MEMORY_MB, Some(input))
+            run_suite_timed(&self.cfg.puzzle_toolchain_image, &binary, &suite, limit, seat.limits.solution_memory_mb, Some(input))
                 .map_err(|e| e.to_string())?;
         // The solution runtime is the binary's run on the real input.
         if let Some(took) = took
@@ -2303,6 +2344,7 @@ impl Part<'_> {
                 log(cfg, &format!("{}: {} harness version not read: {f}", self.item(), rig.name));
             }
         }
+        record.class = seat.class.clone();
         record.answer = answer.map(str::to_string);
         record.failed_attempts = u64::from(seat.run.saturating_sub(1));
         record.build_seconds = time("build_seconds").unwrap_or(0.0);
@@ -2383,7 +2425,7 @@ impl Session for NodeSessions<'_, '_> {
         let node = run.node;
         let dir = graph_run::node_dir(&self.seat.run_dir, run.visit, &node.id);
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let layers = Layers::for_op(self.roots, &node.op, &node.harness, &node.model)?;
+        let layers = Layers::for_op(self.roots, &node.op, &node.harness, node.adapter())?;
         for f in ["CLAUDE.md", "AGENTS.md"] {
             fs::write(self.seat.ws.join(f), &layers.recipe).map_err(|e| e.to_string())?;
         }
@@ -2393,7 +2435,7 @@ impl Session for NodeSessions<'_, '_> {
         let (flags, layers_dir) = layer_files(&dir, &layers)?;
         DockerRunner::for_run(&dir)
             .with_layers(flags, layers_dir)
-            .run_observed(&node_run_spec(self.spec, run, &self.part.cfg.puzzle_image), &run.limits, &mut *self.on_line)
+            .run_observed(&node_run_spec(self.spec, run), &run.limits, &mut *self.on_line)
             .map_err(|e| e.to_string())
     }
 }
@@ -2410,10 +2452,10 @@ fn node_version(versions: &PassVersions, harness: &str, stream: &str, dockerfile
 }
 
 /// A graph node's container (B-78, B-79): the seat's, with the node's harness, model and name,
-/// in the image of the node's own harness. The seat's image is its `record_as` node's, which in
-/// a line that mixes omp with another harness is the wrong one for some of its nodes.
-fn node_run_spec(seat: &RunSpec, run: &NodeRun<'_>, puzzle_image: &str) -> RunSpec {
-    RunSpec { image: rig_image(puzzle_image, &run.node.harness).to_string(), ..graph_run::node_spec(seat, run) }
+/// in the image of the node's own class (B-88). The seat's image is its `record_as` node's, which
+/// in a line that mixes classes is the wrong one for some of its nodes.
+fn node_run_spec(seat: &RunSpec, run: &NodeRun<'_>) -> RunSpec {
+    RunSpec { image: run.node.image.clone(), ..graph_run::node_spec(seat, run) }
 }
 
 /// A seat of line G's harness version: the one `af-remote versions` read in the laptop's rig image
@@ -2554,10 +2596,6 @@ fn status_word(r: &Result<RunResult, String>) -> String {
         Ok(run) => format!("{:?}", run.status),
         Err(e) => format!("failed: {e}"),
     }
-}
-
-fn num_env(k: &str, d: u64) -> u64 {
-    std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
 }
 
 fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
@@ -2795,12 +2833,15 @@ mod tests {
 
     #[test]
     fn a_graph_node_runs_in_its_own_harness_image_whatever_the_seat_records() {
-        let node = |harness: &str| factory_core::graph::Node {
+        let node = |harness: &str, image: &str| factory_core::graph::Node {
             id: "B2".into(),
             op: "build".into(),
+            class: String::new(),
             harness: harness.into(),
             model: "m".into(),
             provider: "litellm".into(),
+            adapter: "m".into(),
+            image: image.into(),
         };
         let seat = |image: &str| RunSpec {
             name: "af-day-05-part-1-i12-rig-b-r1-7".into(),
@@ -2813,12 +2854,12 @@ mod tests {
             proxy_base_url: "http://litellm:4000".into(),
         };
         let limits = Limits { wall: Duration::from_secs(60), token_budget: 1 };
-        let (codex, omp) = (node("codex"), node("omp"));
+        let (codex, omp) = (node("codex", "af-puzzle:stage0"), node("omp", remote::RIG_IMAGE));
         let run = |n| NodeRun { visit: 0, node: n, feedback: String::new(), limits };
-        let reviewer = node_run_spec(&seat(remote::RIG_IMAGE), &run(&codex), "af-puzzle:stage0");
+        let reviewer = node_run_spec(&seat(remote::RIG_IMAGE), &run(&codex));
         assert_eq!(reviewer.image, "af-puzzle:stage0", "a codex node on a seat recorded as omp");
         assert_eq!(reviewer.rig.harness, "codex");
-        let builder = node_run_spec(&seat("af-puzzle:stage0"), &run(&omp), "af-puzzle:stage0");
+        let builder = node_run_spec(&seat("af-puzzle:stage0"), &run(&omp));
         assert_eq!(builder.image, remote::RIG_IMAGE, "an omp node on a seat recorded as another harness");
         assert_eq!(builder.name, "af-day-05-part-1-i12-rig-b-r1-7-1b2");
     }
@@ -2980,11 +3021,6 @@ mod tests {
         let text = format!("{VALIDATOR_CONTRACT}{}", validator_prompt(5, 1)).to_lowercase();
         assert!(text.contains("states the answer") && text.contains("intermediate"));
         assert!(!text.contains("infer"), "{text}");
-    }
-
-    #[test]
-    fn keys_are_named_from_the_rig() {
-        assert_eq!(key_name("rig-a"), "LITELLM_KEY_RIG_A");
     }
 
     #[test]

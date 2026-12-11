@@ -4,7 +4,8 @@
 //! - [`activity`]: the Control Tower's activity table.
 //! - [`thread`]: the build and puzzle issue bodies and the result and verdict comments,
 //!   parsed as data-diode allow lists.
-//! - [`rigs`]: the rig config, `config/rigs.toml`.
+//! - [`rigs`]: the rig config, `config/rigs.toml`: limits, rigs and roles.
+//! - [`classes`]: the rig classes, `config/classes.toml`, each rig's type.
 //! - [`graph`]: a line's graph, `config/graphs/<name>.toml`, and the check it must pass.
 //! - [`record`]: the run record's JSONL row, the run directory, the JSONL file
 //!   and the scoreboard.
@@ -13,6 +14,7 @@
 //! - [`mutants`]: the mutation report's rule and format, shared by the controller and the gate.
 
 pub mod activity;
+pub mod classes;
 pub mod error;
 pub mod floor;
 pub mod graph;

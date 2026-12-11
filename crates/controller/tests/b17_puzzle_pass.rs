@@ -13,7 +13,7 @@
 //! Environment of the program: `HOME` (holds `.gitconfig` and
 //! `.config/agent-factory/env` with `LITELLM_KEY_<NAME>` for every rig, `<NAME>` the rig name
 //! upper-cased with `-` as `_`, and `LITELLM_KEY_VALIDATOR`), `AF_HOME` (state, logs, run
-//! records, the `STOP` file), `AF_SOLVER_TOKENS` (a run's token budget, as in B-05's program).
+//! records, the `STOP` file). A run's token budget is `tokens` in `[limits]` of `config/rigs.toml`.
 //! The rig list is `config/rigs.toml`, found in the program's working directory (the repo root
 //! here) or at `$AF_HOME/config/rigs.toml`; both exist in these tests.
 //!
@@ -697,7 +697,10 @@ fn a_run_over_its_token_budget_is_stopped_and_the_others_carry_on() {
     w.puzzle_issue();
     fs::write(w.fake.join("hang.key-rig-b"), "").unwrap();
     let started = Instant::now();
-    w.run_ok(&[("AF_SOLVER_TOKENS", "100")]);
+    let path = w.af.join("config/rigs.toml");
+    let rigs = fs::read_to_string(&path).unwrap().replacen("rigs = {", "limits = { tokens = 100 },\n  rigs = {", 1);
+    fs::write(&path, rigs).unwrap();
+    w.run_ok(&[]);
     assert!(started.elapsed() < Duration::from_secs(100), "the runaway run was not stopped");
     let name = w
         .log("docker.log")
