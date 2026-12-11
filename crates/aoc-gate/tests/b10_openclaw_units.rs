@@ -180,12 +180,17 @@ fn services_are_oneshot_with_an_exec_start_and_do_not_use_the_seed() {
     let services = units("service");
     assert!(!services.is_empty(), "systemd/ holds no services");
     for s in &services {
-        assert!(s.values("Type").iter().any(|v| v == "oneshot"), "{} is not Type=oneshot", s.name);
         let exec = s.values("ExecStart");
         assert!(!exec.is_empty(), "{} has no ExecStart", s.name);
-        for e in exec {
+        for e in &exec {
             assert!(!e.contains("seed/"), "{} still runs the seed: {e}", s.name);
         }
+        // A template unit such as af-line@.service (B-84) runs a line's runner for as long as the
+        // line is up, so only the plain units are one pass each.
+        if s.name.contains('@') {
+            continue;
+        }
+        assert!(s.values("Type").iter().any(|v| v == "oneshot"), "{} is not Type=oneshot", s.name);
     }
 }
 

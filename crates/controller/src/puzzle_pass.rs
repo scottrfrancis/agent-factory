@@ -63,6 +63,13 @@
 //! names of the retired hold file, `$AF_HOME/HOLD`, into the lines' controls and
 //! renames it `HOLD.migrated`. A rerun limited to named lines seats them even
 //! when held.
+//!
+//! A rig whose line runs on its own runner (`runner = "line"`, B-84, ADR-0021)
+//! gets no seat on any part, and no explainer waits for it. Its line's backlog is
+//! filled from each open rerun issue that names it, once, with an item rendered
+//! from `HEAD` of the factory checkout `$AF_HOME/agent-factory`
+//! ([`controller::fill::fill_rerun`]), and after the puzzle pass the consumers
+//! drain every line's results on reruns ([`consumers`]).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -74,7 +81,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use acceptance::Suite;
-use controller::fill::{mode_of, rerun_rigs};
+use controller::fill::{fill_rerun, mode_of, rerun_rigs};
 use controller::github::GhCli;
 use controller::graph_run::{self, GraphRecord, LineGraph, NO_ROUTE, NodeRun, Session};
 use controller::prompts::{self, Fallbacks, Hashes, Layers, Role};
@@ -92,11 +99,13 @@ use controller::{
     post_stuck, puzzle_result, rerun_feedback, run_suite_timed, solve_branch, to_comment_under,
 };
 use factory_core::classes::Classes;
+use factory_core::graph::line_letter;
 use factory_core::{PuzzleIssue, ResultComment, Rig, RigConfig, rigs};
 use serde_json::{Value, json};
 
 use crate::{Config, DockerCargo, NETWORK, PROXY_IN_NETWORK, append, git, log, now, sh};
 
+mod consumers;
 mod explain;
 
 pub(crate) use explain::running_explainer;
@@ -446,7 +455,7 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
     let open = issues.len() as u64;
     let versions = pass_versions(&lines.classes);
     let remote_used = AtomicBool::new(false);
-    let mut failed = Vec::new();
+    let mut failed = fill_lines(cfg, &rigs, &issues);
     let mut pending = 0;
     for listed in issues {
         if !may_start_run(&cfg.home) {
@@ -484,7 +493,40 @@ pub fn pass(cfg: &Config) -> Result<(), String> {
         log(cfg, &format!("closed puzzle issues: {e}"));
         failed.push(e);
     }
+    if let Err(e) = consumers::drain(cfg, &rigs, &lines, &versions) {
+        log(cfg, &format!("lines' results: {e}"));
+        failed.push(e);
+    }
     if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+}
+
+/// Fills the backlog of each line a runner drains (`runner = "line"`, B-84) from the open rerun
+/// issues that name it, with [`fill_rerun`]: part 1 issues first, each part in issue order, so a
+/// part 2 starts after its day's newest part 1 item. Returns why any issue was not filled.
+fn fill_lines(cfg: &Config, rigs: &RigConfig, issues: &[Listed]) -> Vec<String> {
+    let letters: Vec<char> = rigs.rigs.iter().filter(|r| rigs.runner(&r.name).is_some()).filter_map(|r| line_letter(&r.name)).collect();
+    if letters.is_empty() {
+        return Vec::new();
+    }
+    // An issue the pass ignores, and logs, is not filled either.
+    let mut parts: Vec<(PuzzleIssue, &Listed)> = issues
+        .iter()
+        .filter(|l| rerun_rigs(&l.labels).is_ok())
+        .filter_map(|l| PuzzleIssue::parse_marked(&l.author, &l.body).ok().map(|(issue, _)| (issue, l)))
+        .collect();
+    parts.sort_by_key(|(issue, l)| (issue.part, l.number));
+    let mut failed = Vec::new();
+    for (issue, listed) in parts {
+        match fill_rerun(&cfg.home, listed.number, &issue, &listed.labels, &letters) {
+            Ok(added) if added.is_empty() => {}
+            Ok(added) => log(cfg, &format!("puzzle issue #{}: added {} to the lines' backlogs", listed.number, added.join(", "))),
+            Err(e) => {
+                log(cfg, &format!("puzzle issue #{}: lines' backlogs not filled: {e}", listed.number));
+                failed.push(e);
+            }
+        }
+    }
+    failed
 }
 
 /// Puts every rig's crate of each closed, accepted part on `main`, and
@@ -581,6 +623,43 @@ struct Seat {
     graph: Option<GraphSeat>,
     /// Why the seat does not run, as its verdict: a rerun's part 2 with `no part 1` (B-78).
     not_run: Option<&'static str>,
+    /// For a line's item, the fields its row adds to the pass's (B-84): `item`, `queued_at`,
+    /// `runner_version`, `pin` and `end`.
+    item: Option<serde_json::Map<String, Value>>,
+}
+
+impl Seat {
+    /// A solver seat of `rig` that starts no run, for the push and the row of a run that has
+    /// already ended: its crate in `ws` and its run's files in `run_dir`, its solve branch based
+    /// on `base`.
+    fn ended(rig: Rig, run: u32, ws: PathBuf, run_dir: PathBuf, base: String, limits: rigs::Limits, class: String) -> Seat {
+        Seat {
+            rig,
+            validator: false,
+            run,
+            name: String::new(),
+            ws,
+            puzzle: PathBuf::new(),
+            run_dir,
+            key: String::new(),
+            limits,
+            class,
+            image: String::new(),
+            flags: Vec::new(),
+            layers_dir: None,
+            recipe: String::new(),
+            base,
+            remote: None,
+            appended: None,
+            thinking: None,
+            server: None,
+            omp: None,
+            plan: None,
+            graph: None,
+            not_run: None,
+            item: None,
+        }
+    }
 }
 
 /// What a graph seat walks (B-78): its line's graph, the node it starts at, the graph's first or
@@ -792,19 +871,7 @@ impl Part<'_> {
     fn go(&self) -> Result<bool, String> {
         let cfg = self.cfg;
         let gh = GhCli::new(DATA_REPO).with_log(cfg.home.join("logs/controller.log"));
-        let comments = gh.comments(self.number).map_err(|e| e.to_string())?;
-        let thread = PartThread::read(self.issue.part, &comments);
-        let _ = self.part1.set(self.day_part1_answers(&gh)?);
-        let bounds = thread.bounds_with(self.part1_answers());
-        let suite_dir = self.suite_dir();
-        fs::create_dir_all(&suite_dir).map_err(|e| e.to_string())?;
-        write_atomic(&suite_dir.join("bounds.toml"), &bounds.render())?;
-        if self.named.is_some() {
-            let (day, part) = (self.issue.day, self.issue.part);
-            if let Some((from, n)) = take_earlier_suite(&cfg.home.join("suites"), &suite_dir, day, part, self.number)? {
-                log(cfg, &format!("{}: suite of {n} cases from {}", self.item(), from.display()));
-            }
-        }
+        let thread = self.read_thread(&gh)?;
 
         let mut state = PartState::from_json(&fs::read_to_string(self.state_path()).unwrap_or_default());
         let mut plan = self.plan(&thread, &state);
@@ -857,8 +924,29 @@ impl Part<'_> {
         self.round(&ctx, &seats, &gh, &mut state)
     }
 
+    /// Reads the part's thread, and writes the bounds it sets in the part's suite directory, where
+    /// a rerun limited to named lines also takes its newest earlier suite (B-56), as every check
+    /// on the part reads them.
+    fn read_thread(&self, gh: &GhCli) -> Result<PartThread, String> {
+        let comments = gh.comments(self.number).map_err(|e| e.to_string())?;
+        let thread = PartThread::read(self.issue.part, &comments);
+        let _ = self.part1.set(self.day_part1_answers(gh)?);
+        let bounds = thread.bounds_with(self.part1_answers());
+        let suite_dir = self.suite_dir();
+        fs::create_dir_all(&suite_dir).map_err(|e| e.to_string())?;
+        write_atomic(&suite_dir.join("bounds.toml"), &bounds.render())?;
+        if self.named.is_some() {
+            let (day, part) = (self.issue.day, self.issue.part);
+            if let Some((from, n)) = take_earlier_suite(&self.cfg.home.join("suites"), &suite_dir, day, part, self.number)? {
+                log(self.cfg, &format!("{}: suite of {n} cases from {}", self.item(), from.display()));
+            }
+        }
+        Ok(thread)
+    }
+
     /// The rigs the part seats: every rig in `rigs.toml`, or only those a
-    /// rerun's `rig:` labels name, but a line whose graph the pass refused (B-78).
+    /// rerun's `rig:` labels name, but a line whose graph the pass refused (B-78)
+    /// and a line its own runner drains (B-84).
     fn seated(&self) -> Vec<String> {
         self.rigs
             .rigs
@@ -866,6 +954,7 @@ impl Part<'_> {
             .map(|r| r.name.clone())
             .filter(|name| self.named.as_ref().is_none_or(|named| named.contains(name)))
             .filter(|name| !self.lines.refused.contains_key(name))
+            .filter(|name| self.rigs.runner(name).is_none())
             .collect()
     }
 
@@ -1081,9 +1170,7 @@ impl Part<'_> {
         fs::create_dir_all(&records).map_err(|e| e.to_string())?;
 
         // The data repo at main: the committed input, and the base of every branch.
-        let data = work.join("data");
-        sh("git", &["clone", "-q", &format!("git@github.com:{DATA_REPO}.git"), &data.display().to_string()], None)?;
-        let base = git(&data, &["rev-parse", "HEAD"])?;
+        let (data, base) = clone_data(&work)?;
         let input = read_regular(&data.join(&self.issue.input))?;
 
         // The puzzle as the rigs see it, read-only: the solvers get the
@@ -1483,30 +1570,10 @@ impl Part<'_> {
                     continue;
                 }
             };
+            let run = state.rigs.get(&name).map_or(1, |s| s.runs);
             let seat = Seat {
-                rig: rig.clone(),
-                validator: false,
-                run: state.rigs.get(&name).map_or(1, |s| s.runs),
-                name: String::new(),
-                ws,
                 puzzle: ctx.puzzle.clone(),
-                run_dir,
-                key: String::new(),
-                limits: self.rigs.limits(&name),
-                class,
-                image: String::new(),
-                flags: Vec::new(),
-                layers_dir: None,
-                recipe: String::new(),
-                base,
-                remote: None,
-                appended: None,
-                thinking: None,
-                server: None,
-                omp: None,
-                plan: None,
-                graph: None,
-                not_run: None,
+                ..Seat::ended(rig.clone(), run, ws, run_dir, base, self.rigs.limits(&name), class)
             };
             let failed = examples_failed(&state.rigs.get(&name).map(|s| s.failed.clone()).unwrap_or_default());
             let verdict = match self.comment_consensus(&seat, None, ctx, gh, &answer, &failed) {
@@ -1937,6 +2004,7 @@ impl Part<'_> {
             plan: None,
             graph: None,
             not_run: None,
+            item: None,
         })
     }
 
@@ -1967,7 +2035,21 @@ impl Part<'_> {
         ctx: &Ctx,
         gh: &GhCli,
     ) -> Result<Checked, String> {
-        let (data, base, input) = (&ctx.data, seat.base.as_str(), ctx.input.as_str());
+        let (mut out, lone) = self.inspect(seat, run, &ctx.input)?;
+        let Some(lone) = lone else { return Ok(out) };
+        let (path, pushed, _) = lone_path(lone.has_cases);
+        let commit = self.push(seat, &ctx.data, &lone.branch, Some(&lone.answer), run, pushed, Some(path), &[])?;
+        out.verdict = self.comment_lone(gh, &seat.rig.name, &seat.base, &lone, &commit)?;
+        out.gate_path = Some(path);
+        Ok(out)
+    }
+
+    /// Builds a solver's crate in the toolchain container and runs its binary on the suite and
+    /// the real `input` in the acceptance container, within the seat's limits. The check's
+    /// verdict says what it found; an answer that goes to the gate on its own, only on a rerun
+    /// (B-59), comes back as a [`Lone`], to be pushed and commented.
+    fn inspect(&self, seat: &Seat, run: Option<&RunResult>, input: &str) -> Result<(Checked, Option<Lone>), String> {
+        let base = seat.base.as_str();
         let mut out = Checked { run: run.cloned(), ..Checked::default() };
         let cargo = DockerCargo {
             ws: &seat.ws,
@@ -1981,17 +2063,17 @@ impl Part<'_> {
         }
         if !built {
             out.verdict = "build-failed".into();
-            return Ok(out);
+            return Ok((out, None));
         }
         let Some(binary) = release_binary(&seat.ws.join("target/release")) else {
             out.verdict = "no single binary in target/release".into();
-            return Ok(out);
+            return Ok((out, None));
         };
         let suite = match Suite::load(&self.suite_dir()) {
             Ok(s) => s,
             Err(e) => {
                 out.verdict = format!("suite unreadable: {e}");
-                return Ok(out);
+                return Ok((out, None));
             }
         };
         // The binary runs on the real input even with an empty suite, since
@@ -2027,27 +2109,29 @@ impl Part<'_> {
             } else {
                 failed_suite(&report)
             };
-            return Ok(out);
+            return Ok((out, None));
         };
         // A placeholder commit only asks whether every other field fits its
         // pattern before anything is pushed.
         let branch = solve_branch(self.issue.day, self.issue.part, &seat.rig.name, self.number, seat.run);
         if puzzle_result(&report, &seat.rig.name, self.issue.part, &branch, base, base, &answer).is_none() {
             out.verdict = "answer does not fit the result format".into();
-            return Ok(out);
+            return Ok((out, None));
         }
-        let (name, pushed, said) = lone_path(!suite.cases.is_empty());
-        let path = GatePath { name, failed: &[] };
-        let commit = self.push(seat, data, &branch, Some(&answer), run, pushed, Some(path.name), path.failed)?;
-        let comment = puzzle_result(&report, &seat.rig.name, self.issue.part, &branch, base, &commit, &answer)
+        Ok((out, Some(Lone { branch, answer, has_cases: !suite.cases.is_empty() })))
+    }
+
+    /// Comments `rig`'s lone answer, pushed as `commit` on its branch from `base`, on the issue in
+    /// the result-comment format the gate reads, and returns the check's verdict for it.
+    fn comment_lone(&self, gh: &GhCli, rig: &str, base: &str, lone: &Lone, commit: &str) -> Result<String, String> {
+        let (_, _, said) = lone_path(lone.has_cases);
+        let comment = result_comment(rig, self.issue.part, &lone.branch, base, commit, &lone.answer)
             .ok_or("the result comment does not round-trip")?;
         let posted = post_result_with_retry(gh, self.number, &comment, &mut std::thread::sleep).map_err(|e| e.to_string())?;
-        out.gate_path = Some(path.name);
-        out.verdict = match posted {
-            Posted::New => format!("{said}; commented {commit} on {branch}"),
+        Ok(match posted {
+            Posted::New => format!("{said}; commented {commit} on {}", lone.branch),
             Posted::AlreadyThere => format!("{said}; {commit} already commented"),
-        };
-        Ok(out)
+        })
     }
 
     /// Commits the rig's crate, its record and its run directory on `branch`
@@ -2166,6 +2250,9 @@ impl Part<'_> {
                 m.extend(PlanFacts::read(&seat.ws).row_fields(self.issue.part));
             }
         }
+        if let (Value::Object(m), Some(item)) = (&mut row, &seat.item) {
+            m.extend(item.clone());
+        }
         row
     }
 
@@ -2276,6 +2363,15 @@ impl Part<'_> {
     }
 }
 
+/// The data repo cloned at `main` into `work/data`, and the commit it is at, the base of a solve
+/// branch.
+fn clone_data(work: &Path) -> Result<(PathBuf, String), String> {
+    let data = work.join("data");
+    sh("git", &["clone", "-q", &format!("git@github.com:{DATA_REPO}.git"), &data.display().to_string()], None)?;
+    let base = git(&data, &["rev-parse", "HEAD"])?;
+    Ok((data, base))
+}
+
 /// The harness flags of a seat's `layers`, and the directory under `run_dir` that holds the file a
 /// Claude Code seat appends to its system prompt, mounted read-only beside the workspace, never
 /// inside it; `None` for another harness, or with nothing to append.
@@ -2383,6 +2479,14 @@ fn remote_fields(row: &mut Value, f: &RemoteFacts) {
 struct GatePath<'a> {
     name: &'static str,
     failed: &'a [String],
+}
+
+/// An answer a rerun sends to the gate on its own (B-59): its run's solve branch, the answer, and
+/// whether the suite it passed has a case, which says how it goes ([`lone_path`]).
+struct Lone {
+    branch: String,
+    answer: String,
+    has_cases: bool,
 }
 
 /// What checking one solver run found: the verdict for the record, the

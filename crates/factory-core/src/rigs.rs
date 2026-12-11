@@ -49,6 +49,8 @@ use crate::thread::is_rig_name;
 pub const UNITS_HOST: &str = "bladerunner";
 /// The one value `units` may take (B-71).
 pub const UNITS: [&str; 2] = ["plan", "build"];
+/// The one value `runner` may take: the rig's line runs on its own runner (B-84).
+pub const LINE_RUNNER: &str = "line";
 /// The roles `[roles]` may name.
 pub const ROLE_NAMES: [&str; 2] = ["validator", "explainer"];
 
@@ -105,6 +107,8 @@ pub struct RigConfig {
     pub classes: BTreeMap<String, String>,
     /// The proxy key of each rig that names its own, by rig name.
     pub keys: BTreeMap<String, String>,
+    /// The runner of each rig whose line runs on its own, by rig name (B-84).
+    pub runners: BTreeMap<String, String>,
     /// The roles, by name.
     pub roles: BTreeMap<String, Role>,
     /// `[limits]` as the file sets it.
@@ -146,6 +150,8 @@ struct Table {
     units: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runner: Option<String>,
     #[serde(flatten)]
     rest: toml::Table,
 }
@@ -270,6 +276,7 @@ impl RigConfig {
             graphs: BTreeMap::new(),
             classes: BTreeMap::new(),
             keys: BTreeMap::new(),
+            runners: BTreeMap::new(),
             roles: BTreeMap::new(),
             limits: file.limits.checked("[limits]")?,
             rig_limits: BTreeMap::new(),
@@ -294,6 +301,12 @@ impl RigConfig {
                 return Err(bad(format!("rig {name:?}: key {key:?} is not the name of a variable of the env file")));
             }
             self.keys.insert(name.clone(), key.clone());
+        }
+        if let Some(runner) = t.runner.take() {
+            if runner != LINE_RUNNER {
+                return Err(bad(format!("rig {name:?}: runner {runner:?} is not {LINE_RUNNER:?}")));
+            }
+            self.runners.insert(name.clone(), runner);
         }
         self.rig_limits.insert(name.clone(), limits);
         let rig = match (&t.graph, &t.class) {
@@ -376,6 +389,12 @@ impl RigConfig {
         self.units.get(rig).map(Vec::as_slice)
     }
 
+    /// The runner of `rig`'s line, `Some("line")` when its own runner drains it (B-84); `None`
+    /// for a rig the pass runs, or one the config does not hold.
+    pub fn runner(&self, rig: &str) -> Option<&str> {
+        self.runners.get(rig).map(String::as_str)
+    }
+
     /// The role `name`, when `[roles]` names it.
     pub fn role(&self, name: &str) -> Option<&Role> {
         self.roles.get(name)
@@ -453,6 +472,7 @@ impl RigConfig {
             host: self.hosts.get(&r.name).cloned(),
             units: self.units.get(&r.name).cloned(),
             key: self.keys.get(&r.name).cloned(),
+            runner: self.runners.get(&r.name).cloned(),
             rest: self.rig_limits.get(&r.name).map(LimitSet::table).unwrap_or_default(),
         }
     }

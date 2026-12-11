@@ -18,6 +18,11 @@
 //! running Strategy checks, which kills the container on dev or ends the `ssh` session to the
 //! laptop.
 //!
+//! A part 2 item with `start = "after"` starts from the crate its `after` item left,
+//! `runs/<after>/crate/`, copied into its own crate before its first node, and the node's starting
+//! files over it (B-84). With no `after`, or no `Cargo.toml` at the root of that crate, it ends
+//! `no part 1` without running.
+//!
 //! Keys stay put: from dev's env file the runner reads only the proxy key a dev node names in
 //! `key_env`, which must be a proxy key's variable, and for a laptop node `AF_REMOTE_KEY` and
 //! `AF_REMOTE_HOST`, each when the node runs.
@@ -50,6 +55,10 @@ pub const PROXY_KEY_PREFIX: &str = "LITELLM_KEY_";
 pub const LAYERS_FILE: &str = "layers.json";
 /// An item run directory's crate, the nodes' workspace, left for the check consumer.
 pub const CRATE_DIR: &str = "crate";
+/// An item's `start` when it starts from its `after` item's crate.
+pub const START_AFTER: &str = "after";
+/// The prefix of a pinned runner's file name, `af-line-<SHA>` (2.10).
+pub const PINNED_PREFIX: &str = "af-line-";
 /// The bundle's members the runner reads.
 const NODES_DIR: &str = "nodes";
 const PUZZLE_DIR: &str = "puzzle";
@@ -108,6 +117,16 @@ pub fn env_value(path: &Path, name: &str) -> Result<Option<String>, String> {
         .filter(|(k, _)| k.trim() == name)
         .map(|(_, v)| v.trim().trim_matches('"').trim_matches('\'').to_string())
         .last())
+}
+
+/// The version of the runner at `exe`, its path resolved through links: the `<SHA>` of a file
+/// named `af-line-<SHA>`, 4 to 40 lowercase hex digits, as `controller line <L> pin SHA` installs
+/// it. A runner named otherwise has none, and matches no pin.
+pub fn version_of(exe: &Path) -> Option<String> {
+    let resolved = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let sha = resolved.file_name()?.to_str()?.strip_prefix(PINNED_PREFIX)?;
+    let hex = (4..=40).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    hex.then(|| sha.to_string())
 }
 
 /// The hashes of an item's layers, by name (2.2): every regular file under `nodes/<node>/` but
@@ -208,6 +227,33 @@ impl Outcome {
     }
 }
 
+/// Where an item's crate starts (2.2's `start`): from its nodes' own files, or from the crate its
+/// `after` item left, or nowhere, for a part 2 whose part 1 left no crate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Start {
+    Fresh,
+    After(PathBuf),
+    NoPart1,
+}
+
+impl Start {
+    /// Lays the crate the item starts from into `crate_dir`, its build output in `target/` aside.
+    fn lay(&self, crate_dir: &Path) -> Result<(), String> {
+        let Start::After(from) = self else { return Ok(()) };
+        let copy = || -> std::io::Result<()> {
+            fs::create_dir_all(crate_dir)?;
+            for e in fs::read_dir(from)? {
+                let e = e?;
+                if e.file_name() != "target" {
+                    copy_tree(&e.path(), &crate_dir.join(e.file_name()))?;
+                }
+            }
+            Ok(())
+        };
+        copy().map_err(|e| format!("{}: {e}", from.display()))
+    }
+}
+
 /// What an item's nodes share while they run: the item, its bundle, its run directory and
 /// crate, its start, and the stop flag a reset or `SIGTERM` sets.
 struct ItemRun<'a> {
@@ -299,6 +345,18 @@ impl LineRunner {
         }
     }
 
+    /// Where `item`'s crate starts: from its nodes' own files, or for an item with `start =
+    /// "after"` from the crate its `after` item left, `runs/<after>/crate/`, which must hold a
+    /// `Cargo.toml` at its root.
+    fn start(&self, item: &Item) -> Start {
+        if item.start != START_AFTER {
+            return Start::Fresh;
+        }
+        let from = self.handle.dir().join(RUNS_DIR).join(&item.after).join(CRATE_DIR);
+        let manifest = fs::symlink_metadata(from.join("Cargo.toml")).is_ok_and(|m| m.is_file());
+        if item.after.is_empty() || item.after.starts_with('.') || item.after.contains('/') || !manifest { Start::NoPart1 } else { Start::After(from) }
+    }
+
     /// Ends the item `current.json` names when it has no result: a runner killed mid-item left
     /// it. Its line's labelled containers are killed, and its result is `interrupted`.
     fn recover(&self) -> Result<(), Error> {
@@ -336,7 +394,10 @@ impl LineRunner {
         // A reset appended before this point never aborts the item (2.6).
         let mark = self.handle.ops()?.len();
         self.set_current(item, &first, shown)?;
+        let start = self.start(item);
         let outcome = match nodes.and_then(|n| layer_hashes(&bundle.join(NODES_DIR)).map(|l| (n, l))) {
+            // A part 2 with no part 1 crate to start from never runs, and leaves no run directory.
+            _ if start == Start::NoPart1 => Outcome::ended(End::NoPart1, format!("{:?} left no crate", item.after)),
             Err(e) => Outcome::ended(End::Dropout(Dropout::RigNotStarted.reason().into()), e),
             Ok((nodes, layers)) => {
                 // The handle checks the item's id as it writes, before the run directory is used.
@@ -348,12 +409,14 @@ impl LineRunner {
                     .chain(item.pin.layers.keys())
                     .filter(|k| layers.get(*k) != item.pin.layers.get(*k))
                     .collect();
-                if differ.is_empty() {
-                    let crate_dir = run.join(CRATE_DIR);
+                let crate_dir = run.join(CRATE_DIR);
+                if !differ.is_empty() {
+                    Outcome::ended(End::PinMismatch, format!("layers differ from the pin: {differ:?}"))
+                } else if let Err(e) = start.lay(&crate_dir) {
+                    Outcome::ended(End::Dropout(Dropout::RigNotStarted.reason().into()), e)
+                } else {
                     let at = ItemRun { item, bundle, run, crate_dir, started, stop: Arc::new(AtomicBool::new(false)) };
                     self.run_nodes(&at, &nodes, mark, term, shown)?
-                } else {
-                    Outcome::ended(End::PinMismatch, format!("layers differ from the pin: {differ:?}"))
                 }
             }
         };

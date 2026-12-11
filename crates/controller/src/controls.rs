@@ -357,7 +357,7 @@ fn read_issue(number: u64) -> Result<(PuzzleIssue, Vec<String>), String> {
 
 /// What an item of `issue` needs of it, as run `run` of `mode` from an empty start with no
 /// feedback.
-fn issue_facts(number: u64, issue: &PuzzleIssue, mode: &str, input: Vec<u8>, run: u32) -> IssueFacts {
+pub(crate) fn issue_facts(number: u64, issue: &PuzzleIssue, mode: &str, input: Vec<u8>, run: u32) -> IssueFacts {
     IssueFacts {
         number,
         year: issue.dry_run_year().unwrap_or(EVENT_YEAR),
@@ -376,12 +376,12 @@ fn issue_facts(number: u64, issue: &PuzzleIssue, mode: &str, input: Vec<u8>, run
 
 /// A clone of the data repo at `main` in a temporary directory, removed when it drops, for the
 /// inputs, as the pass clones it.
-struct DataClone {
+pub(crate) struct DataClone {
     dir: PathBuf,
 }
 
 impl DataClone {
-    fn new() -> Result<DataClone, String> {
+    pub(crate) fn new() -> Result<DataClone, String> {
         let clone = DataClone { dir: scratch_dir("data") };
         let url = format!("git@github.com:{DATA_REPO}.git");
         let out = std::process::Command::new("git")
@@ -396,7 +396,7 @@ impl DataClone {
     }
 
     /// The input at `rel` in the clone, a regular file.
-    fn input(&self, rel: &str) -> Result<Vec<u8>, String> {
+    pub(crate) fn input(&self, rel: &str) -> Result<Vec<u8>, String> {
         read_regular(&self.dir.join(rel)).map(String::into_bytes)
     }
 }
@@ -408,7 +408,7 @@ impl Drop for DataClone {
 }
 
 /// Now, as an item's `added_at` holds it.
-fn now() -> String {
+pub(crate) fn now() -> String {
     utc_rfc3339(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()))
 }
 
