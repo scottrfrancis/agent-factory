@@ -26,14 +26,17 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::Error;
-use crate::runner::{Limits, PROMPT_FILE, RunResult, RunSpec, RunStatus, Runner, STDERR_FILE, STREAM_FILE, check_limits};
+use crate::runner::{
+    Limits, PROMPT_FILE, RunResult, RunSpec, RunStatus, Runner, STDERR_FILE, STREAM_FILE, check_limits, stop_set,
+};
 use crate::stream::StreamReader;
 use crate::tar;
 
@@ -724,6 +727,8 @@ pub struct RemoteRunner {
     omp: Option<Value>,
     /// A two-unit seat's plan unit (B-71).
     plan: Option<PlanUnit>,
+    /// Set from outside to end the session, as a line's reset or a `SIGTERM` does (B-82).
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl RemoteRunner {
@@ -736,7 +741,16 @@ impl RemoteRunner {
             server: None,
             omp: None,
             plan: None,
+            stop: None,
         }
+    }
+
+    /// The same runner, ending the session once `stop` is set, as at a limit: `af-remote` kills
+    /// the rig's container, the runner collects the workspace, and the run is
+    /// [`RunStatus::Stopped`].
+    pub fn with_stop(mut self, stop: Arc<AtomicBool>) -> Self {
+        self.stop = Some(stop);
+        self
     }
 
     /// The same runner for a two-unit seat, with its plan unit (B-71); `None` keeps one unit.
@@ -914,8 +928,9 @@ impl RemoteRunner {
             if exited.is_some_and(|(_, at)| at.elapsed() >= DRAIN) {
                 break;
             }
+            let stopped = || stop_set(&self.stop).then_some(RunStatus::Stopped);
             if exited.is_none()
-                && let Some(stop) = check_limits(limits, started.elapsed(), reader.counters.tokens)
+                && let Some(stop) = check_limits(limits, started.elapsed(), reader.counters.tokens).or_else(stopped)
             {
                 status = stop;
                 let _ = child.kill();
