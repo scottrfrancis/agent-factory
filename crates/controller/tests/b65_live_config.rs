@@ -1,6 +1,7 @@
 //! Acceptance tests for B-65, the live configuration check (docs/plan.md#line-g-on-bladerunner14).
 //! The tests read fixture copies of `config/rigs.toml` (`crates/<crate>/tests/fixtures/`), so a
-//! change to the live file breaks no test but these.
+//! change to the live file breaks no test but these. Since B-88 the live rigs and graph nodes
+//! name classes in `config/classes.toml`, so both tests resolve them before checking.
 //!
 //! * `the_live_rigs_file_parses_names_each_rig_once_and_each_model_has_an_adapter` is the check
 //!   the spec names. It may pass on the base commit: the live file is sound today. It is kept
@@ -18,6 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use factory_core::RigConfig;
+use factory_core::classes::Classes;
 use factory_core::graph::Graph;
 
 fn root() -> PathBuf {
@@ -29,7 +31,23 @@ fn live_graph(cfg: &RigConfig, rig: &str) -> Option<Graph> {
     let name = cfg.graph(rig)?;
     let path = root().join("config/graphs").join(format!("{name}.toml"));
     let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    Some(Graph::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+    let mut g = Graph::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    g.resolve(&classes()).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    Some(g)
+}
+
+/// The live classes, `config/classes.toml` (B-88).
+fn classes() -> Classes {
+    let text = fs::read_to_string(root().join("config/classes.toml")).expect("config/classes.toml");
+    Classes::parse(&text).unwrap_or_else(|e| panic!("config/classes.toml does not parse: {e}"))
+}
+
+/// The live rigs, each class rig resolved against the live classes (B-88).
+fn live_config(text: &str) -> RigConfig {
+    let mut cfg = RigConfig::parse(text).unwrap_or_else(|e| panic!("config/rigs.toml does not parse: {e}"));
+    let refused = cfg.resolve(&classes());
+    assert!(refused.is_empty(), "rigs refused: {refused:?}");
+    cfg
 }
 
 /// The models a live rig runs: its own, or each of its graph's nodes'.
@@ -50,7 +68,7 @@ fn live() -> String {
 #[test]
 fn the_live_rigs_file_parses_names_each_rig_once_and_each_model_has_an_adapter() {
     let text = live();
-    let cfg = RigConfig::parse(&text).unwrap_or_else(|e| panic!("config/rigs.toml does not parse: {e}"));
+    let cfg = live_config(&text);
     assert!(!cfg.rigs.is_empty());
     let mut seen = BTreeSet::new();
     for r in &cfg.rigs {
@@ -67,7 +85,7 @@ fn the_live_rigs_file_parses_names_each_rig_once_and_each_model_has_an_adapter()
         let adapter = root().join("prompts/model").join(format!("{}.md", r.model));
         assert!(adapter.is_file(), "rig {} runs model {}, which has no {}", r.name, r.model, adapter.display());
     }
-    let value: toml::Value = text.trim().parse().expect("the live file is one TOML value");
+    let value: toml::Table = text.parse().expect("the live file is TOML");
     assert_eq!(value["rigs"].as_table().map(|t| t.len()), Some(cfg.rigs.len()), "every rig of the file is a rig");
 }
 
@@ -114,7 +132,7 @@ fn check_tables(model: &str, t: &toml::Table) {
 #[test]
 fn every_server_table_in_the_live_model_files_is_valid_and_the_line_g_models_hold_one() {
     let text = live();
-    let cfg = RigConfig::parse(&text).unwrap();
+    let cfg = live_config(&text);
     let models = live_models(&cfg);
     assert!(!models.contains(""), "every live rig, and every node of a live graph, names a model");
     for m in &models {
