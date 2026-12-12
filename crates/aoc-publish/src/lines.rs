@@ -26,9 +26,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_shipped_file_names_every_line_a_to_h() {
+    fn the_shipped_file_names_every_line_a_to_i() {
         let text = include_str!("../../../config/publish.toml");
-        assert_eq!(parse_lines(text).unwrap(), ["rig-a", "rig-b", "rig-c", "rig-d", "rig-e", "rig-f", "rig-g", "rig-h"]);
+        assert_eq!(parse_lines(text).unwrap(), ["rig-a", "rig-b", "rig-c", "rig-d", "rig-e", "rig-f", "rig-g", "rig-h", "rig-i"]);
     }
 
     #[test]

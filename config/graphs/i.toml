@@ -1,0 +1,20 @@
+# Line I: line B's graph with Codex in place of omp (Scott, 2026-12-11; ADR-0024).
+# The planner and builder are line B's models, Opus 5.5 and Haiku 5.5, on Codex; the reviewer is
+# line B's, Codex on dev-ai's workhorse. Each node names a rig class in config/classes.toml (B-88).
+nodes = [
+  { id = "I1", op = "plan",   class = "codex-opus",      provider = "litellm" },
+  { id = "I2", op = "build",  class = "codex-haiku",     provider = "litellm" },
+  { id = "I3", op = "review", class = "codex-workhorse", provider = "litellm" },
+]
+edges = [
+  { from = "I1", to = "I2", keep = ["PLAN.md", "TESTS.md"] },
+  # A build that follows a review goes to inspection; the first build goes to review.
+  { from = "I2", to = "inspect", keep = "all", when = { file = "REVIEW.md", exists = true } },
+  { from = "I2", to = "I3", keep = "all" },
+  { from = "I3", to = "I2", keep = ["REVIEW.md"], max = 1,
+    when = { file = "REVIEW.md", first_line = "verdict: changes" },
+    feedback = "A reviewer read your build against PLAN.md and wrote REVIEW.md in /work. Address each finding there, then stop." },
+  { from = "I3", to = "inspect", keep = ["REVIEW.md"] },
+]
+rework_from = "I2"
+rework_keep = ["PLAN.md", "TESTS.md"]
