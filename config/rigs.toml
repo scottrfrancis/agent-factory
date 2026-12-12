@@ -21,6 +21,7 @@ rig-d = { class = "claude-code-coder", provider = "litellm" }
 rig-e = { class = "pi-kimi", provider = "litellm" }
 rig-f = { class = "codex-glm", provider = "litellm" }
 rig-g = { class = "omp-qwen-mtp", provider = "llama", host = "bladerunner", runner = "line" }
+rig-h = { class = "claude-code-qwen-mtp", provider = "llama", host = "bladerunner" }
 
 # The rigs in the roles the factory fixes. The explainer's class must run Claude Code until B-90.
 [roles]
