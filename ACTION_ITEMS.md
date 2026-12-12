@@ -4,15 +4,17 @@ Open items for building and running the factory. Each id is stable and is the `i
 
 ## Open / Active
 
-#### AI-015 · open · since 2026-11-29
-Owner: Scott. Due: 2026-12-18.
-Decide whether CodeAF joins in week 4 or after the event as a local rig: `codeaf senior-dev` on `workhorse`, against pi on the same model. If so, approve a half-day spike on dev.local first, with the five pass checks in blogs research note 06. Its telemetry and update check go off by environment variable, and its web tools cannot be switched off, so the rig network alone blocks them. See the plan's Rigs section.
-
-#### AI-019 · open · since 2026-12-04
-Owner: Scott. Due: 2026-12-18.
-Decide how the proxy's per-rig budgets renew. The LiteLLM keys' budgets (rig-a $90, rig-b $40, validator $40, rig-c $1) have no `budget_duration`, so they are lifetime caps that never reset, while ADR-0003 sets the cap per Anthropic billing cycle, which renews on the 18th. Either give each key a duration that resets with the cycle, or keep lifetime caps and say so in ADR-0003. tokometer's fleet report shows each cycle's spend by key against the $200 credit.
+_None._
 
 ## Done
+
+#### AI-015 · dropped · since 2026-11-29
+Owner: Scott. Closed 2026-12-12.
+Decide whether CodeAF joins in week 4 or after the event as a local rig: `codeaf senior-dev` on `workhorse`, against pi on the same model. AoC 2026 ended at day 12 (ADR-0025), with no week 4, and Scott dropped the item: "we didn't get to them".
+
+#### AI-019 · dropped · since 2026-12-04
+Owner: Scott. Closed 2026-12-12.
+Decide how the proxy's per-rig budgets renew. The LiteLLM keys kept lifetime caps with no `budget_duration` through the event, which ended at day 12 (ADR-0025), and Scott dropped the item: "we didn't get to them".
 
 #### AI-012 · done · since 2026-11-26
 Owner: Scott. Closed 2026-12-05.
