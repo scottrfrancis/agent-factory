@@ -1,3 +1,3 @@
 # The lines whose code and design files aoc-publish copies to the public repo (B-60, B-67). Scott,
-# 2026-12-06: rigs A to F; 2026-12-07: every line, G included (ADR-0016); H from 2026-12-11 (ADR-0023).
-lines = ["rig-a", "rig-b", "rig-c", "rig-d", "rig-e", "rig-f", "rig-g", "rig-h"]
+# 2026-12-06: rigs A to F; 2026-12-07: every line, G included (ADR-0016); H and I from 2026-12-11 (ADR-0023, ADR-0024).
+lines = ["rig-a", "rig-b", "rig-c", "rig-d", "rig-e", "rig-f", "rig-g", "rig-h", "rig-i"]
