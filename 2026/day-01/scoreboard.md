@@ -16,5 +16,15 @@ Each line's newest run on each part. A run is right when its answer is the one A
 | rig-e | 2 | rerun | right | 38 | 11710 | 4875 | $0.14 |
 | rig-f | 1 | rerun | right | 92 | 344917 | 8435 | $0.15 |
 | rig-f | 2 | rerun | right | 77 | 384297 | 11594 | $0.18 |
-| rig-g | 1 | rerun | right | 181 | 11909 | 3896 | $0.00 |
-| rig-g | 2 | rerun | right | 238 | 16279 | 4390 | $0.00 |
+
+## Withheld lines
+
+- none
+
+## Redactions
+
+- [answer]: 66
+- [puzzle example removed]: 2
+- [input removed]: 0
+- [puzzle text removed]: 0
+- [answer] in records.jsonl: 0
