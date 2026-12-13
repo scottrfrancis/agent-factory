@@ -99,9 +99,13 @@ const FIXED_ARGS: [&str; 15] = [
 pub const OWNED_FLAGS: [&str; 5] = ["--model", "-m", "--host", "--port", "--api-key"];
 /// What every `env` name of a llama seat starts with.
 pub const ENV_PREFIX: &str = "LLAMA_ARG_";
-/// The tools a seat may give omp: the default list and `eval`, whose browser has no route out of
-/// `af-g`.
-pub const OMP_TOOL_CHOICES: [&str; 8] = ["read", "edit", "write", "bash", "grep", "glob", "todo", "eval"];
+/// The tools a seat may give omp: the default list, `eval`, whose browser has no route out of
+/// `af-g`, and omp 19.1.1's other default tools (B-102). Two of its defaults stay out:
+/// `web_search` needs the network, which the rig does not have, and `ask` needs a person at the
+/// keyboard.
+pub const OMP_TOOL_CHOICES: [&str; 14] = [
+    "read", "edit", "write", "bash", "grep", "glob", "todo", "eval", "find", "task", "wait", "lsp", "ast_edit", "debug",
+];
 /// The sections of omp's overlay a seat may set.
 pub const OVERLAY_SECTIONS: [&str; 2] = ["edit", "compaction"];
 /// The model container's labels: the hash of its settings, and its kind.
@@ -1890,7 +1894,7 @@ mod tests {
         for tool in ["read", "edit", "write", "bash", "grep", "glob", "todo", "eval"] {
             assert!(OmpSettings::parse(&json!({ "tools": [tool] })).is_ok(), "{tool}");
         }
-        for tool in ["web_search", "task", "bogus", "fetch", "READ", ""] {
+        for tool in ["web_search", "ask", "bogus", "fetch", "READ", ""] {
             omp_refused(json!({ "tools": ["read", tool] }), &format!("{tool:?}"));
         }
         omp_refused(json!({ "tools": [] }), "tools");
@@ -1926,7 +1930,7 @@ mod tests {
         assert_eq!(s.omp.max_tokens, Some(5));
         assert_eq!(s.file, file);
         assert!(Seat::from_file(SeatFile { server: Some(json!({ "kind": "x" })), ..seat_file("high") }).is_err());
-        assert!(Seat::from_file(SeatFile { omp: Some(json!({ "tools": ["task"] })), ..seat_file("high") }).is_err());
+        assert!(Seat::from_file(SeatFile { omp: Some(json!({ "tools": ["ask"] })), ..seat_file("high") }).is_err());
         assert_eq!(seat("high").server, None);
     }
 
