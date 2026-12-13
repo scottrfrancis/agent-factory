@@ -65,7 +65,7 @@ Which code is which. Generic parts would serve a factory that builds anything; A
 | `prompts/recipe/`, `prompts/user/` | Mixed | The recipe and user prompts: plan, build and review are general, and the text names the puzzle |
 | `openclaw/`, `images/puzzle/` | AoC | The hasami jobs, and the rig image with the puzzles' vendored crates |
 
-The factory is built for its author's hosts: dev.local runs the controller and the metering proxy, hasami runs intake and the gate under OpenClaw, and a laptop serves a local model. To run it elsewhere, expect to replace the host names, the proxy's setup and the gate, which talks to Advent of Code. A guide to running the smallest factory on one host is in progress.
+The factory is built for its author's hosts: dev.local runs the controller and the metering proxy, hasami runs intake and the gate under OpenClaw, and a laptop serves a local model. To run it elsewhere, expect to replace the host names, the proxy's setup and the gate, which talks to Advent of Code. A guide to running the smallest factory on one host is in progress. For a line that builds features rather than solving puzzles, [`config/examples/feature/`](config/examples/feature/) holds a sample graph, spec to acceptance tests to build to review, with its prompts and a note on what needs code before it runs end to end.
 
 ## Layout
 

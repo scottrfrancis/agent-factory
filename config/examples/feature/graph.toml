@@ -1,0 +1,27 @@
+# An example line for feature work: spec, acceptance tests, build, review, then inspection
+# (2026-12-13). It shows the graph format of ADR-0020 with ops of its own; see README.md beside it for
+# what runs today and what needs code before it runs end to end. To try it, copy this file to
+# config/graphs/feature.toml and the prompts under prompts/ into the repository's prompts/.
+#
+# A person approves SPEC.md between F1 and F2. The controller has no node that waits for a person, so
+# the acceptance recipe refuses a spec whose first line is not `status: approved`, which ends the run
+# at F2 until someone approves the spec and starts it again.
+nodes = [
+  { id = "F1", op = "spec",       class = "claude-code-opus",      provider = "anthropic" },
+  { id = "F2", op = "acceptance", class = "claude-code-sonnet",    provider = "anthropic" },
+  { id = "F3", op = "build",      class = "claude-code-coder",     provider = "litellm" },
+  { id = "F4", op = "review",     class = "claude-code-workhorse", provider = "litellm" },
+]
+edges = [
+  { from = "F1", to = "F2", keep = ["SPEC.md"] },
+  { from = "F2", to = "F3", keep = "all" },
+  # A build that follows a review goes to inspection; the first build goes to review.
+  { from = "F3", to = "inspect", keep = "all", when = { file = "REVIEW.md", exists = true } },
+  { from = "F3", to = "F4", keep = "all" },
+  { from = "F4", to = "F3", keep = ["REVIEW.md"], max = 1,
+    when = { file = "REVIEW.md", first_line = "verdict: changes" },
+    feedback = "A reviewer read your change against SPEC.md and ACCEPTANCE.md and wrote REVIEW.md in /work. Address each finding there, then stop." },
+  { from = "F4", to = "inspect", keep = ["REVIEW.md"] },
+]
+rework_from = "F3"
+rework_keep = ["SPEC.md", "ACCEPTANCE.md"]
