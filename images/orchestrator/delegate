@@ -1,0 +1,36 @@
+#!/bin/sh
+# delegate SPEC_FILE: hands one coding task to the factory's local worker, the laptop's Qwen under
+# line H's class, and prints what came back (B-103). It writes the spec and a snapshot of /work into
+# the spool, waits for the runner on dev, then prints the run's status, its record, the worker's test
+# report and the path of the patch, saved under /work/.delegate/ and not applied.
+set -eu
+[ $# -eq 1 ] && [ -f "$1" ] || { echo "usage: delegate SPEC_FILE" >&2; exit 2; }
+SPOOL=${DELEGATE_SPOOL:-/spool}
+WORK=${DELEGATE_WORK:-/work}
+WAIT=${DELEGATE_WAIT_SECONDS:-10800}
+id="d$(date +%s)-$$"
+in="$SPOOL/in/$id"
+out="$SPOOL/out/$id"
+mkdir -p "$in"
+cp "$1" "$in/spec.md"
+tar -C "$WORK" --exclude=./target --exclude=./.delegate -cf "$in/work.tar" .
+: > "$in/READY"
+echo "delegate: request $id sent to the worker; waiting (up to $WAIT s)" >&2
+t=0
+while [ ! -e "$out/DONE" ]; do
+  sleep 15
+  t=$((t + 15))
+  if [ "$t" -ge "$WAIT" ]; then echo "delegate: no answer for $id after $WAIT s" >&2; exit 1; fi
+done
+echo "status: $(cat "$out/status")"
+if [ -f "$out/record.json" ]; then echo "record: $(cat "$out/record.json")"; fi
+if [ -f "$out/tests.txt" ]; then echo "tests:"; cat "$out/tests.txt"; fi
+mkdir -p "$WORK/.delegate"
+if [ -s "$out/diff.patch" ]; then
+  cp "$out/diff.patch" "$WORK/.delegate/$id.patch"
+  echo "patch: $WORK/.delegate/$id.patch"
+  (cd "$WORK" && git apply --stat ".delegate/$id.patch") || true
+else
+  echo "patch: none, the worker changed nothing"
+fi
+case "$(cat "$out/status")" in done*) exit 0 ;; *) exit 1 ;; esac
