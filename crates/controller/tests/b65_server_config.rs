@@ -651,9 +651,9 @@ fn a_tools_list_replaces_the_default_on_omps_command_line() {
 }
 
 #[test]
-fn a_tools_list_naming_web_search_or_task_or_any_other_tool_is_refused() {
+fn a_tools_list_naming_web_search_or_ask_or_any_other_tool_is_refused() {
     accepted("tools-ok", None, Some(json!({ "tools": ["read", "edit"] })));
-    for (i, (tool, extra)) in [("web_search", "read"), ("task", "read"), ("bogus", "bash"), ("fetch", "edit")].into_iter().enumerate() {
+    for (i, (tool, extra)) in [("web_search", "read"), ("ask", "read"), ("bogus", "bash"), ("fetch", "edit")].into_iter().enumerate() {
         refused(&format!("tool-{i}"), None, Some(json!({ "tools": [extra, tool] })), tool);
     }
 }

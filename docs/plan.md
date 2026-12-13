@@ -477,6 +477,8 @@ B-102 lets a laptop seat name omp's other default tools (Scott, 2026-12-13). The
 
 The tools a seat's `omp.tools` may name gain `find`, `task`, `wait`, `lsp`, `ast_edit` and `debug`, so a seat may name fourteen. `af-remote` still refuses any other name, `web_search` and `ask` included.
 
+A seat that names `task` lets omp start subagents, so the rule that a line is a single agent holds only for seats that leave `task` out, as line G's and dev's default list does. Two of B-65's tests change by hand in B-102's PR, in a marked commit: `b65_server_config.rs` refused `task` as an unknown tool and now refuses `ask` in its place, and `b65_live_config.rs` checks each live adapter's tools against the fourteen.
+
 Tests for B-102 cover a seat naming all fourteen tools, accepted and started with `--tools` and the fourteen names in the seat's order; each of the six new names accepted alone; and `web_search`, `ask` and an unknown name each refused.
 
 ### Validator
