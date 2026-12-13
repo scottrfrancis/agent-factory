@@ -34,3 +34,5 @@ claude-code-qwen-mtp = { harness = "claude-code", model = "qwen3.6-35b-a3b-mtp" 
 # changed, run off the scorecard as reruns.
 omp-qwen-mtp-v1 = { harness = "omp", model = "qwen3.6-35b-a3b-mtp", adapter = "qwen3.6-35b-a3b-mtp-v1" }
 omp-qwen-mtp-tools3 = { harness = "omp", model = "qwen3.6-35b-a3b-mtp", adapter = "qwen3.6-35b-a3b-mtp-tools3" }
+omp-qwen-mtp-sysprompt = { harness = "omp", model = "qwen3.6-35b-a3b-mtp", adapter = "qwen3.6-35b-a3b-mtp-sysprompt" }
+omp-qwen-mtp-full = { harness = "omp", model = "qwen3.6-35b-a3b-mtp", adapter = "qwen3.6-35b-a3b-mtp-full" }

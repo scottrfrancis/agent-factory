@@ -12,5 +12,8 @@ USER root
 ADD --checksum=sha256:04e9490f9394da6d6804474cc2e41eb3d18f8e26215df4b34bdd4ad4c0d8a401 \
     https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}/omp-linux-x64 /usr/local/bin/omp
 RUN chmod 755 /usr/local/bin/omp
+# rust-analyzer for omp's language server, which a class turns on with `lsp = true` (B-101); line G
+# keeps it off. Added 2026-12-13 for the laptop test's full-featured arm.
+RUN rustup component add rust-analyzer && rust-analyzer --version
 USER rig
 RUN omp --version
