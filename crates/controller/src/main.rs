@@ -21,6 +21,9 @@
 //! whole configuration there the same way: the rig classes, the rigs, the roles,
 //! the limits and every graph (B-88, ADR-0022).
 //!
+//! `controller delegate SPOOL` serves the orchestrator test's delegation requests in the spool
+//! with line H's worker on the laptop, one at a time, and exits when none is left (B-103).
+//!
 //! The rigs, roles, limits and images are configuration (B-88): a pass started
 //! with one of the variables that set them before B-88 stops, and says which.
 
@@ -708,6 +711,28 @@ fn check_config() -> ExitCode {
     report("check-config", controller::equipment::check(Path::new(".")))
 }
 
+/// `controller delegate SPOOL` (B-103): serves the requests in the spool on `$AF_HOME`, with the
+/// laptop's key and address from the env file, and prints each id served with its status word on
+/// standard error, which reaches the journal under systemd.
+fn delegate(spool: &str) -> ExitCode {
+    let made = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| "HOME is not set".to_string()).and_then(|home_dir| {
+        let env_file = home_dir.join(".config/agent-factory/env");
+        controller::delegate::Delegate::from_env(PathBuf::from(spool), af_home()?, env_file, |k| std::env::var(k).ok())
+    });
+    match made.and_then(|d| d.serve()) {
+        Ok(served) => {
+            for (id, word) in served {
+                eprintln!("controller delegate: {id} {word}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("controller delegate: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Prints a check's lines, each passing one on standard output and each failing one on standard
 /// error, and exits 0 only when the check could run and every line passed.
 fn report(command: &str, lines: Result<Vec<Result<String, String>>, String>) -> ExitCode {
@@ -763,9 +788,10 @@ fn main() -> ExitCode {
         ["mutants-weekly"] => true,
         ["check-graphs"] => return check_graphs(),
         ["check-config"] => return check_config(),
+        ["delegate", spool] => return delegate(spool),
         [first, ..] if controller::controls::COMMANDS.contains(&first) => return controls(&args),
         _ => {
-            eprintln!("usage: controller [mutants-weekly | check-graphs | check-config]\n{}", controller::controls::USAGE);
+            eprintln!("usage: controller [mutants-weekly | check-graphs | check-config | delegate SPOOL]\n{}", controller::controls::USAGE);
             return ExitCode::from(2);
         }
     };

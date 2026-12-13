@@ -33,11 +33,16 @@
 //! Each line drains its own backlog in a process of its own, `af-line` (B-82, ADR-0021):
 //! [`line_runner`] runs each item's nodes with the Docker and remote runners, acts on resets,
 //! stops and pins, and writes only through the line's runner handle.
+//!
+//! The orchestrator test delegates feature work to line H's worker (B-103): [`delegate`] serves
+//! its requests from a spool, running each on the laptop with the remote runner and writing back
+//! only a diff, a test report and a record.
 
 pub mod af_remote;
 pub mod budget;
 pub mod build;
 pub mod controls;
+pub mod delegate;
 pub mod detached;
 pub mod equipment;
 pub mod error;
