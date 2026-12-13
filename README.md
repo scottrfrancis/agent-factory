@@ -74,6 +74,7 @@ The factory is built for its author's hosts: dev.local runs the controller and t
 | [`docs/floor.md`](docs/floor.md) | The factory floor: hosts, lines, one run and the vocabulary |
 | [`docs/plan.md`](docs/plan.md) | The build plan |
 | [`docs/decisions/`](docs/decisions/) | Architecture decision records |
+| [`docs/build-loop.md`](docs/build-loop.md) | How the factory's later components were built: the validator and solver subagent prompts each build used |
 | [`ACTION_ITEMS.md`](ACTION_ITEMS.md) | Open items |
 | [`CLAUDE.md`](CLAUDE.md) | Instructions for agents working in this repo |
 | `session-logs/` | Session logs and handoffs |
