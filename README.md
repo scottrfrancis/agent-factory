@@ -34,6 +34,17 @@ Each line's runs, time, tokens and cost: [`2026/scoreboard.md`](2026/scoreboard.
 3. When two lines agree on an answer inside the bounds, dev comments it on the issue. hasami rebuilds and runs it in its own container, submits it, and comments AoC's verdict. A rejection becomes a new bound and a rerun.
 4. Each accepted part ends with a merged PR in the data repo, and each day ends with a PR in the public repo of every line's code, its redacted design files and a scoreboard. Every run leaves a record of time, tokens, cost and verdict.
 
+## Build your own
+
+The factory's shape is in configuration and code you can read and copy:
+
+- A line is a graph of sessions in a TOML file ([ADR-0020](docs/decisions/ADR-0020-lines-are-graphs-in-configuration.md)). [`config/graphs/`](config/graphs/) holds the graph lines.
+- A rig class is a harness and a model with their setup ([ADR-0022](docs/decisions/ADR-0022-rig-classes-and-roles-in-configuration.md)). [`config/classes.toml`](config/classes.toml) holds the classes, and [`config/rigs.toml`](config/rigs.toml) the rigs, roles and limits.
+- [`docs/floor.md`](docs/floor.md) describes the floor, its lines and one run.
+- [`crates/controller`](crates/controller/) is the controller that seats the rigs and runs the graphs.
+
+The factory is built for its author's hosts: dev.local runs the controller and the metering proxy, hasami runs intake and the gate under OpenClaw, and a laptop serves a local model. To run it elsewhere, expect to replace the host names, the proxy's setup and the gate, which talks to Advent of Code. A guide to running the smallest factory on one host is in progress.
+
 ## Layout
 
 | Path | Contents |
@@ -52,7 +63,9 @@ Each line's runs, time, tokens and cost: [`2026/scoreboard.md`](2026/scoreboard.
 
 ## Status
 
-The factory has solved AoC 2026 since 2026-12-01. Lines A to F solve each part on the floor, with lines C and D taking turns on the local coder model ([ADR-0018](docs/decisions/ADR-0018-lines-c-and-d-alternate-on-coder.md)); the resting line reruns the day's parts once the floor is done. Line G runs only as evals ([ADR-0017](docs/decisions/ADR-0017-line-g-leaves-the-floor.md)). The factory built its first components through its own issue loop ([ADR-0011](docs/decisions/ADR-0011-factory-builds-itself.md)), and later builds run in a Claude Code session ([ADR-0013](docs/decisions/ADR-0013-builds-on-studio-subagents.md)). Puzzle text, inputs and answers stay in the private `agent-factory-data` repo ([ADR-0008](docs/decisions/ADR-0008-public-code-private-data.md)).
+AoC 2026 ran from December 1 to 12, and the event is over ([ADR-0025](docs/decisions/ADR-0025-the-event-ends-at-day-12-and-the-last-star-stays-unearned.md)). AoC accepted 23 of the 24 parts: both parts of days 1 to 11 and part 1 of day 12. Day 12's part 2 is AoC's closing star, a button rather than a puzzle, and it stays unearned, since pressing it would be a person's act and not the factory's. Nine lines, A to I, took part over the event, each a rig or a graph of rigs. Each finished day is published in [`2026/`](2026/) with every line's code, its redacted design files, run records without answers and a scoreboard, and the scorecard above covers all twelve days.
+
+The factory built its first components through its own issue loop ([ADR-0011](docs/decisions/ADR-0011-factory-builds-itself.md)), and later builds run in a Claude Code session ([ADR-0013](docs/decisions/ADR-0013-builds-on-studio-subagents.md)). Puzzle text, inputs and answers stay in the private `agent-factory-data` repo ([ADR-0008](docs/decisions/ADR-0008-public-code-private-data.md)). Since the event, the factory runs experiments on the laptop's local model, outside the scorecard.
 
 ## License
 
