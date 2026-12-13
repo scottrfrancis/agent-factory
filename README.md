@@ -5,21 +5,22 @@ A small software factory that solves Advent of Code 2026 puzzles with several ag
 ## Results
 
 <!-- scorecard:start -->
-Through day 11, AoC accepted 22 of 22 parts; each cell holds the parts a line got right of the parts it ran.
+Through day 12, AoC accepted 23 of 24 parts; each cell holds the parts a line got right of the parts it ran.
 
-| Day | rig-a | rig-b | rig-c | rig-d | rig-e | rig-f | rig-g | rig-h |
-| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| [1](2026/day-01/scoreboard.md) | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| [2](2026/day-02/scoreboard.md) | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| [3](2026/day-03/scoreboard.md) | 2/2 | 2/2 | 1/2 | 2/2 | 1/1 | 2/2 | 2/2 | 2/2 |
-| [4](2026/day-04/scoreboard.md) | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 1/1 |
-| [5](2026/day-05/scoreboard.md) | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| [6](2026/day-06/scoreboard.md) | 2/2 | 2/2 | 2/2 | 1/2 | 1/1 | 1/1 | 1/1 | 2/2 |
-| [7](2026/day-07/scoreboard.md) | 2/2 | 2/2 | 1/2 | 1/2 | 2/2 | 2/2 | 0/2 | - |
-| [8](2026/day-08/scoreboard.md) | 2/2 | 2/2 | 1/2 | 2/2 | 2/2 | 2/2 | 2/2 | - |
-| [9](2026/day-09/scoreboard.md) | 2/2 | 2/2 | 1/2 | 2/2 | 2/2 | 2/2 | 1/1 | - |
-| [10](2026/day-10/scoreboard.md) | 2/2 | 2/2 | - | 2/2 | 1/2 | 1/2 | 1/1 | - |
-| [11](2026/day-11/scoreboard.md) | 2/2 | 2/2 | 2/2 | 1/2 | 2/2 | 2/2 | 2/2 | - |
+| Day | rig-a | rig-b | rig-c | rig-d | rig-e | rig-f | rig-g | rig-h | rig-i |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| [1](2026/day-01/scoreboard.md) | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| [2](2026/day-02/scoreboard.md) | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 1/1 |
+| [3](2026/day-03/scoreboard.md) | 2/2 | 2/2 | 1/2 | 2/2 | 1/1 | 2/2 | 2/2 | 2/2 | 2/2 |
+| [4](2026/day-04/scoreboard.md) | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| [5](2026/day-05/scoreboard.md) | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| [6](2026/day-06/scoreboard.md) | 2/2 | 2/2 | 2/2 | 1/2 | 1/1 | 1/1 | 1/1 | 2/2 | 2/2 |
+| [7](2026/day-07/scoreboard.md) | 2/2 | 2/2 | 1/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| [8](2026/day-08/scoreboard.md) | 2/2 | 2/2 | 1/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 1/1 |
+| [9](2026/day-09/scoreboard.md) | 2/2 | 2/2 | 1/2 | 2/2 | 2/2 | 2/2 | 1/1 | 2/2 | 2/2 |
+| [10](2026/day-10/scoreboard.md) | 2/2 | 2/2 | - | 2/2 | 1/2 | 1/2 | 1/1 | 1/1 | 2/2 |
+| [11](2026/day-11/scoreboard.md) | 2/2 | 2/2 | 2/2 | 1/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| [12](2026/day-12/scoreboard.md) | 1/1 | 1/1 | - | 1/1 | 1/1 | 1/1 | - | - | 1/1 |
 
 Each line's runs, time, tokens and cost: [`2026/scoreboard.md`](2026/scoreboard.md).
 <!-- scorecard:end -->
