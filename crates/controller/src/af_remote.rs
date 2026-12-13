@@ -56,7 +56,7 @@ use std::time::{Duration, Instant};
 use factory_core::Rig;
 use serde_json::{Value, json};
 
-use crate::prompts::{APPEND_FILE, OMP_REMOTE_KEYS, Sha256};
+use crate::prompts::{APPEND_FILE, OMP_REMOTE_KEYS, SYSTEM_PROMPT_WORDS, Sha256, system_prompt_flag};
 use crate::remote::{
     BUILD_UNIT, Harness, LLAMA_IMAGE, MODEL_ALIAS, MODEL_CONTAINER, MODEL_PORT, NETWORK, PLAN_MEMBER, PLAN_UNIT, PROVIDER,
     RECIPE_FILES, RIG_IMAGE, RIG_OMP_HOME, Request, SeatFile, THINKING_DEFAULT, Versions, is_version_word,
@@ -430,7 +430,9 @@ pub fn unit_argv(dir: &Path, layers: &Path, seat: &Seat, appended: bool) -> Vec<
 ///
 /// - omp with the seat's tools, the provider of `models.yml` and the overlay, without its language
 ///   server unless the seat's `omp.lsp` is true (B-101), then the adapters from the layers file,
-///   the thinking setting unless it is `default`, and the wall limit;
+///   with `--system-prompt` in place of `--append-system-prompt` when the seat's
+///   `omp.system_prompt` is `replace` (B-100), the thinking setting unless it is `default`, and
+///   the wall limit;
 /// - pi or Claude Code as the Docker runner starts them on dev ([`harness_args`]), pi on the
 ///   [`PROVIDER`] provider, then the adapters from the layers file: pi's
 ///   `--append-system-prompt`, then its `--thinking` unless it is `default`, and Claude Code's
@@ -464,7 +466,11 @@ pub fn harness_command(seat: &Seat, appended: bool) -> Vec<String> {
         }
     };
     if appended {
-        let flag = if file.harness == Harness::ClaudeCode { "--append-system-prompt-file" } else { "--append-system-prompt" };
+        let flag = match file.harness {
+            Harness::ClaudeCode => "--append-system-prompt-file",
+            Harness::Omp => system_prompt_flag(seat.omp.replace_system_prompt),
+            Harness::Pi => system_prompt_flag(false),
+        };
         cmd.extend([flag.to_string(), layers_file]);
     }
     match file.harness {
@@ -680,8 +686,9 @@ fn is_http_url(s: &str) -> bool {
 }
 
 /// omp's settings for a seat (B-65): the model's context window and reply cap for `models.yml`,
-/// the tools in place of the default, the overlay's `edit` and `compaction` keys, and whether omp
-/// starts with its language server (B-101).
+/// the tools in place of the default, the overlay's `edit` and `compaction` keys, whether omp
+/// starts with its language server (B-101), and whether the layers replace its system prompt
+/// (B-100).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OmpSettings {
     pub context_window: Option<u64>,
@@ -690,12 +697,16 @@ pub struct OmpSettings {
     pub overlay: serde_json::Map<String, Value>,
     /// Whether omp starts with its language server, without `--no-lsp`; off unless the seat sets it.
     pub lsp: bool,
+    /// Whether omp takes the layers file with `--system-prompt`, as its whole system prompt: the
+    /// seat's `system_prompt` is `replace`. Off for `append` or no key.
+    pub replace_system_prompt: bool,
 }
 
 impl OmpSettings {
     /// Checks `seat.json`'s `omp`: only [`OMP_REMOTE_KEYS`], the window and the cap whole numbers
     /// above 0, the tools a non-empty list of [`OMP_TOOL_CHOICES`], the overlay tables of
-    /// [`OVERLAY_SECTIONS`] with plain keys, and `lsp` a boolean. The error names what failed.
+    /// [`OVERLAY_SECTIONS`] with plain keys, `lsp` a boolean, and `system_prompt` one of
+    /// [`SYSTEM_PROMPT_WORDS`]. The error names what failed.
     pub fn parse(v: &Value) -> Result<OmpSettings, String> {
         let m = v.as_object().ok_or("seat.json: omp is not an object")?;
         if let Some(k) = m.keys().find(|k| !OMP_REMOTE_KEYS.contains(&k.as_str())) {
@@ -739,7 +750,19 @@ impl OmpSettings {
             Some(Value::Bool(b)) => *b,
             Some(_) => return Err("seat.json: omp lsp is not a boolean".into()),
         };
-        Ok(OmpSettings { context_window: whole("context_window")?, max_tokens: whole("max_tokens")?, tools, overlay, lsp })
+        let replace_system_prompt = match m.get("system_prompt") {
+            None => false,
+            Some(Value::String(s)) if SYSTEM_PROMPT_WORDS.contains(&s.as_str()) => s == "replace",
+            Some(_) => return Err(format!("seat.json: omp system_prompt is not one of {SYSTEM_PROMPT_WORDS:?}")),
+        };
+        Ok(OmpSettings {
+            context_window: whole("context_window")?,
+            max_tokens: whole("max_tokens")?,
+            tools,
+            overlay,
+            lsp,
+            replace_system_prompt,
+        })
     }
 }
 

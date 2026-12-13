@@ -21,6 +21,7 @@ use factory_core::graph::Node;
 use factory_core::{Rig, RigConfig};
 
 use crate::graph_run::{self, LineGraph};
+use crate::prompts::SYSTEM_PROMPT_WORDS;
 use crate::{explainer, runner};
 
 /// The validator's role.
@@ -159,7 +160,8 @@ fn said(name: &str, e: &Equipped) -> String {
 
 /// A class's harness is one the runner starts, its harness and model adapters are files, and its
 /// model adapter's settings, `prompts/model/<adapter>.toml` when there is one, set an `[omp]`
-/// `lsp` that is a boolean or none (B-101).
+/// `lsp` that is a boolean or none (B-101) and an `[omp]` `system_prompt` that is one of
+/// [`SYSTEM_PROMPT_WORDS`] or none (B-100).
 fn check_class(dir: &Path, name: &str, c: &Class) -> Result<String, String> {
     if !runner::HARNESSES.contains(&c.harness.as_str()) {
         return Err(format!("class {name} runs harness {}, which the runner does not start", c.harness));
@@ -171,10 +173,15 @@ fn check_class(dir: &Path, name: &str, c: &Class) -> Result<String, String> {
     }
     let rel = format!("model/{}.toml", c.adapter);
     let settings = fs::read_to_string(dir.join("prompts").join(&rel)).ok().and_then(|t| t.parse::<toml::Table>().ok());
-    match settings.as_ref().and_then(|t| t.get("omp")).and_then(toml::Value::as_table).and_then(|o| o.get("lsp")) {
-        None | Some(toml::Value::Boolean(_)) => Ok(format!("class {name}: passes")),
-        Some(v) => Err(format!("class {name}: prompts/{rel} sets [omp] lsp = {v}, which is not true or false")),
+    let omp = settings.as_ref().and_then(|t| t.get("omp")).and_then(toml::Value::as_table);
+    if let Some(v) = omp.and_then(|o| o.get("lsp")).filter(|v| !v.is_bool()) {
+        return Err(format!("class {name}: prompts/{rel} sets [omp] lsp = {v}, which is not true or false"));
     }
+    let word = |v: &toml::Value| v.as_str().is_some_and(|s| SYSTEM_PROMPT_WORDS.contains(&s));
+    if let Some(v) = omp.and_then(|o| o.get("system_prompt")).filter(|v| !word(v)) {
+        return Err(format!("class {name}: prompts/{rel} sets [omp] system_prompt = {v}, which is not one of {SYSTEM_PROMPT_WORDS:?}"));
+    }
+    Ok(format!("class {name}: passes"))
 }
 
 /// A one-session rig names a class the file holds, not a harness and a model.

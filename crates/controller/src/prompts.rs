@@ -130,9 +130,20 @@ pub fn settings_of(toml_text: &str, harness: &str) -> Vec<(String, toml::Value)>
 }
 
 /// The keys of a model's `[omp]` table that `af-remote` reads on BladeRunner14 (B-65), with `lsp`,
-/// which starts omp with its language server (B-101). `thinking` is not among them: it travels as
+/// which starts omp with its language server (B-101), and `system_prompt`, which may give omp the
+/// layers as its whole system prompt (B-100). `thinking` is not among them: it travels as
 /// `seat.json`'s own field.
-pub const OMP_REMOTE_KEYS: [&str; 5] = ["context_window", "max_tokens", "tools", "overlay", "lsp"];
+pub const OMP_REMOTE_KEYS: [&str; 6] = ["context_window", "max_tokens", "tools", "overlay", "lsp", "system_prompt"];
+
+/// The words a model's `[omp]` `system_prompt` may be (B-100): `append`, the default, which adds
+/// the layers to omp's own system prompt, and `replace`, which gives omp the layers in its place.
+pub const SYSTEM_PROMPT_WORDS: [&str; 2] = ["append", "replace"];
+
+/// pi's and omp's flag for the layers' text or file: `--append-system-prompt`, or omp's
+/// `--system-prompt` when the layers replace its own system prompt (B-100).
+pub fn system_prompt_flag(replace: bool) -> &'static str {
+    if replace { "--system-prompt" } else { "--append-system-prompt" }
+}
 
 /// The word [`harness_flags`] puts first among an omp seat's flags when its model's `[omp]` table
 /// sets `lsp = true` (B-101). It is no argument of omp's: the Docker runner takes it out of the
@@ -337,6 +348,12 @@ impl Layers {
     pub fn lsp(&self) -> bool {
         self.omp.as_ref().and_then(|o| o.get("lsp")) == Some(&serde_json::Value::Bool(true))
     }
+
+    /// Whether the model's `[omp]` table sets `system_prompt = "replace"`, which gives omp the
+    /// layers as its whole system prompt (B-100). Any other value, or none, appends them.
+    pub fn replaces_system_prompt(&self) -> bool {
+        self.omp.as_ref().and_then(|o| o.get("system_prompt")).is_some_and(|v| v == "replace")
+    }
 }
 
 /// A seat's channel for its `layers` on dev: the harness's flags ([`harness_flags`]), and the
@@ -418,7 +435,8 @@ fn toml_value(v: &toml::Value) -> Option<String> {
 /// Codex's `-c developer_instructions=<text>` and `-c <key>=<value>`
 /// overrides. `append_file` is the path, inside the container, of the file
 /// holding [`Layers::appended`]. An empty adapter and an absent setting pass
-/// nothing. An omp seat whose model sets `lsp = true` gets [`OMP_LSP`] first.
+/// nothing. An omp seat whose model sets `lsp = true` gets [`OMP_LSP`] first, and one whose model
+/// sets `system_prompt = "replace"` takes its text with `--system-prompt` ([`system_prompt_flag`]).
 pub fn harness_flags(layers: &Layers, append_file: &str) -> Vec<String> {
     let mut out = Vec::new();
     let appended = layers.appended();
@@ -438,7 +456,8 @@ pub fn harness_flags(layers: &Layers, append_file: &str) -> Vec<String> {
         }
         "pi" | "omp" => {
             if let Some(text) = appended {
-                out.extend(["--append-system-prompt".to_string(), text]);
+                let replace = layers.harness == "omp" && layers.replaces_system_prompt();
+                out.extend([system_prompt_flag(replace).to_string(), text]);
             }
             for (k, v) in &layers.settings {
                 if let Some(v) = plain(v) {
