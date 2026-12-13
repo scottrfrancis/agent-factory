@@ -277,6 +277,7 @@ Nothing else merges to `main` while a build issue is in flight, since the gate a
 | B-99 | A publication that fails or leaks writes its reason to `logs/aoc-publish.log` | [Publish](#publish) | B-67 | |
 | B-100 | A class can start omp with the factory's layers as its whole system prompt, on dev's runner and the remote runner | [Line G on BladeRunner14](#line-g-on-bladerunner14) | B-68 | |
 | B-101 | A class can start omp with its language server on, on dev's runner and the remote runner | [Line G on BladeRunner14](#line-g-on-bladerunner14) | B-68 | |
+| B-102 | `af-remote` accepts omp's default tools that need neither the network nor a person at the keyboard | [Line G on BladeRunner14](#line-g-on-bladerunner14) | B-101 | |
 
 B-10 is configuration, so its tests are smoke checks on hasami.
 
@@ -471,6 +472,12 @@ B-101 lets a class start omp with its language server (Scott, 2026-12-13). The l
 A model adapter's `[omp]` table may set `lsp = true`. omp then starts without `--no-lsp`, on dev's Docker runner and on the remote runner; `lsp = false` or no key keeps `--no-lsp`, and every other argument is unchanged. On the remote runner `lsp` travels in `seat.json`'s `omp` object with the other keys `af-remote` reads, and `af-remote` refuses a seat whose `omp.lsp` is not a boolean. `controller check-config` refuses an adapter whose `lsp` is not a boolean.
 
 Tests for B-101 cover an omp class whose adapter sets `lsp = true`, started on dev's runner and on the remote runner without `--no-lsp` and with every other argument as today; `lsp = false` and no key, started with `--no-lsp`; the controller writing `lsp` into a remote omp seat's `omp` object from the adapter; `af-remote` refusing a seat whose `omp.lsp` is `"yes"`; and `check-config` refusing an adapter whose `lsp` is `"yes"`.
+
+B-102 lets a laptop seat name omp's other default tools (Scott, 2026-12-13). The laptop test's third arm runs omp with its default tools, and `af-remote` accepts only the eight that line G's evals used (`read`, `edit`, `write`, `bash`, `grep`, `glob`, `todo` and `eval`). omp 19.1.1 enables sixteen by default. Two of them stay out: `web_search` needs the network, which the rig does not have, and `ask` needs a person at the keyboard.
+
+The tools a seat's `omp.tools` may name gain `find`, `task`, `wait`, `lsp`, `ast_edit` and `debug`, so a seat may name fourteen. `af-remote` still refuses any other name, `web_search` and `ask` included.
+
+Tests for B-102 cover a seat naming all fourteen tools, accepted and started with `--tools` and the fourteen names in the seat's order; each of the six new names accepted alone; and `web_search`, `ask` and an unknown name each refused.
 
 ### Validator
 
