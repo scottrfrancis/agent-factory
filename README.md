@@ -43,6 +43,28 @@ The factory's shape is in configuration and code you can read and copy:
 - [`docs/floor.md`](docs/floor.md) describes the floor, its lines and one run.
 - [`crates/controller`](crates/controller/) is the controller that seats the rigs and runs the graphs.
 
+Which code is which. Generic parts would serve a factory that builds anything; Advent of Code parts serve the puzzles and would be replaced for other work.
+
+| Path | Generic or AoC | What it is |
+| --- | --- | --- |
+| `crates/controller`: `runner.rs`, `remote.rs`, `af_remote.rs`, `detached.rs`, `tar.rs` | Generic | Running a seat in a container on dev, or on a remote host over a forced SSH command |
+| `crates/controller`: `graph_run.rs`, and `crates/factory-core/src/graph.rs` | Generic | The graph executor and the graph format: nodes, kept files, conditions and bounds |
+| `crates/controller`: `prompts.rs`, `equipment.rs`; `crates/factory-core`: `classes.rs`, `rigs.rs` | Generic | Prompt layers and their hashes, rig classes, rigs, roles and limits |
+| `crates/controller`: `line_runner.rs`, `controls.rs`, `fill.rs`, `render.rs`, `hold.rs`; `crates/factory-core/src/line.rs` | Generic | Per-line backlogs, holds and controls |
+| `crates/controller`: `stream.rs`, `usage.rs`, `transcript.rs`, `budget.rs`, `retry.rs` | Generic | Counters, tokens and cost from a harness's event stream, key budgets and retries |
+| `crates/controller`: `tower.rs`, `probe.rs`, `mutation.rs`, `mutants_weekly.rs`, `weekly.rs`; `crates/factory-core`: `activity.rs`, `floor.rs`, `status.rs`, `mutants.rs` | Generic | The Control Tower's metrics, and the mutation runs |
+| `crates/controller/src/delegate.rs` | Generic | A spool that lets an outside orchestrator hand a task to a worker seat |
+| `crates/alarms`, `crates/poller`, `config/litellm.yaml`, `config/proxy-compose.yaml`, `config/alarms.toml` | Generic | Spend and run-time alarms, the pollers and the stop file, and the metering proxy |
+| `crates/factory-core/src/record.rs`, `crates/controller/src/github.rs`, `crates/factory-core/src/thread.rs` | Mixed | The run record and the issue thread: the mechanism is general, and the fields and comment formats carry AoC's day, part and answer |
+| `crates/controller`: `puzzle_pass.rs`, `part.rs`, `puzzle.rs` | AoC | The puzzle pass: one issue per puzzle part, rejected answers as bounds, and inspection of a single binary against the puzzle's examples |
+| `crates/acceptance` | AoC | Suites built from puzzle examples, their runner and the answer bounds |
+| `crates/aoc-intake`, `crates/aoc-gate`, `crates/aoc-client` | AoC | Intake of each part from AoC, and the gate that rebuilds a crate and submits its answer |
+| `crates/aoc-publish`, `config/publish.toml` | AoC | Publishing each day's code, redacted design files, records and scoreboard |
+| `crates/controller/src/explainer.rs` | AoC | The book chapter for each puzzle day |
+| `config/classes.toml`, `config/rigs.toml`, `config/graphs/`, `prompts/harness/`, `prompts/model/` | Generic | The equipment and line shapes as configuration |
+| `prompts/recipe/`, `prompts/user/` | Mixed | The recipe and user prompts: plan, build and review are general, and the text names the puzzle |
+| `openclaw/`, `images/puzzle/` | AoC | The hasami jobs, and the rig image with the puzzles' vendored crates |
+
 The factory is built for its author's hosts: dev.local runs the controller and the metering proxy, hasami runs intake and the gate under OpenClaw, and a laptop serves a local model. To run it elsewhere, expect to replace the host names, the proxy's setup and the gate, which talks to Advent of Code. A guide to running the smallest factory on one host is in progress.
 
 ## Layout
