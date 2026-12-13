@@ -15,12 +15,16 @@
 //! without that block fails. The checks read the day's puzzle pages and
 //! input in the cache; a day whose cache holds no page or no input fails.
 //! It prints one validated word: the outcome, `usage`, `leak` or `failed`.
+//! For `leak` and `failed` it writes the reason to standard error and, since
+//! B-99, appends it to `logs/aoc-publish.log` under `AF_HOME` with the time,
+//! the word and the request.
 //!
 //! Environment, from `~/.config/agent-factory/env`: `AOC_DATA_DIR` (a
 //! checkout of the data repo), `AF_PUBLIC_DIR` (a checkout of the public
 //! repo, used only for publishing), and optionally `AF_HOME` (default
 //! `~/af`), which holds `STOP`, the gate's `ledger.txt`, the puzzle cache
-//! under `cache/aoc/2026/day-DD/` and the staging area under `publish/`,
+//! under `cache/aoc/2026/day-DD/`, the staging area under `publish/` and the
+//! failure log under `logs/`,
 //! `AF_PUBLISH_CONFIG` (default
 //! `$AF_PUBLIC_DIR/config/publish.toml`), and `AF_NOW`, unix seconds that
 //! stand in for the clock.
@@ -32,7 +36,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aoc_publish::{
     Cache, Config, DayRuns, Error, Outcome, PUBLIC_REPO, Publication, PublicRepo, README_PATH, Request, Scorecard,
-    branch_name, last_day_over, parse_lines, pr_open_or_merged, run_publication, write_board,
+    append_log, branch_name, last_day_over, log_line, parse_lines, pr_open_or_merged, run_publication, write_board,
 };
 
 fn main() -> ExitCode {
@@ -40,23 +44,29 @@ fn main() -> ExitCode {
         println!("usage");
         return ExitCode::from(2);
     };
-    match publish(request) {
-        Ok(outcome) => {
-            println!("{}", word(outcome));
-            ExitCode::SUCCESS
-        }
-        Err(Error::Leak(where_)) => {
-            // The message names a path, never the answer.
-            eprintln!("{where_}");
-            println!("leak");
-            ExitCode::from(4)
-        }
-        Err(e) => {
-            eprintln!("{e}");
-            println!("failed");
-            ExitCode::FAILURE
-        }
+    let (printed, code, why) = match publish(request) {
+        Ok(outcome) => (word(outcome), ExitCode::SUCCESS, None),
+        // The message names a path, never the answer.
+        Err(Error::Leak(where_)) => ("leak", ExitCode::from(4), Some(where_)),
+        Err(e) => ("failed", ExitCode::FAILURE, Some(e.to_string())),
+    };
+    if let Some(why) = &why {
+        eprintln!("{why}");
+        log(request, printed, why);
     }
+    println!("{printed}");
+    code
+}
+
+/// Appends the line of a run that printed `word` for `request` to the
+/// failure log (B-99), at the helper's clock, or the system's when `AF_NOW`
+/// is not a time the log can show. A home, a clock or a file that fails
+/// leaves the log as it was and the run's output as it would be.
+fn log(request: Request, word: &str, why: &str) {
+    let Ok(af) = af_home() else { return };
+    let secs = |t: Result<i64, Error>| t.ok().and_then(|t| u64::try_from(t).ok());
+    let Some(time) = secs(now()).or_else(|| secs(system_now())) else { return };
+    let _ = append_log(&af, &log_line(time, word, request, why));
 }
 
 fn word(outcome: Outcome) -> &'static str {
@@ -68,9 +78,14 @@ fn word(outcome: Outcome) -> &'static str {
     }
 }
 
-fn publish(request: Request) -> Result<Outcome, Error> {
+/// `AF_HOME`, or `~/af` when it is not set.
+fn af_home() -> Result<PathBuf, Error> {
     let home = std::env::var("HOME").map_err(|_| setup("HOME is not set"))?;
-    let af = std::env::var("AF_HOME").map_or_else(|_| Path::new(&home).join("af"), PathBuf::from);
+    Ok(std::env::var("AF_HOME").map_or_else(|_| Path::new(&home).join("af"), PathBuf::from))
+}
+
+fn publish(request: Request) -> Result<Outcome, Error> {
+    let af = af_home()?;
     let config = Config::new(af.join("publish"), af.clone());
     if poller::stop_requested(&af) {
         return Ok(Outcome::Stopped);
@@ -141,6 +156,11 @@ fn now() -> Result<i64, Error> {
     if let Ok(v) = std::env::var("AF_NOW") {
         return v.parse().map_err(|_| setup("AF_NOW is not unix seconds"));
     }
+    system_now()
+}
+
+/// The system clock in unix seconds.
+fn system_now() -> Result<i64, Error> {
     let since = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| setup("the clock is before 1970"))?;
     i64::try_from(since.as_secs()).map_err(|_| setup("the clock is out of range"))
 }

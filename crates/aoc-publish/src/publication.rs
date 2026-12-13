@@ -16,6 +16,8 @@
 //! * markdown is redacted by the [`Redactor`] and must then pass its gate,
 //!   [`Redactor::find`], or the publication fails as a leak; on a day with an
 //!   accepted answer of under three characters no markdown is published;
+//!   since B-98, a line's `README.md` has its link to the day's chapter
+//!   pointed at `../book.md` before it is redacted;
 //! * a record row is published without its `answer` field and, since B-97,
 //!   with the answers in its strings replaced by the [`RecordRedactor`]; a
 //!   row that still holds an accepted answer, in a key or a number say,
@@ -110,15 +112,18 @@ impl Publication {
             }
             if markdown {
                 for name in DESIGN_FILES {
-                    let path = format!("{dir}/{rig}/{name}");
-                    counts += out.add_markdown(&redactor, &crate_dir.join(name), path)?;
+                    let mut text = read_markdown(&crate_dir.join(name))?;
+                    if name == "README.md" {
+                        text = text.map(|t| chapter_linked(&t, day));
+                    }
+                    counts += out.add_markdown(&redactor, text, format!("{dir}/{rig}/{name}"))?;
                 }
             }
             out.published.push(rig.clone());
         }
         if markdown {
-            let chapter = data_dir.join(BOOK_DIR).join(format!("day-{day:02}.md"));
-            counts += out.add_markdown(&redactor, &chapter, format!("{dir}/book.md"))?;
+            let chapter = read_markdown(&data_dir.join(BOOK_DIR).join(format!("day-{day:02}.md")))?;
+            counts += out.add_markdown(&redactor, chapter, format!("{dir}/book.md"))?;
         }
         out.files.insert(format!("{dir}/records.jsonl"), records.into_bytes());
         let mut board = scoreboard(runs, &out.withheld, counts, markdown);
@@ -132,10 +137,10 @@ impl Publication {
         Ok(out)
     }
 
-    /// Redacts the markdown file at `from`, when there is one, into `path`,
+    /// Redacts the text of a markdown file, when there is one, into `path`,
     /// and returns the markers written.
-    fn add_markdown(&mut self, redactor: &Redactor, from: &Path, path: String) -> Result<Counts, Error> {
-        let Some(text) = read_markdown(from)? else { return Ok(Counts::default()) };
+    fn add_markdown(&mut self, redactor: &Redactor, text: Option<String>, path: String) -> Result<Counts, Error> {
+        let Some(text) = text else { return Ok(Counts::default()) };
         let (text, counts) = redacted(redactor, &path, &text)?;
         self.files.insert(path, text.into_bytes());
         Ok(counts)
@@ -195,6 +200,14 @@ fn read_markdown(path: &Path) -> Result<Option<String>, Error> {
     }
     let bytes = fs::read(path).map_err(|e| Error::Io(format!("reading {}: {e}", path.display())))?;
     String::from_utf8(bytes).map(Some).map_err(|_| Error::Solution(format!("{} is not UTF-8", path.display())))
+}
+
+/// `readme` with each markdown link target `../../../book/day-DD.md` of
+/// `day`, the chapter's path from a crate on the data repo, replaced by
+/// `../book.md`, its path from the line's folder on the public repo (B-98).
+/// Only the text between `](` and `)` changes.
+fn chapter_linked(readme: &str, day: u8) -> String {
+    readme.replace(&format!("](../../../book/day-{day:02}.md)"), "](../book.md)")
 }
 
 /// `text` redacted, failing with [`Error::Leak`] when the redactor's gate
@@ -438,6 +451,20 @@ mod tests {
         p.files.insert("2026/day-05/rig-a/d7001234/src/main.rs".into(), Vec::new());
         assert!(matches!(crate::run_publication(&repo, &config, now, &p), Err(Error::Leak(_))));
         assert_eq!(repo.0.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_readmes_link_to_the_days_chapter_points_at_book_md_and_nothing_else_changes() {
+        let text = "[ch](../../../book/day-05.md) [x](../../../book/day-05.md)\r\n\
+                    `../../../book/day-05.md` [d4](../../../book/day-04.md) [d15](../../../book/day-15.md)";
+        assert_eq!(
+            chapter_linked(text, 5),
+            "[ch](../book.md) [x](../book.md)\r\n\
+             `../../../book/day-05.md` [d4](../../../book/day-04.md) [d15](../../../book/day-15.md)"
+        );
+        assert_eq!(chapter_linked("[d4](../../../book/day-04.md)", 4), "[d4](../book.md)");
+        assert_eq!(chapter_linked("[d15](../../../book/day-15.md)", 15), "[d15](../book.md)");
+        assert_eq!(chapter_linked("no link\n", 5), "no link\n");
     }
 
     #[test]

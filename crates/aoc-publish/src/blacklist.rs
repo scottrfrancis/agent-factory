@@ -14,6 +14,16 @@
 //! when it contains it, so a line in quotes, ending in a `\n\` continuation
 //! or behind a comment marker still counts.
 //!
+//! Since B-77, a text line that holds the two characters `\n` is also read
+//! as the pieces it splits into at each such escape, each trimmed, so an
+//! example or input written in one string literal is found. The reading is
+//! the redactor's [`escaped_run`], the one the markdown's scrub and gate use.
+//! A text line whose pieces hold an example run, two or more pieces holding
+//! consecutive lines of one block with eight characters or more of them
+//! together, fails `example-block`; one whose pieces hold three consecutive
+//! non-blank input lines fails `input-run`. A text line with no `\n` is
+//! compared whole, as above.
+//!
 //! Since B-67, [`Check`] names the check a line's code failed, so the line
 //! can be withheld and named on the scoreboard, and [`Cache`] hands the same
 //! pages and input to the [`Redactor`] that scrubs the markdown.
@@ -24,7 +34,7 @@ use std::path::Path;
 
 use crate::Error;
 use crate::filter::contains_answer;
-use crate::redact::Redactor;
+use crate::redact::{Marker, Redactor, escaped_run};
 
 /// What published code must not hold. [`Blacklist::answers`] holds only the
 /// accepted answers, as the filter checked before B-62.
@@ -62,18 +72,20 @@ impl Blacklist {
     }
 
     /// The first check `bytes` fail: an accepted answer anywhere, an example
-    /// block or a run of the input.
+    /// block or a text line whose pieces hold an example run, then a run of
+    /// the input on consecutive lines or in a text line's pieces.
     pub(crate) fn find(&self, bytes: &[u8]) -> Option<Check> {
         if contains_answer(bytes, &self.answers) {
             return Some(Check::Answer);
         }
         let text = String::from_utf8_lossy(bytes);
         let lines: Vec<&str> = text.lines().collect();
-        if self.examples.iter().any(|block| holds(&lines, block)) {
+        let escaped: Vec<Marker> = lines.iter().filter_map(|l| escaped_run(l, &self.examples, &self.input)).collect();
+        if self.examples.iter().any(|block| holds(&lines, block)) || escaped.contains(&Marker::Example) {
             return Some(Check::ExampleBlock);
         }
         let mut runs = self.input.windows(INPUT_RUN).filter(|run| run.iter().all(|l| !l.is_empty()));
-        runs.any(|run| holds(&lines, run)).then_some(Check::InputRun)
+        (runs.any(|run| holds(&lines, run)) || escaped.contains(&Marker::Input)).then_some(Check::InputRun)
     }
 
     /// Fails with [`Error::Leak`] when `bytes` hold an accepted answer, an
@@ -302,6 +314,49 @@ mod tests {
         assert!(leaks(&cache.blacklist(&[]), "a1\nb2\nc3\n"));
         let r = cache.redactor(&["777".into()]);
         assert_eq!(r.redact("777\nx &lt; y\n\nz > 1\na1\nb2\nc3\n").0, "[answer]\n[puzzle example removed]\n[input removed]\n[input removed]\n[input removed]\n");
+    }
+
+    // In the texts below `\\n` is the two characters backslash and n, as Rust source writes
+    // them in a string literal.
+
+    /// A three-line example block and four input lines.
+    const ESC_PAGE: &str = "<pre><code>left 1\nmid 22\nright 333\n</code></pre>";
+    const ESC_INPUT: &str = "in-1\nin-2\nin-3\nin-4\n";
+
+    #[test]
+    fn a_line_whose_escapes_join_two_example_lines_fails_example_block_without_the_whole_block() {
+        let b = Blacklist::new(&[], &[ESC_PAGE], ESC_INPUT);
+        assert_eq!(b.find(b"pub const E: &str = \"left 1\\nmid 22\";\n"), Some(Check::ExampleBlock));
+        assert_eq!(b.find(b"fn f() {}\n    \"mid 22\\nright 333\\n\",\n"), Some(Check::ExampleBlock));
+        assert!(leaks(&b, "f(\"left 1\\nmid 22\")"));
+        // Text lines with no escape are compared whole, as B-62 says: two of the three pass.
+        assert_eq!(b.find(b"left 1\nmid 22\n"), None);
+        for kept in ["\"left 1\\nright 333\"", "\"mid 22\\nleft 1\"", "\"left 1\\nnone\"", "\"left 1 mid 22\""] {
+            assert_eq!(b.find(kept.as_bytes()), None, "{kept}");
+        }
+    }
+
+    #[test]
+    fn a_line_whose_escapes_join_three_input_lines_fails_input_run_and_two_pass() {
+        let b = Blacklist::new(&[], &[ESC_PAGE], ESC_INPUT);
+        assert_eq!(b.find(b"pub const I: &str = \"in-2\\nin-3\\nin-4\\n\";\n"), Some(Check::InputRun));
+        assert!(leaks(&b, "f(\"in-1\\nin-2\\nin-3\")"));
+        assert_eq!(b.find(b"\"in-1\\nin-2\"\n\"in-4\"\n"), None);
+    }
+
+    #[test]
+    fn an_escaped_example_run_fails_before_an_input_run_and_after_an_answer() {
+        let b = Blacklist::new(&["4001111".into()], &[ESC_PAGE], ESC_INPUT);
+        assert_eq!(b.find(b"\"in-1\\nin-2\\nin-3\"\n\"left 1\\nmid 22\"\n"), Some(Check::ExampleBlock));
+        assert_eq!(b.find(b"\"left 1\\nmid 22\" 4001111\n"), Some(Check::Answer));
+    }
+
+    #[test]
+    fn the_cache_gives_the_black_list_and_the_redactor_the_same_escaped_reading() {
+        let cache = Cache { pages: vec![ESC_PAGE.to_string()], input: ESC_INPUT.into() };
+        let text = "f(\"left 1\\nmid 22\")\ng(\"in-1\\nin-2\\nin-3\")\n";
+        assert_eq!(cache.blacklist(&[]).find(text.as_bytes()), Some(Check::ExampleBlock));
+        assert_eq!(cache.redactor(&[]).redact(text).0, "[puzzle example removed]\n[input removed]\n");
     }
 
     fn tmp(name: &str) -> PathBuf {

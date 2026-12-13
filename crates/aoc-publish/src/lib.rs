@@ -28,11 +28,13 @@
 //! keep B-09's library interface: `src/` trees and a scoreboard. The public
 //! repo is behind the [`PublicRepo`] trait, a Strategy, so the binary wires
 //! `git` and `gh` while the tests use a fake. A `STOP` file makes the helper
-//! do nothing (jidoka).
+//! do nothing (jidoka). Since B-99 a run that fails or leaks appends its
+//! reason to [`LOG_PATH`] under `AF_HOME` ([`log_line`], [`append_log`]).
 
 mod blacklist;
 mod clock;
 mod day;
+mod failure_log;
 mod filter;
 mod lines;
 mod pr_state;
@@ -50,6 +52,7 @@ use std::path::PathBuf;
 pub use blacklist::{Blacklist, Cache, Check};
 pub use clock::{day_over_at, due_day, last_day_over};
 pub use day::{DayRuns, RECORDS_DIR, RecordName, Row, Run, ledger_answers};
+pub use failure_log::{LOG_PATH, append_log, log_line};
 pub use filter::{Solution, stage, stage_with};
 pub use lines::parse_lines;
 pub use pr_state::pr_open_or_merged;
