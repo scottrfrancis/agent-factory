@@ -33,3 +33,4 @@ claude-code-qwen-mtp = { harness = "claude-code", model = "qwen3.6-35b-a3b-mtp" 
 # The laptop test arms on day 7 part 2 (Scott, 2026-12-13), each line G's or H's class with one thing
 # changed, run off the scorecard as reruns.
 omp-qwen-mtp-v1 = { harness = "omp", model = "qwen3.6-35b-a3b-mtp", adapter = "qwen3.6-35b-a3b-mtp-v1" }
+omp-qwen-mtp-tools3 = { harness = "omp", model = "qwen3.6-35b-a3b-mtp", adapter = "qwen3.6-35b-a3b-mtp-tools3" }
