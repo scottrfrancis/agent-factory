@@ -28,6 +28,10 @@ rig-i = { graph = "i" }
 rig-g-v1 = { class = "omp-qwen-mtp-v1", provider = "llama", host = "bladerunner", wall_seconds = 7200 }
 # rig-g-tools3 is line G with only read, edit and bash, Claude Code's tools under --bare.
 rig-g-tools3 = { class = "omp-qwen-mtp-tools3", provider = "llama", host = "bladerunner", wall_seconds = 7200 }
+# rig-g-sysprompt is line G with the factory's layers as omp's whole system prompt.
+rig-g-sysprompt = { class = "omp-qwen-mtp-sysprompt", provider = "llama", host = "bladerunner", wall_seconds = 7200 }
+# rig-g-full is line G with omp's default tools and its language server on.
+rig-g-full = { class = "omp-qwen-mtp-full", provider = "llama", host = "bladerunner", wall_seconds = 7200 }
 
 # The rigs in the roles the factory fixes. The explainer's class must run Claude Code until B-90.
 [roles]
