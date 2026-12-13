@@ -129,9 +129,15 @@ pub fn settings_of(toml_text: &str, harness: &str) -> Vec<(String, toml::Value)>
         .collect()
 }
 
-/// The keys of a model's `[omp]` table that `af-remote` reads on BladeRunner14 (B-65). `thinking`
-/// is not among them: it travels as `seat.json`'s own field.
-pub const OMP_REMOTE_KEYS: [&str; 4] = ["context_window", "max_tokens", "tools", "overlay"];
+/// The keys of a model's `[omp]` table that `af-remote` reads on BladeRunner14 (B-65), with `lsp`,
+/// which starts omp with its language server (B-101). `thinking` is not among them: it travels as
+/// `seat.json`'s own field.
+pub const OMP_REMOTE_KEYS: [&str; 5] = ["context_window", "max_tokens", "tools", "overlay", "lsp"];
+
+/// The word [`harness_flags`] puts first among an omp seat's flags when its model's `[omp]` table
+/// sets `lsp = true` (B-101). It is no argument of omp's: the Docker runner takes it out of the
+/// flags and starts omp without `--no-lsp`.
+pub const OMP_LSP: &str = "--af-omp-lsp";
 
 /// A TOML value as JSON: a datetime as its text, a float that JSON cannot hold as null.
 pub fn toml_to_json(v: &toml::Value) -> serde_json::Value {
@@ -325,6 +331,12 @@ impl Layers {
     pub fn thinking(&self) -> Option<String> {
         self.settings.iter().find(|(k, _)| k == "thinking").and_then(|(_, v)| v.as_str()).map(str::to_string)
     }
+
+    /// Whether the model's `[omp]` table sets `lsp = true`, which starts omp with its language
+    /// server (B-101). Any other value, or none, leaves it off.
+    pub fn lsp(&self) -> bool {
+        self.omp.as_ref().and_then(|o| o.get("lsp")) == Some(&serde_json::Value::Bool(true))
+    }
 }
 
 /// A seat's channel for its `layers` on dev: the harness's flags ([`harness_flags`]), and the
@@ -406,10 +418,13 @@ fn toml_value(v: &toml::Value) -> Option<String> {
 /// Codex's `-c developer_instructions=<text>` and `-c <key>=<value>`
 /// overrides. `append_file` is the path, inside the container, of the file
 /// holding [`Layers::appended`]. An empty adapter and an absent setting pass
-/// nothing.
+/// nothing. An omp seat whose model sets `lsp = true` gets [`OMP_LSP`] first.
 pub fn harness_flags(layers: &Layers, append_file: &str) -> Vec<String> {
     let mut out = Vec::new();
     let appended = layers.appended();
+    if layers.harness == "omp" && layers.lsp() {
+        out.push(OMP_LSP.to_string());
+    }
     match layers.harness.as_str() {
         "claude-code" => {
             if appended.is_some() {
@@ -615,6 +630,18 @@ mod tests {
             harness_flags(&layers("codex", "H", "M\n", t), "x"),
             ["-c", "developer_instructions=\"H\\nM\\n\"", "-c", "model_reasoning_effort=\"low\"", "-c", "model_context_window=5"]
         );
+    }
+
+    #[test]
+    fn only_an_omp_seat_whose_model_sets_lsp_true_gets_the_lsp_word_first() {
+        let with = |harness: &str, lsp: serde_json::Value| Layers {
+            omp: Some(serde_json::json!({ "lsp": lsp })),
+            ..layers(harness, "H\n", "", "[omp]\nthinking = \"low\"\n")
+        };
+        assert_eq!(harness_flags(&with("omp", true.into()), "x"), [OMP_LSP, "--append-system-prompt", "H\n", "--thinking", "low"]);
+        for (h, lsp) in [("omp", false.into()), ("omp", "yes".into()), ("pi", true.into())] {
+            assert!(!harness_flags(&with(h, lsp), "x").iter().any(|f| f == OMP_LSP), "{h}");
+        }
     }
 
     #[test]

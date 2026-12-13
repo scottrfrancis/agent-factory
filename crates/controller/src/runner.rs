@@ -21,6 +21,7 @@ use factory_core::Rig;
 use serde_json::Value;
 
 use crate::Error;
+use crate::prompts::OMP_LSP;
 use crate::remote::RIG_OMP_HOME;
 use crate::stream::{Counters, StreamReader};
 
@@ -53,6 +54,9 @@ pub const OMP_MODELS_FILE: &str = "agent/models.yml";
 /// The tools an omp rig is offered: no `web_search`, no `eval`, whose browser reaches the web,
 /// and no `task`, so the line is a single agent (docs/plan.md#line-g-on-bladerunner14).
 pub const OMP_TOOLS: &str = "read,edit,write,bash,grep,glob,todo";
+/// The flag that keeps omp's language server off, which every omp seat passes unless its model sets
+/// `lsp = true` (B-101).
+pub const NO_LSP: &str = "--no-lsp";
 
 /// One rig container.
 #[derive(Debug, Clone)]
@@ -194,7 +198,9 @@ impl DockerRunner {
 
     /// The same runner, passing the harness `flags` built from the seat's
     /// prompt layers, with `layers_dir` mounted read-only at
-    /// [`crate::prompts::RIG_LAYERS`] when a flag names a file there.
+    /// [`crate::prompts::RIG_LAYERS`] when a flag names a file there. An
+    /// [`OMP_LSP`] first among the flags is not passed: it starts omp without
+    /// [`NO_LSP`] (B-101).
     pub fn with_layers(mut self, flags: Vec<String>, layers_dir: Option<PathBuf>) -> Self {
         self.layer_flags = flags;
         self.layers_dir = layers_dir;
@@ -252,9 +258,17 @@ impl DockerRunner {
         argv.push(format!("{url_var}={}", spec.proxy_base_url));
         argv.push(spec.image.clone());
         let mut args = harness_args(&spec.rig).unwrap_or_default();
+        // An omp seat whose model sets `lsp = true` starts with its language server (B-101).
+        let flags = match self.layer_flags.split_first() {
+            Some((first, rest)) if first == OMP_LSP => {
+                args.retain(|a| a != NO_LSP);
+                rest
+            }
+            _ => &self.layer_flags[..],
+        };
         // Codex reads its prompt from the trailing `-`, so its flags go before it.
         let at = if args.last().is_some_and(|a| a == "-") { args.len() - 1 } else { args.len() };
-        args.splice(at..at, self.layer_flags.iter().cloned());
+        args.splice(at..at, flags.iter().cloned());
         argv.extend(args);
         argv
     }
@@ -292,10 +306,11 @@ pub(crate) fn harness_args(rig: &Rig) -> Result<Vec<String>, Error> {
         // Codex reads the proxy, its only provider, from images/puzzle/codex-config.toml, and the
         // prompt from stdin (`-`); `--json` writes its events as JSONL.
         "codex" => vec!["codex", "exec", "--json", "--model", &rig.model, "--skip-git-repo-check", "-"],
-        // omp (oh-my-pi) with no session, extension, skill or rule of its own, the tools of
-        // [`OMP_TOOLS`], and the overlay of [`omp_config`]; the prompt comes on stdin.
+        // omp (oh-my-pi) with no session, extension, skill or rule of its own, no language server
+        // unless the layer flags say so (B-101), the tools of [`OMP_TOOLS`], and the overlay of
+        // [`omp_config`]; the prompt comes on stdin.
         "omp" => vec![
-            "omp", "-p", "--mode", "json", "--no-session", "--no-title", "--no-lsp", "--offline", "--no-extensions",
+            "omp", "-p", "--mode", "json", "--no-session", "--no-title", NO_LSP, "--offline", "--no-extensions",
             "--no-skills", "--no-rules", "--tools", OMP_TOOLS, "--model", &model_ref, "--config", &config,
         ],
         other => return Err(Error::UnknownHarness(other.to_string())),

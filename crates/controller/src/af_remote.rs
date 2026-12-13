@@ -61,7 +61,7 @@ use crate::remote::{
     BUILD_UNIT, Harness, LLAMA_IMAGE, MODEL_ALIAS, MODEL_CONTAINER, MODEL_PORT, NETWORK, PLAN_MEMBER, PLAN_UNIT, PROVIDER,
     RECIPE_FILES, RIG_IMAGE, RIG_OMP_HOME, Request, SeatFile, THINKING_DEFAULT, Versions, is_version_word,
 };
-use crate::runner::{OMP_TOOLS, RIG_PUZZLE, RIG_WORKSPACE, harness_args};
+use crate::runner::{NO_LSP, OMP_TOOLS, RIG_PUZZLE, RIG_WORKSPACE, harness_args};
 use crate::tar;
 
 pub const DONE: u8 = 0;
@@ -428,8 +428,9 @@ pub fn unit_argv(dir: &Path, layers: &Path, seat: &Seat, appended: bool) -> Vec<
 
 /// The command the rig's image runs for the seat, after the image:
 ///
-/// - omp with the seat's tools, the provider of `models.yml` and the overlay, then the adapters
-///   from the layers file, the thinking setting unless it is `default`, and the wall limit;
+/// - omp with the seat's tools, the provider of `models.yml` and the overlay, without its language
+///   server unless the seat's `omp.lsp` is true (B-101), then the adapters from the layers file,
+///   the thinking setting unless it is `default`, and the wall limit;
 /// - pi or Claude Code as the Docker runner starts them on dev ([`harness_args`]), pi on the
 ///   [`PROVIDER`] provider, then the adapters from the layers file: pi's
 ///   `--append-system-prompt`, then its `--thinking` unless it is `default`, and Claude Code's
@@ -444,13 +445,17 @@ pub fn harness_command(seat: &Seat, appended: bool) -> Vec<String> {
             let model = format!("{PROVIDER}/{}", file.model);
             let config = format!("{RIG_OMP_HOME}/{OMP_OVERLAY}");
             let tools = seat.omp.tools.as_ref().map_or_else(|| OMP_TOOLS.to_string(), |t| t.join(","));
-            [
-                "omp", "-p", "--mode", "json", "--no-session", "--no-title", "--no-lsp", "--offline", "--no-extensions",
+            let mut cmd: Vec<String> = [
+                "omp", "-p", "--mode", "json", "--no-session", "--no-title", NO_LSP, "--offline", "--no-extensions",
                 "--no-skills", "--no-rules", "--tools", &tools, "--model", &model, "--config", &config,
             ]
             .iter()
             .map(|s| s.to_string())
-            .collect()
+            .collect();
+            if seat.omp.lsp {
+                cmd.retain(|a| a != NO_LSP);
+            }
+            cmd
         }
         Harness::Pi | Harness::ClaudeCode => {
             let harness = file.harness.word().to_string();
@@ -675,19 +680,22 @@ fn is_http_url(s: &str) -> bool {
 }
 
 /// omp's settings for a seat (B-65): the model's context window and reply cap for `models.yml`,
-/// the tools in place of the default, and the overlay's `edit` and `compaction` keys.
+/// the tools in place of the default, the overlay's `edit` and `compaction` keys, and whether omp
+/// starts with its language server (B-101).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OmpSettings {
     pub context_window: Option<u64>,
     pub max_tokens: Option<u64>,
     pub tools: Option<Vec<String>>,
     pub overlay: serde_json::Map<String, Value>,
+    /// Whether omp starts with its language server, without `--no-lsp`; off unless the seat sets it.
+    pub lsp: bool,
 }
 
 impl OmpSettings {
     /// Checks `seat.json`'s `omp`: only [`OMP_REMOTE_KEYS`], the window and the cap whole numbers
-    /// above 0, the tools a non-empty list of [`OMP_TOOL_CHOICES`], and the overlay tables of
-    /// [`OVERLAY_SECTIONS`] with plain keys. The error names what failed.
+    /// above 0, the tools a non-empty list of [`OMP_TOOL_CHOICES`], the overlay tables of
+    /// [`OVERLAY_SECTIONS`] with plain keys, and `lsp` a boolean. The error names what failed.
     pub fn parse(v: &Value) -> Result<OmpSettings, String> {
         let m = v.as_object().ok_or("seat.json: omp is not an object")?;
         if let Some(k) = m.keys().find(|k| !OMP_REMOTE_KEYS.contains(&k.as_str())) {
@@ -726,7 +734,12 @@ impl OmpSettings {
             }
             Some(_) => return Err("seat.json: omp overlay is not a table".into()),
         };
-        Ok(OmpSettings { context_window: whole("context_window")?, max_tokens: whole("max_tokens")?, tools, overlay })
+        let lsp = match m.get("lsp") {
+            None => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err("seat.json: omp lsp is not a boolean".into()),
+        };
+        Ok(OmpSettings { context_window: whole("context_window")?, max_tokens: whole("max_tokens")?, tools, overlay, lsp })
     }
 }
 

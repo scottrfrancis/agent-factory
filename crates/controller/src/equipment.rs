@@ -157,7 +157,9 @@ fn said(name: &str, e: &Equipped) -> String {
     format!("{name}: class {:?}, {} on {}", e.class_name, e.class.harness, e.class.model)
 }
 
-/// A class's harness is one the runner starts, and its harness and model adapters are files.
+/// A class's harness is one the runner starts, its harness and model adapters are files, and its
+/// model adapter's settings, `prompts/model/<adapter>.toml` when there is one, set an `[omp]`
+/// `lsp` that is a boolean or none (B-101).
 fn check_class(dir: &Path, name: &str, c: &Class) -> Result<String, String> {
     if !runner::HARNESSES.contains(&c.harness.as_str()) {
         return Err(format!("class {name} runs harness {}, which the runner does not start", c.harness));
@@ -167,7 +169,12 @@ fn check_class(dir: &Path, name: &str, c: &Class) -> Result<String, String> {
             return Err(format!("class {name} needs prompts/{rel}, which is missing"));
         }
     }
-    Ok(format!("class {name}: passes"))
+    let rel = format!("model/{}.toml", c.adapter);
+    let settings = fs::read_to_string(dir.join("prompts").join(&rel)).ok().and_then(|t| t.parse::<toml::Table>().ok());
+    match settings.as_ref().and_then(|t| t.get("omp")).and_then(toml::Value::as_table).and_then(|o| o.get("lsp")) {
+        None | Some(toml::Value::Boolean(_)) => Ok(format!("class {name}: passes")),
+        Some(v) => Err(format!("class {name}: prompts/{rel} sets [omp] lsp = {v}, which is not true or false")),
+    }
 }
 
 /// A one-session rig names a class the file holds, not a harness and a model.
