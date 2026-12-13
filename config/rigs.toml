@@ -26,6 +26,8 @@ rig-i = { graph = "i" }
 # The laptop test arms on day 7 part 2 (Scott, 2026-12-13), run as reruns after the event, off the
 # scorecard. rig-g-v1 is line G with Qwen's non-thinking sampling.
 rig-g-v1 = { class = "omp-qwen-mtp-v1", provider = "llama", host = "bladerunner", wall_seconds = 7200 }
+# rig-g-tools3 is line G with only read, edit and bash, Claude Code's tools under --bare.
+rig-g-tools3 = { class = "omp-qwen-mtp-tools3", provider = "llama", host = "bladerunner", wall_seconds = 7200 }
 
 # The rigs in the roles the factory fixes. The explainer's class must run Claude Code until B-90.
 [roles]
