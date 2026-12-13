@@ -96,7 +96,7 @@ fn a_leak_is_logged_with_the_word_leak_and_the_path_and_no_accepted_answer() {
     for a in [P1, P2, WRONG_B2, WRONG_A1] {
         assert!(!log.contains(a), "the log holds {a}");
     }
-    assert!(w.pr_files().is_empty(), "something was published");
+    assert_eq!(w.public_branches(), vec!["main".to_string()], "something was published");
 }
 
 #[test]
