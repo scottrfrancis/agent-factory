@@ -162,7 +162,7 @@ Red phases (each new test seen failing before the code existed):
 2. Part 2: `cargo test --offline` after appending the part 2 tests and before touching the
    library — `error[E0432]: unresolved imports common::giant_min_instructions,
    common::parse_giant_barcode`, i.e. the whole `common --test day04` suite failed to build.
-   A second red came from inside `part2_real_input_is_one_barcode_of_1928`, which first
+   A second red came from inside `part2_real_input_is_one_barcode_of_[answer]`, which first
    asserted `joined > total_instructions(..)` and failed (the part 1 *sum* over 4006 lines is
    [answer], far above the joined minimum); the assertion was corrected to compare against the
    largest single-line minimum below and the sum above.

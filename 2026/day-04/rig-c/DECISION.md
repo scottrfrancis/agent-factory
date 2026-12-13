@@ -39,7 +39,7 @@ The plan lists 16 Part 1 inputs and 9 Part 2 rows (`PLAN.md:78-86`, `PLAN.md:90-
 - `rr\noo` → 4: found, pass (`PLAN.md:154`, `common/tests/day04.rs:190`).
 - `?\n?\n?` → 1: found, pass (`PLAN.md:155`, `common/tests/day04.rs:200`).
 - `rr??\n?y?b` → 8: found, pass (`PLAN.md:156`, `common/tests/day04.rs:200`).
-- `parse_giant_barcode("rro??\n?g\n")` → `rro???g`: found, pass (`PLAN.md:157`, `common/tests/day04.rs:163`).
+- `parse_giant_barcode("[puzzle example removed]\n")` → `rro???g`: found, pass (`PLAN.md:157`, `common/tests/day04.rs:163`).
 - Real input is one barcode of 20 000 with minimum [answer] and both methods agreeing: found, pass (`PLAN.md:158`, `common/tests/day04.rs:212`).
 
 ### Added tests
