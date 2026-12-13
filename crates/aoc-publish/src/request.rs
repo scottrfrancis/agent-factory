@@ -42,6 +42,17 @@ impl Request {
     }
 }
 
+/// `nightly`, or `backfill DD` with the day in two digits: the request as
+/// the failure log names it.
+impl std::fmt::Display for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Request::Nightly => f.write_str("nightly"),
+            Request::Backfill(day) => write!(f, "backfill {day:02}"),
+        }
+    }
+}
+
 /// One or two ASCII digits naming 1 to 25.
 fn parse_day(s: &str) -> Option<u8> {
     if !(1..=2).contains(&s.len()) || !s.bytes().all(|b| b.is_ascii_digit()) {
@@ -103,6 +114,13 @@ mod tests {
         let bad = vec![OsString::from("backfill"), OsString::from_vec(vec![0x35, 0xff])];
         assert_eq!(Request::parse_os(bad), None);
         assert_eq!(Request::parse_os(vec![OsString::from_vec(vec![0xff])]), None);
+    }
+
+    #[test]
+    fn a_request_reads_as_nightly_or_backfill_with_two_digits() {
+        assert_eq!(Request::Nightly.to_string(), "nightly");
+        assert_eq!(Request::Backfill(5).to_string(), "backfill 05");
+        assert_eq!(Request::Backfill(12).to_string(), "backfill 12");
     }
 
     #[test]
