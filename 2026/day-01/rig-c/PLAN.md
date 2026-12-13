@@ -101,7 +101,7 @@ Unit tests in `common/src/lib.rs`, plus a binary integration test:
 4. Small `k`: example with `k = 1` → `Some(57)`, `k = 2` → `Some(57 * 43) = Some(2451)`.
 5. Not enough distinct IDs: `top_product(&[4, 4, 9], 3) == None`.
 6. Single repeated ID: `top_product(&[7, 7, 7], 1) == Some(7)`.
-7. Parsing: `parse_ids("57\n57\n55\n\n")` → `vec![57, 57, 55]` (blank line and
+7. Parsing: `parse_ids("[puzzle example removed]\n\n")` → `vec![57, 57, 55]` (blank line and
    trailing newline tolerated).
 8. Real input (`day01` binary integration test, runs the compiled binary with the
    workspace root as cwd so it picks up `./input.txt`): exits successfully, prints a
