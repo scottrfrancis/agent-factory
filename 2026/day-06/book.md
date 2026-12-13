@@ -36,7 +36,7 @@ Two steps turn a scrambled graph into coordinates.
 
 **Step 2, register.** Look for a signed permutation matrix `M` (the 8 symmetries) and a shift `t` with `M·p_i + t = q_i` for each anchor, where `p_i` is the anchor's embedded position and `q_i` its required position. Take `t = q_1 - M·p_1` from the first anchor and keep `M` if the other anchors agree. If the anchors are not on one line, one matrix survives. The answer for any other light `L` is `M·p_L + t`.
 
-**Worked example.** Take a 3 x 3 grid with `m = 2`. A light with `dA = 3` and `dB = 3` sits at `x = (3-3+2)/2 = 1`, `y = (3+3-2)/2 = 2`. In one orientation of the embedding, lights 1, 2, 3 and 7 land at `(0,1)`, `(2,0)`, `(0,2)` and `(2,2)` (`../rigs/rig-a/day-06/common/src/lib.rs:189-191`). Require 1, 2, 3 at `(11,20)`, `(10,22)`, `(12,20)` (`../rigs/rig-a/day-06/common/src/lib.rs:168`). Try the matrix that swaps the axes, `M = [[0,1],[1,0]]`: `M·(0,1) = (1,0)`, so `t = (11,20) - (1,0) = (10,20)`. Light 2 goes to `(0,2) + t = (10,22)` and light 3 to `(2,0) + t = (12,20)`, both as required. Light 7 goes to `(2,2) + t = (12,22)`. No rotation fits, so a reflection is needed.
+**Worked example.** Take a 3 x 3 grid with `m = 2`. A light with `dA = 3` and `dB = 3` sits at `x = (3-3+2)/2 = 1`, `y = (3+3-2)/2 = 2`. In one orientation of the embedding, lights 1, 2, 3 and 7 land at `(0,1)`, `(2,0)`, `(0,2)` and `(2,2)` (`../rigs/rig-a/day-06/common/src/lib.rs:189-191`). Require 1, 2, 3 at `[puzzle example removed]`, `[puzzle example removed]`, `[puzzle example removed]` (`../rigs/rig-a/day-06/common/src/lib.rs:168`). Try the matrix that swaps the axes, `M = [[0,1],[1,0]]`: `M·(0,1) = (1,0)`, so `t = [puzzle example removed] - (1,0) = (10,20)`. Light 2 goes to `(0,2) + t = [puzzle example removed]` and light 3 to `(2,0) + t = [puzzle example removed]`, both as required. Light 7 goes to `(2,2) + t = [puzzle example removed]`. No rotation fits, so a reflection is needed.
 
 **Cost.** Embedding is two BFS runs, O(N+E), with N = 1681 lights and E = 3280 wires. The registration is 8 candidate matrices times a few products, constant. Memory is O(N).
 
@@ -52,14 +52,14 @@ flowchart TD
 
 ### How the puzzle poses it
 
-Part 2 wants coordinates, not the middle. The grid has been flipped and rotated into place on a plane, and three lights have known positions: light 1 at `47,30`, light 2 at `29,59` and light 3 at `56,35`. The task is the position of light 2026. A small example fixes the reading: with lights 1, 2 and 3 at `11,20`, `10,22` and `12,20`, light 7 lands at `12,22`, and the transform is a reflection. Lights 1 and 3 are adjacent and land 1 apart, which gives unit spacing (`../rigs/rig-b/day-06/PLAN.md:187-190`, `../rigs/rig-b/day-06/PLAN.md:248-249`). All four rigs print `[answer]` (`../rigs/rig-a/day-06/PLAN.md:85-86`, `../rigs/rig-b/day-06/PLAN.md:305-311`, `../rigs/rig-c/day-06/PLAN.md:321-324`, `../rigs/rig-d/day-06/PLAN.md:277-290`). Rig-c adds a check that does not use its matrix code: the hop counts from light 2026 to lights 1, 2 and 3 are 29, 18 and 33, equal to the Manhattan distances from `[answer]` to the anchors (`../rigs/rig-c/day-06/PLAN.md:326-332`).
+Part 2 wants coordinates, not the middle. The grid has been flipped and rotated into place on a plane, and three lights have known positions [puzzle text removed]. The task is the position of another light [puzzle text removed]. A small example fixes the reading: with lights 1, 2 and 3 placed [puzzle example removed], light 7 lands [puzzle example removed], and the transform is a reflection. Lights 1 and 3 are adjacent and land 1 apart, which gives unit spacing (`../rigs/rig-b/day-06/PLAN.md:187-190`, `../rigs/rig-b/day-06/PLAN.md:248-249`). All four rigs print `[answer]` (`../rigs/rig-a/day-06/PLAN.md:85-86`, `../rigs/rig-b/day-06/PLAN.md:305-311`, `../rigs/rig-c/day-06/PLAN.md:321-324`, `../rigs/rig-d/day-06/PLAN.md:277-290`). Rig-c adds a check that does not use its matrix code: the hop counts from the target light [puzzle text removed] to lights 1, 2 and 3 are 29, 18 and 33, equal to the Manhattan distances from `[answer]` to the anchors (`../rigs/rig-c/day-06/PLAN.md:326-332`).
 
 ```mermaid
 flowchart LR
   I["input.txt: 1681 lights"] --> P["parse into an adjacency graph"]
   P --> E["embed: two BFS runs give local coordinates"]
   E --> R["register: match lights 1, 2, 3 to their coordinates"]
-  R --> T["apply the map to light 2026"]
+  R --> T["apply the map to the target light"]
   T --> O["answer: [answer]"]
 ```
 
