@@ -97,13 +97,13 @@ Examples containing one square:
 
 Examples containing two squares:
 
-- `#..#\n.##.\n.##.\n#..#` -> 2
+- `[puzzle example removed]` -> 2
 [puzzle example removed]
 
 Other worked examples:
 
-- `#.#.#\n.....\n#.#.#\n.....\n#.#.#` -> 5 (four small, one large)
-- `#####\n#####\n#####\n#####\n#####` -> 30
+- `[puzzle example removed]` -> 5 (four small, one large)
+- `[puzzle example removed]` -> 30
 
 Structural cases:
 
@@ -111,7 +111,7 @@ Structural cases:
 - `#` -> 0 (single cell)
 - `####` -> 0 (no second row: no squares)
 - `#.#\n...\n#.#` -> 1 (corners only 2 rows apart)
-- `#.#.#\n.....\n#.#.#` -> 2 (row gap 2 pairs columns 2 apart: 0-2 and 2-4; 0-4 is a rectangle)
+- `[puzzle example removed]` -> 2 (row gap 2 pairs columns 2 apart: 0-2 and 2-4; 0-4 is a rectangle)
 - `side_must_equal_row_gap`: `#..#\n#..#` -> 0 (four trees, but the side would have to be 3 while the rows are 1 apart: rectangles don't count)
 - `dense_maps_agree_with_brute_force`, `bitset_matches_brute_force_on_random_maps`: about 50 randomly generated maps (xorshift64, sizes up to 14x16, densities 10-70%) for which `count_squares` must equal an independent O(h^2 w^2) corner scan written in the test file.
 
@@ -150,7 +150,7 @@ Answer for part 1: **[answer]**.
 
 Departures from the plan, and why:
 
-- The plan's expected value for `#.#.#\n.....\n#.#.#` was wrong (3); the side
+- The plan's expected value for `[puzzle example removed]` was wrong (3); the side
   must equal the row gap 2, so only the column pairs 0-2 and 2-4 qualify and the
   answer is 2. The brute-force cross-check in the tests caught it, and the
   `Tests` section above now reads 2. Consistent with the puzzle's own
@@ -281,14 +281,14 @@ Examples that contain 6 squares (four small, a medium and a large):
 
 Other worked examples:
 
-- `#.###\n.##.#\n##.##\n.#.#.\n.##.#` -> 5 (part 1 counted 1 of these)
+- `[puzzle example removed]` -> 5 (part 1 counted 1 of these)
 - 7 x 7 all trees -> 196
 
 Structural and cross-check cases:
 
 - `""` -> 0, `#` -> 0, `####` -> 0.
 - `##\n##` -> 1: the one unit square; no rotated square fits a 2 x 2 map.
-- `#.#\n...\n#.#` -> 1 and `#####\n#####\n#####` -> 6 (only the shapes `(1,0)`,
+- `#.#\n...\n#.#` -> 1 and `[puzzle example removed]` -> 6 (only the shapes `(1,0)`,
   `(2,0)` and `(1,1)` fit a 3 x 3 point grid, giving 4 + 1 + 1 squares),
   pinning down which shapes exist on a small map.
 - `part2_extends_part1`: on the random maps below, `count_all_squares >=
