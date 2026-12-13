@@ -201,7 +201,7 @@ pub struct SeatFile {
     /// The model's `[server]` table, as JSON.
     pub server: Option<Value>,
     /// The model's `[omp]` keys for the laptop (`context_window`, `max_tokens`, `tools`,
-    /// `overlay`), as JSON.
+    /// `overlay`, `lsp`, `system_prompt`), as JSON.
     pub omp: Option<Value>,
     /// The plan unit of a two-unit seat (B-71).
     pub plan: Option<PlanFile>,

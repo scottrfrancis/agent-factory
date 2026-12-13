@@ -56,12 +56,12 @@ use std::time::{Duration, Instant};
 use factory_core::Rig;
 use serde_json::{Value, json};
 
-use crate::prompts::{APPEND_FILE, OMP_REMOTE_KEYS, Sha256};
+use crate::prompts::{APPEND_FILE, OMP_REMOTE_KEYS, SYSTEM_PROMPT_WORDS, Sha256, system_prompt_flag};
 use crate::remote::{
     BUILD_UNIT, Harness, LLAMA_IMAGE, MODEL_ALIAS, MODEL_CONTAINER, MODEL_PORT, NETWORK, PLAN_MEMBER, PLAN_UNIT, PROVIDER,
     RECIPE_FILES, RIG_IMAGE, RIG_OMP_HOME, Request, SeatFile, THINKING_DEFAULT, Versions, is_version_word,
 };
-use crate::runner::{OMP_TOOLS, RIG_PUZZLE, RIG_WORKSPACE, harness_args};
+use crate::runner::{NO_LSP, OMP_TOOLS, RIG_PUZZLE, RIG_WORKSPACE, harness_args};
 use crate::tar;
 
 pub const DONE: u8 = 0;
@@ -99,9 +99,13 @@ const FIXED_ARGS: [&str; 15] = [
 pub const OWNED_FLAGS: [&str; 5] = ["--model", "-m", "--host", "--port", "--api-key"];
 /// What every `env` name of a llama seat starts with.
 pub const ENV_PREFIX: &str = "LLAMA_ARG_";
-/// The tools a seat may give omp: the default list and `eval`, whose browser has no route out of
-/// `af-g`.
-pub const OMP_TOOL_CHOICES: [&str; 8] = ["read", "edit", "write", "bash", "grep", "glob", "todo", "eval"];
+/// The tools a seat may give omp: the default list, `eval`, whose browser has no route out of
+/// `af-g`, and omp 19.1.1's other default tools (B-102). Two of its defaults stay out:
+/// `web_search` needs the network, which the rig does not have, and `ask` needs a person at the
+/// keyboard.
+pub const OMP_TOOL_CHOICES: [&str; 14] = [
+    "read", "edit", "write", "bash", "grep", "glob", "todo", "eval", "find", "task", "wait", "lsp", "ast_edit", "debug",
+];
 /// The sections of omp's overlay a seat may set.
 pub const OVERLAY_SECTIONS: [&str; 2] = ["edit", "compaction"];
 /// The model container's labels: the hash of its settings, and its kind.
@@ -428,8 +432,11 @@ pub fn unit_argv(dir: &Path, layers: &Path, seat: &Seat, appended: bool) -> Vec<
 
 /// The command the rig's image runs for the seat, after the image:
 ///
-/// - omp with the seat's tools, the provider of `models.yml` and the overlay, then the adapters
-///   from the layers file, the thinking setting unless it is `default`, and the wall limit;
+/// - omp with the seat's tools, the provider of `models.yml` and the overlay, without its language
+///   server unless the seat's `omp.lsp` is true (B-101), then the adapters from the layers file,
+///   with `--system-prompt` in place of `--append-system-prompt` when the seat's
+///   `omp.system_prompt` is `replace` (B-100), the thinking setting unless it is `default`, and
+///   the wall limit;
 /// - pi or Claude Code as the Docker runner starts them on dev ([`harness_args`]), pi on the
 ///   [`PROVIDER`] provider, then the adapters from the layers file: pi's
 ///   `--append-system-prompt`, then its `--thinking` unless it is `default`, and Claude Code's
@@ -444,13 +451,17 @@ pub fn harness_command(seat: &Seat, appended: bool) -> Vec<String> {
             let model = format!("{PROVIDER}/{}", file.model);
             let config = format!("{RIG_OMP_HOME}/{OMP_OVERLAY}");
             let tools = seat.omp.tools.as_ref().map_or_else(|| OMP_TOOLS.to_string(), |t| t.join(","));
-            [
-                "omp", "-p", "--mode", "json", "--no-session", "--no-title", "--no-lsp", "--offline", "--no-extensions",
+            let mut cmd: Vec<String> = [
+                "omp", "-p", "--mode", "json", "--no-session", "--no-title", NO_LSP, "--offline", "--no-extensions",
                 "--no-skills", "--no-rules", "--tools", &tools, "--model", &model, "--config", &config,
             ]
             .iter()
             .map(|s| s.to_string())
-            .collect()
+            .collect();
+            if seat.omp.lsp {
+                cmd.retain(|a| a != NO_LSP);
+            }
+            cmd
         }
         Harness::Pi | Harness::ClaudeCode => {
             let harness = file.harness.word().to_string();
@@ -459,7 +470,11 @@ pub fn harness_command(seat: &Seat, appended: bool) -> Vec<String> {
         }
     };
     if appended {
-        let flag = if file.harness == Harness::ClaudeCode { "--append-system-prompt-file" } else { "--append-system-prompt" };
+        let flag = match file.harness {
+            Harness::ClaudeCode => "--append-system-prompt-file",
+            Harness::Omp => system_prompt_flag(seat.omp.replace_system_prompt),
+            Harness::Pi => system_prompt_flag(false),
+        };
         cmd.extend([flag.to_string(), layers_file]);
     }
     match file.harness {
@@ -675,19 +690,27 @@ fn is_http_url(s: &str) -> bool {
 }
 
 /// omp's settings for a seat (B-65): the model's context window and reply cap for `models.yml`,
-/// the tools in place of the default, and the overlay's `edit` and `compaction` keys.
+/// the tools in place of the default, the overlay's `edit` and `compaction` keys, whether omp
+/// starts with its language server (B-101), and whether the layers replace its system prompt
+/// (B-100).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OmpSettings {
     pub context_window: Option<u64>,
     pub max_tokens: Option<u64>,
     pub tools: Option<Vec<String>>,
     pub overlay: serde_json::Map<String, Value>,
+    /// Whether omp starts with its language server, without `--no-lsp`; off unless the seat sets it.
+    pub lsp: bool,
+    /// Whether omp takes the layers file with `--system-prompt`, as its whole system prompt: the
+    /// seat's `system_prompt` is `replace`. Off for `append` or no key.
+    pub replace_system_prompt: bool,
 }
 
 impl OmpSettings {
     /// Checks `seat.json`'s `omp`: only [`OMP_REMOTE_KEYS`], the window and the cap whole numbers
-    /// above 0, the tools a non-empty list of [`OMP_TOOL_CHOICES`], and the overlay tables of
-    /// [`OVERLAY_SECTIONS`] with plain keys. The error names what failed.
+    /// above 0, the tools a non-empty list of [`OMP_TOOL_CHOICES`], the overlay tables of
+    /// [`OVERLAY_SECTIONS`] with plain keys, `lsp` a boolean, and `system_prompt` one of
+    /// [`SYSTEM_PROMPT_WORDS`]. The error names what failed.
     pub fn parse(v: &Value) -> Result<OmpSettings, String> {
         let m = v.as_object().ok_or("seat.json: omp is not an object")?;
         if let Some(k) = m.keys().find(|k| !OMP_REMOTE_KEYS.contains(&k.as_str())) {
@@ -726,7 +749,24 @@ impl OmpSettings {
             }
             Some(_) => return Err("seat.json: omp overlay is not a table".into()),
         };
-        Ok(OmpSettings { context_window: whole("context_window")?, max_tokens: whole("max_tokens")?, tools, overlay })
+        let lsp = match m.get("lsp") {
+            None => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err("seat.json: omp lsp is not a boolean".into()),
+        };
+        let replace_system_prompt = match m.get("system_prompt") {
+            None => false,
+            Some(Value::String(s)) if SYSTEM_PROMPT_WORDS.contains(&s.as_str()) => s == "replace",
+            Some(_) => return Err(format!("seat.json: omp system_prompt is not one of {SYSTEM_PROMPT_WORDS:?}")),
+        };
+        Ok(OmpSettings {
+            context_window: whole("context_window")?,
+            max_tokens: whole("max_tokens")?,
+            tools,
+            overlay,
+            lsp,
+            replace_system_prompt,
+        })
     }
 }
 
@@ -1854,7 +1894,7 @@ mod tests {
         for tool in ["read", "edit", "write", "bash", "grep", "glob", "todo", "eval"] {
             assert!(OmpSettings::parse(&json!({ "tools": [tool] })).is_ok(), "{tool}");
         }
-        for tool in ["web_search", "task", "bogus", "fetch", "READ", ""] {
+        for tool in ["web_search", "ask", "bogus", "fetch", "READ", ""] {
             omp_refused(json!({ "tools": ["read", tool] }), &format!("{tool:?}"));
         }
         omp_refused(json!({ "tools": [] }), "tools");
@@ -1890,7 +1930,7 @@ mod tests {
         assert_eq!(s.omp.max_tokens, Some(5));
         assert_eq!(s.file, file);
         assert!(Seat::from_file(SeatFile { server: Some(json!({ "kind": "x" })), ..seat_file("high") }).is_err());
-        assert!(Seat::from_file(SeatFile { omp: Some(json!({ "tools": ["task"] })), ..seat_file("high") }).is_err());
+        assert!(Seat::from_file(SeatFile { omp: Some(json!({ "tools": ["ask"] })), ..seat_file("high") }).is_err());
         assert_eq!(seat("high").server, None);
     }
 

@@ -90,7 +90,9 @@ fn the_live_rigs_file_parses_names_each_rig_once_and_each_model_has_an_adapter()
 }
 
 const OWNED: [&str; 4] = ["--model", "--host", "--port", "--api-key"];
-const TOOLS: [&str; 8] = ["read", "edit", "write", "bash", "grep", "glob", "todo", "eval"];
+const TOOLS: [&str; 14] = [
+    "read", "edit", "write", "bash", "grep", "glob", "todo", "eval", "find", "task", "wait", "lsp", "ast_edit", "debug",
+];
 
 fn check_tables(model: &str, t: &toml::Table) {
     if let Some(s) = t.get("server") {
