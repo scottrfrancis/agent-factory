@@ -159,6 +159,23 @@ fn an_emphasised_word_and_an_ellipsis_are_left_while_a_value_beside_them_is_repl
     );
 }
 
+#[test]
+fn a_number_in_a_line_reference_or_a_transcript_turn_is_left_and_other_uses_are_replaced() {
+    // 905 is a value on the part 2 page. A line or range after `file.ext:` and a lone `T905`
+    // are references; `y:` has no file name before its colon, and the minus stays as text.
+    let refs = "Seen at (`PLAN.md:120-905`, `lib.rs:905`, `T905`) in the run.\n";
+    let chapter = format!(
+        "# Day 5\n\n{refs}Point is `Point{{x:12,y:-905}}` here.\nIt scores 905 again.\n"
+    );
+    let w = publish("refs", &[book(&chapter)]);
+    assert_eq!(
+        w.pr_raw("2026/day-05/book.md"),
+        format!(
+            "# Day 5\n\n{refs}Point is `Point{{x:12,y:-{M}}}` here.\nIt scores {M} again.\n"
+        )
+    );
+}
+
 // ---- lines stay ----
 
 /// `text` with each value of the fixture pages replaced by the marker.
