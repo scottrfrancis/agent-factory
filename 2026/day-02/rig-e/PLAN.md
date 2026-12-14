@@ -66,10 +66,10 @@ whitespace trimming is tolerated).
 
 All in `common` (`src/lib.rs` unit tests), calling `solve` on parsed strings:
 
-1. Puzzle walkthrough: program `obbvb` → `16` (steps 1, 3, 6, 1, 5).
-2. Example: `roygbv` → `11` (first step 6, then five steps of 1).
-3. Example: `vbgyor` → `30`.
-4. Example: `vvvvvv` → `35` (same-color repeats each cost 6 minus the first
+1. Puzzle walkthrough: program [puzzle example removed] → `16` (steps 1, 3, 6, 1, 5).
+2. Example: [puzzle example removed] → `11` (first step 6, then five steps of 1).
+3. Example: [puzzle example removed] → `30`.
+4. Example: [puzzle example removed] → `35` (same-color repeats each cost 6 minus the first
    landing on violet: 5 + 6·5).
 5. Empty program → `0`.
 6. Single instruction `r` → `6` (same-color-from-start edge case).
@@ -96,8 +96,8 @@ greedy pick, worth distance `6` for `k = 0` and `6 - k` otherwise. Moving
 to a color-`t` waypoint sets the new current color to `t`. No tie-breaking
 or lookahead is required, and the puzzle's "rearrangement" is exactly this
 greedy simulation (verified against all three part-2 examples by hand:
-`rybryb` → 32, `vrvbvg` → 33, `groovyyoyo` → 55, and the walkthrough of
-`roygbvroygbvroygbv` → 103).
+`rybryb` → 32, [puzzle example removed] → 33, [puzzle example removed] → 55, and the walkthrough of
+[puzzle example removed] → [puzzle example removed]).
 
 ## Input
 
@@ -146,11 +146,11 @@ Part 1's `solve` stays untouched; the binary now prints `solve_part2`.
 In `common`, calling `solve_part2(&parse(program))`:
 
 1. Walkthrough: `rybryb` → `32` (greedy yields `rrbbyy`: 6+6+4+6+4+6).
-2. Example: `vrvbvg` → `33` (greedy yields `rvvvbg`).
-3. Example: `groovyyoyo` → `55`.
-4. Example: `roygbvroygbvroygbv` → `103`.
+2. Example: [puzzle example removed] → `33` (greedy yields `rvvvbg`).
+3. Example: [puzzle example removed] → `55`.
+4. Example: [puzzle example removed] → [puzzle example removed].
 5. Edge: empty program → `0`.
-6. Edge: `vvvvvv` → `35` (matches part 1 when rearrangement is a no-op).
+6. Edge: [puzzle example removed] → `35` (matches part 1 when rearrangement is a no-op).
 
 No differing parameters between examples and the real puzzle, so
 `solve_part2` takes no extra parameter. The binary `day02` reads
@@ -161,8 +161,8 @@ and nothing else.
 
 - `cargo test --offline`: first run red (6/6 failed on `unimplemented!()`
   stubs), then green after implementing `parse` and `solve` — all 6 tests
-  pass, including the four puzzle examples (`obbvb`→16, `roygbv`→11,
-  `vbgyor`→30, `vvvvvv`→35).
+  pass, including the four puzzle examples ([puzzle example removed]→16, [puzzle example removed]→11,
+  [puzzle example removed]→30, [puzzle example removed]→35).
 - `cargo run --release --offline` in `/work` (with `input.txt` copied from
   `/puzzle/input.txt`): prints `[answer]` and nothing else (`od -c` shows exactly
   `3 5 8 2 \n`); wall time ~0.19 s including the build, the run itself is
@@ -178,8 +178,8 @@ and nothing else.
 - `cargo test --offline`: first run red (6/6 new part-2 tests failed on the
   `unimplemented!()` stub while the 6 part-1 tests stayed green), then
   green after implementing `solve_part2` — all 12 tests pass, including
-  the four puzzle examples (`rybryb`→32, `vrvbvg`→33, `groovyyoyo`→55,
-  `roygbvroygbvroygbv`→103) and the edge cases.
+  the four puzzle examples (`rybryb`→32, [puzzle example removed]→33, [puzzle example removed]→55,
+  [puzzle example removed]→[puzzle example removed]) and the edge cases.
 - `cargo run --release --offline` in `/work` (binary `day02`, with
   `input.txt` copied from `/puzzle/input.txt`): prints `[answer]` and nothing
   else (`od -c` shows exactly `5 6 9 5 \n`); wall time ~0.18 s including

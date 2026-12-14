@@ -94,7 +94,7 @@ category_part2: geometry
 - All 18 tests pass: 7 from Part 1 and 11 for Part 2 (`T62`, `PLAN.md:297-304`).
 - The binary prints exactly `[answer]\n` with exit 0, about 0.02 s through cargo and about 1 ms directly (`T62`, `PLAN.md:305-311`).
 - The mutation runs show which tests can fail: dropping the identity-only orientation, the `V == 1` shortcut or a shifted `y` each turn tests red, and a mirrored `x` turns none red, as the D4 fit absorbs it (`T36`, `T37`, `T39`).
-- The self-test lists the solver's own checks on the real input: 41 x 41 lights, 4 corners, a bijective embedding and one image of light 2026 (`PLAN.md:308-311`).
+- The self-test lists the solver's own checks on the real input: 41 x 41 lights, 4 corners, a bijective embedding and one image of light [puzzle example removed] (`PLAN.md:308-311`).
 
 ## Limits
 

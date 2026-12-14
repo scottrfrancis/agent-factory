@@ -36,7 +36,7 @@ The binary reads `input.txt` (the puzzle input) from its working directory as a
 string. Each non-empty line has the form `ID-n1,n2,...`: split at the first
 `-` to get the left light ID, split the remainder on `,` to get the neighbour
 IDs, and parse every token as `u32`. IDs are sparse and arbitrary (this input
-uses IDs up to 2026 with 345 IDs unused), so IDs are never used as array indices;
+uses IDs up to [puzzle example removed] with 345 IDs unused), so IDs are never used as array indices;
 they are mapped to compact vertex indices. A line may list only some of a
 light's wires (the example's light `7` lists only `8`, although `5` also connects
 to `7`), so the edge set is the union over all lines, deduplicated as unordered
@@ -73,7 +73,7 @@ Cost at the input's size: parsing is `O(L + E)` with `L = 1577` lines and
 
 ## Edge cases
 
-- Undirected wires: `1-2` and `2-1` describe the same wire; the same wire may be
+- Undirected wires: [puzzle example removed] and [puzzle example removed] describe the same wire; the same wire may be
   listed from either endpoint (the real input lists each wire exactly once, but
   deduplication keeps the graph correct regardless).
 - Wires are distributed arbitrarily across lines; only the union matters. Some
@@ -98,7 +98,7 @@ real `input.txt`.
    ```
    Expected: 9 lights, 12 unique wires, degree histogram 4 lights of degree 2,
    4 of degree 3, 1 of degree 4.
-2. `parse_is_undirected_and_deduplicated` — input `1-2,2` then `2-1` (and a
+2. `parse_is_undirected_and_deduplicated` — input `1-2,2` then [puzzle example removed] (and a
    trailing blank line). Expected: 2 lights, 1 wire, both degree 1.
 3. `center_example` — `center_light(parse(<example manual>))` returns `6`.
 4. `center_synthetic_5x5` — build a `5 x 5` grid manual with permuted IDs

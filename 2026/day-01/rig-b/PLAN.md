@@ -115,7 +115,7 @@ the 3rd/4th least common count is an error. The real input is unambiguous:
 Part 2 tests (in `common`, example first):
 
 8. **Example (puzzle):** the same 21-line example → `solve_part2` =
-   `193050`.
+   [puzzle example removed].
 9. **Example bottom three:** `bottom_k(example, 3)` = `[55, 45, 78]`
    (counts 1, 2, 3).
 10. **Tie inside bottom three is fine:** `"1\n2\n3\n3\n4\n4\n4\n"` →

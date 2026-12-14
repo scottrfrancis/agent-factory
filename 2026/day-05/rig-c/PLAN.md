@@ -46,7 +46,7 @@ whitespace between buttons are irrelevant), strip the brackets, and classify the
 Anything else is a parse error (`Result`/`panic` with a message). `A`/`B` are kept as digit
 *strings* for the string-valued buttons (`Append`, `Replace`) so the semantics stay faithful even
 if a token has more than one digit; the numeric ones become `u64`. The example's button row
-`[9] [*9] [/2] [1->9] [oct] [bksp]` parses through the same function, so the tests exercise the
+[puzzle example removed] parses through the same function, so the tests exercise the
 real parser.
 
 Types: `Microwave { buttons: Vec<Button> }`, `Button` as above, screen values are `u64`.
@@ -79,10 +79,10 @@ Types: `Microwave { buttons: Vec<Button> }`, `Button` as above, screen values ar
 - `Replace { from, to }`: `format!("{v}").replace(from, to).parse()`. Empty result → `0`. Note
   `v == 0` with `from == "0"` naturally becomes `to`, matching the `[0->8]` example.
 - `Oct`: `format!("{v:o}").parse::<u64>()` — the octal digit string re-read as a decimal display
-  (`123 → 173 → 255`).
+  (`[puzzle example removed] → [puzzle example removed] → [puzzle example removed]`).
 - `Backspace`: `v / 10` (covers "single digit becomes 0" and "0 stays 0").
 
-Cost at the input's size: `B = 9` buttons, `presses = 3`, so at most `9 + 81 + 729 = 819` presses
+Cost at the input's size: `B = 9` buttons, `presses = 3`, so at most `9 + 81 + [puzzle example removed] = [puzzle example removed]` presses
 are evaluated and ≤ 730 values are stored — microseconds. Memory `O(|seen| · (1))` plus a handful
 of small string formattings per press. The same function handles larger `presses` (part 2) at
 `O(B^presses)` states; the values stay inside `u64` for up to ~19 appends.
@@ -94,10 +94,10 @@ of small string formattings per press. The same function handles larger `presses
 - Pressing a button that leaves the value unchanged must not loop forever — handled by the
   visited set (e.g. `[*7]` on `0`, `[bksp]` on `0`, `[/2]` on `1`).
 - `[bksp]` on a one-digit value gives `0`, and on `0` stays `0`.
-- `[/A]` floors: `118 → 16 → 2` (not round-to-nearest).
+- `[/A]` floors: `[puzzle example removed] → 16 → 2` (not round-to-nearest).
 - `[oct]` reinterprets the octal digits as a decimal display, and the result is then used as a
-  decimal number by later buttons (`123 → 173`, `173 → 255`).
-- `[A->B]` replaces *all* occurrences (`101 → 808`), works on the digit string not the number, and
+  decimal number by later buttons (`[puzzle example removed] → [puzzle example removed]`, `[puzzle example removed] → [puzzle example removed]`).
+- [puzzle example removed] replaces *all* occurrences (`[puzzle example removed] → [puzzle example removed]`), works on the digit string not the number, and
   on `0` with `from = "0"` yields `B`; a replacement that produces leading zeros (or all zeros)
   reads back as the corresponding value, e.g. `12 [1->0] → "02" → 2`, which is the value the
   screen would show.
@@ -109,16 +109,16 @@ of small string formattings per press. The same function handles larger `presses
 
 All in `common/tests/microwave.rs` plus parser/press unit tests in `common/src/lib.rs`.
 
-1. `puzzle_example_sum` — input `[9] [*9] [/2] [1->9] [oct] [bksp]`, `reachable(3)`,
-   sum == `4268`.
+1. `puzzle_example_sum` — input [puzzle example removed], `reachable(3)`,
+   sum == [puzzle example removed].
 2. `puzzle_example_set` — same input, `reachable(3)` == exactly
    `{0,1,2,4,5,8,9,11,13,36,40,49,81,89,99,119,121,143,729,819,891,999}` (22 values incl. `0`).
-3. `append_only` — input `[9]`, `reachable(3)` == `[0, 9, 99, 999]`.
+3. `append_only` — input `[9]`, `reachable(3)` == `[0, 9, 99, [puzzle example removed]]`.
 4. `at_most_n_not_exactly_n` — input `[9] [2]`, `reachable(1)` == `[0, 2, 9]` and `reachable(2)`
    == `[0, 2, 9, 22, 29, 92, 99]` (values from fewer presses stay in the set).
 5. Per-button `press` unit tests from the puzzle text: `Append("3")`: `0→3`, `3→33`;
-   `Mul(11)`: `0→0`, `123→1353`; `Div(7)`: `118→16`, `16→2`; `Replace("1","8")`: `101→808`;
-   `Replace("0","8")`: `0→8`; `Oct`: `123→173`, `173→255`; `Backspace`: `26→2`, `2→0`, `0→0`.
+   `Mul(11)`: `0→0`, `[puzzle example removed]→[puzzle example removed]`; `Div(7)`: `[puzzle example removed]→16`, `16→2`; `Replace("1","8")`: `[puzzle example removed]→[puzzle example removed]`;
+   `Replace("0","8")`: `0→8`; `Oct`: `[puzzle example removed]→[puzzle example removed]`, `[puzzle example removed]→[puzzle example removed]`; `Backspace`: `26→2`, `2→0`, `0→0`.
 6. `parses_real_input` — the real row parses to 9 buttons:
    `Mul(8), Oct, Replace("0","9"), Mul(7), Div(2), Replace("1","9"), Backspace, Append("3"), Append("2")`.
 7. `real_input_smoke` — on the real row, `reachable(0) == [0]`, `reachable(3)` has 94 values,
@@ -141,8 +141,8 @@ Two things, and the search strategy itself does not change.
    is the *reachability closure* of `0`, i.e. the least set `R` with `0 ∈ R` and
    `v ∈ R ⇒ press(v, b) ∈ R` for every button `b`.
 2. **A press that would overflow the display does nothing**: it leaves the value unchanged instead
-   of producing a longer one. `[*2]` on `4096` gives `8192`, and `[*2]` on `8192` (→ `16384`, five
-   digits) leaves `8192`.
+   of producing a longer one. [puzzle example removed] on [puzzle example removed] gives [puzzle example removed], and [puzzle example removed] on [puzzle example removed] (→ `16384`, five
+   digits) leaves [puzzle example removed].
 
 ### Approach
 
@@ -196,7 +196,7 @@ fixpoint is shallow and no pruning trick is needed.
   show `23357` (five digits) and so does nothing, while `[oct]` on `1024` → `2000` is allowed;
   `[/2]` and `[bksp]` can never lengthen the display.
 - `[A]` on `9999` (five digits) does nothing; on `0` it replaces, so it is one digit and allowed.
-- `[A->B]` lengthens only when `B` is longer than `A`; with the real row's one-digit → one-digit
+- [puzzle example removed] lengthens only when `B` is longer than `A`; with the real row's one-digit → one-digit
   replaces the length never changes.
 - A replacement can produce leading zeros, which are not separate display digits: the string is
   read back as a number (`111 [1->0]` shows `0`), and the digit-count test is applied to the string
@@ -213,13 +213,13 @@ All in `common/tests/microwave.rs`, against `reachable_within` / `sum_reachable_
 `press_capped`.
 
 1. `puzzle_example_closure` — input `[9] [*9] [/2] [1->9] [oct] [bksp]],
-   `sum_reachable_within(4) == 35332647`; the set has 8040 values, contains `0` and `9999`.
+   `sum_reachable_within(4) == [puzzle example removed]`; the set has 8040 values, contains `0` and `9999`.
 2. `cap_makes_an_overflowing_press_a_no_op` — `press_capped(·, ·, 4)` on the puzzle's own numbers:
-   `[*2]`: `4096 → 8192` and `8192 → 8192`; `[9]`: `123 → 1239`, `9999 → 9999`;
-   `[oct]`: `1024 → 2000`, `9999 → 9999`; `[/2]`: `9999 → 4999`; `[bksp]`: `9999 → 999`;
+   [puzzle example removed]: `[puzzle example removed] → [puzzle example removed]` and `[puzzle example removed] → [puzzle example removed]`; `[9]`: `[puzzle example removed] → 1239`, `9999 → 9999`;
+   `[oct]`: `1024 → 2000`, `9999 → 9999`; `[/2]`: `9999 → 4999`; `[bksp]`: `9999 → [puzzle example removed]`;
    `[1->9]`: `1111 → 9999`; `[*9]` on `0 → 0`.
 3. `closure_smaller_capacity` — row `[9]`: `reachable_within(1) == [0, 9]`,
-   `reachable_within(2) == [0, 9, 99]`, `reachable_within(4) == [0, 9, 99, 999, 9999]`.
+   `reachable_within(2) == [0, 9, 99]`, `reachable_within(4) == [0, 9, 99, [puzzle example removed], 9999]`.
 4. `closure_smaller_capacity_growth` — row `[3] [*2]`, capacity 2:
    `reachable_within(2) == [0, 3, 6, 12, 24, 33, 48, 63, 66, 96]` (doubling `96` would need three
    digits, so `96` is a fixed point).
@@ -250,8 +250,8 @@ What ran:
   which holds a copy of the input, prints the same. Binary wall time ≈ 1 ms (36 ms including
   cargo's own startup), `cargo test` ≈ 0.2 s.
 - Cross-check: `brute_force_sequences_agree` reproduces the same 94-value set by enumerating all
-  `9 + 81 + 729 = 819` button sequences directly, and `puzzle_example_sum` reproduces the puzzle's
-  `4268` through the same `reachable(3)` entry point.
+  `9 + 81 + [puzzle example removed] = [puzzle example removed]` button sequences directly, and `puzzle_example_sum` reproduces the puzzle's
+  [puzzle example removed] through the same `reachable(3)` entry point.
 
 Answer to part 1: **[answer]** (94 distinct values, largest `933`).
 
@@ -259,7 +259,7 @@ Departures from the plan:
 
 - `press` is an associated function `Microwave::press(value, &button)` rather than a method, since
   a button press does not depend on the rest of the button row; the tests call it that way.
-- The plan's test 4 originally used `[*2]` and expected `2` after one press; that was wrong (on a
+- The plan's test 4 originally used [puzzle example removed] and expected `2` after one press; that was wrong (on a
   display of `0` multiplication leaves `0`), so the row is `[9] [2]`. This was a bad expectation in
   the plan, caught by the red run, not a bug in the implementation.
 - Added the `brute_force_sequences_agree` cross-check test (test 8) beyond the plan's list; it
@@ -277,13 +277,13 @@ What ran:
   Test-first: the part-2 tests were written first and the first `cargo test` failed to build
   (`no method named reachable_within`, `no function press_capped`) — the red state — then
   `display_after` / `press_capped` / `reachable_within` turned every one of them green without
-  touching a part-1 expectation; `puzzle_example_sum` (4268) and `real_input_smoke` ([answer]) still
+  touching a part-1 expectation; `puzzle_example_sum` ([puzzle example removed]) and `real_input_smoke` ([answer]) still
   pass unchanged.
 - `cargo test --offline --release` — the same 17 tests green in 0.06 s.
 - `cargo run --offline --release` from `/work` prints exactly `[answer]` and nothing else
   (`od -c` shows `[answer]\n`); the same binary run from `day05/`, which holds a copy of the input,
   prints the same. Wall time ≈ 7 ms for the binary (28 ms including cargo's own startup).
-- The example row reproduces the puzzle's part-2 figure `35332647` through the same
+- The example row reproduces the puzzle's part-2 figure [puzzle example removed] through the same
   `sum_reachable_within(4)` entry point the binary uses (test `puzzle_example_closure`).
 - Three independent agreements on the answer: the worklist (`reachable_within`), a repeated-sweep
   fixpoint that uses the *uncapped* `press` and discards results above `9999`

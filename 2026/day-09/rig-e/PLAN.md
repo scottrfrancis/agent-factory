@@ -88,7 +88,7 @@ for originally known segments, `None` for damaged ones — plus the grid dimensi
   forced cells.
 - Chains: deciding one cell may force the next only after intermediate cells are
   decided, hence the worklist rather than a single sweep.
-- The answer must fit 64 bits; the position factor uses a per-column stride of 1000.
+- The answer must fit 64 bits; the position factor uses a per-column stride of [puzzle example removed].
 - Ragged input or an unknown glyph is a hard error: no output, non-zero exit.
 
 ## Tests

@@ -22,7 +22,7 @@ unique (even `n`), there is no exact middle and we report an error.
 
 ## Input
 
-- Text, one record per non-blank line: `ID-ID,ID,...` (e.g. `5-7,6,2`).
+- Text, one record per non-blank line: `ID-ID,ID,...` (e.g. [puzzle example removed]).
   Lines are trimmed; blank lines (including a trailing newline) are skipped.
 - Split each line once on `-` into the left ID and the right-hand list; split
   the list on `,`. Every ID is parsed as `u32`. A line whose right side is
@@ -30,7 +30,7 @@ unique (even `n`), there is no exact middle and we report an error.
   (missing `-`, non-numeric token) is a parse error `Err(String)` naming the
   line.
 - IDs are arbitrary labels: the real input has 1681 distinct IDs spread over
-  1..=2026, so they are mapped to dense indices `0..V` in first-seen order.
+  1..=[puzzle example removed], so they are mapped to dense indices `0..V` in first-seen order.
 - Each pair `(a, b)` adds the undirected edge `a–b`. The same edge may be
   listed from both sides or twice, and the same ID may head more than one
   line; nodes may appear only on right-hand sides (no line of their own).
@@ -77,7 +77,7 @@ same function.
 ## Edge cases
 
 - Edges are undirected and may be listed from either endpoint only (the
-  example lists `4–9` only as `9-2,4`), from both, or more than once →
+  example lists `4–9` only as [puzzle example removed]), from both, or more than once →
   symmetric insertion + dedup.
 - An ID may head several lines; an ID may never head a line (e.g. a corner
   whose neighbours all list it) → nodes are created from both sides.
@@ -176,11 +176,11 @@ All in `common` (unit tests in `common/src/lib.rs`), example first:
 Part 1 only needed one node, so it never rebuilt the layout. Part 2 needs the
 actual grid coordinates of every light, then a rigid motion of the plane that
 puts lights `1`, `2` and `3` on their given coordinates, and then the image of
-light `2026` under that motion. "Flipping and rotating" means the motion's
+light [puzzle example removed] under that motion. "Flipping and rotating" means the motion's
 linear part is one of the 8 symmetries of the square (the dihedral group D4:
 the 2×2 signed permutation matrices) plus an integer translation. The spacing
 is one coordinate unit per wire: the example puts adjacent lights `1` and `3`
-at `11,20` and `12,20`. Parsing (`parse`, `Graph`) and `bfs` are reused
+at [puzzle example removed] and [puzzle example removed]. Parsing (`parse`, `Graph`) and `bfs` are reused
 unchanged; `middle_light` stays as it is.
 
 ### Step 1: embed the graph in the grid (`grid_positions`)
@@ -233,8 +233,8 @@ Cost: 8 × (3 + 1) tiny matrix products — negligible.
 `pub fn oriented_position(input: &str) -> Result<(i64, i64), String>` wraps
 `light_position` with the real puzzle's values, kept as constants in
 `common`: `ANCHORS = [(1, (47, 30)), (2, (29, 59)), (3, (56, 35))]` and
-`TARGET = 2026`. The binary now calls `oriented_position` and prints `x,y`
-(no spaces, same form as the puzzle's `12,22`) and nothing else; errors go to
+`TARGET = [puzzle example removed]`. The binary now calls `oriented_position` and prints `x,y`
+(no spaces, same form as the puzzle's [puzzle example removed]) and nothing else; errors go to
 stderr with a non-zero exit.
 
 ### Edge cases (part 2)
@@ -261,8 +261,8 @@ In `common/src/lib.rs`, the example first. Example anchors are
 
 1. **Puzzle example**: `light_position(EXAMPLE, &E, 7)` → `(12, 22)`.
 2. **Whole example layout** with the same anchors (a reflection):
-   `4→(10,20) 9→(10,21) 2→(10,22) 1→(11,20) 6→(11,21) 5→(11,22)
-   3→(12,20) 8→(12,21) 7→(12,22)`; in particular each anchor maps onto its
+   `4→(10,20) 9→(10,21) 2→([puzzle example removed]) 1→([puzzle example removed]) 6→(11,21) 5→(11,22)
+   3→([puzzle example removed]) 8→(12,21) 7→([puzzle example removed])`; in particular each anchor maps onto its
    own coordinates.
 3. **Embedding of the example**: `grid_positions` gives 9 distinct positions
    in `0..3 × 0..3`, every edge joins positions at Manhattan distance 1, and
@@ -275,9 +275,9 @@ In `common/src/lib.rs`, the example first. Example anchors are
    `3→(0,1)` → light `4` at `(1, 1)`.
 6. **Single light** `7-` with anchor `7→(5,5)` → `7` at `(5, 5)`.
 7. **Inconsistent anchors**: example with `3→(13,20)` → `Err`.
-8. **Ambiguous anchors**: example with only `1→(11,20)`, `3→(12,20)`,
+8. **Ambiguous anchors**: example with only `1→([puzzle example removed])`, `3→([puzzle example removed])`,
    target `7` → `Err` (two orientations fit and disagree).
-9. **Missing IDs**: example with target `2026` → `Err`; anchor `42` → `Err`.
+9. **Missing IDs**: example with target [puzzle example removed] → `Err`; anchor `42` → `Err`.
 10. **Not a grid**: the 2×2 example plus a diagonal `1-4` → `grid_positions`
     returns `Err`.
 11. **Real input** (binary, manual check): `cargo run --release` prints one
@@ -301,7 +301,7 @@ In `common/src/lib.rs`, the example first. Example anchors are
   ≈ 0.02 s through cargo with the binary already built, and ≈ 1 ms running
   `target/release/day06` directly. The solver's own checks held on the
   real input: 41² lights, 4 corners, a parity-consistent bijective
-  embedding, unit-length wires, and one image of light 2026 under every
+  embedding, unit-length wires, and one image of light [puzzle example removed] under every
   orientation that fits the three anchors.
 - Departures from the plan:
   - Red/green granularity: test 1 went red against stubs. Then all of the

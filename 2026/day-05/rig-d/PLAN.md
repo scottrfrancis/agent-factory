@@ -39,7 +39,7 @@ alternatives ordered so `1->9` and `*12` win over a bare digit. Each captured la
 
 | label     | `Button` variant         | fields                          |
 |-----------|--------------------------|---------------------------------|
-| `[3]`     | `Button::Append`         | `digit: u64` (exactly one digit)|
+| [puzzle example removed]     | `Button::Append`         | `digit: u64` (exactly one digit)|
 | `[*8]`    | `Button::Mul`            | `factor: u64` (1+ digits)       |
 | `[/2]`    | `Button::Div`            | `divisor: u64` (1+ digits)      |
 | `[1->9]`  | `Button::Remap`          | `from: u64`, `to: u64`          |
@@ -71,7 +71,7 @@ multipliers `*7` and `*8`, divisor `/2`, remaps `0->9` and `1->9`, `oct`, `bksp`
 3. `sum_reachable(buttons, depth) -> u64`: sum the set from step 2.
 4. `solve(text) -> u64` = `solve_with_depth(text, 3)`.
 
-Cost at this input: 9 buttons, depth 3 -> at most `9 + 81 + 729 = 819` transitions, each an
+Cost at this input: 9 buttons, depth 3 -> at most `9 + 81 + [puzzle example removed] = [puzzle example removed]` transitions, each an
 O(digits <= 6) arithmetic or string operation; run time microseconds, memory a few hundred
 `u64`s. Even 9 buttons at depth 5 would be 66 429 transitions.
 
@@ -84,10 +84,10 @@ O(digits <= 6) arithmetic or string operation; run time microseconds, memory a f
 - `Mul` and `Div` leave `0` at `0` (stated for `[*11]`; floor division of 0 is 0).
 - `Div` rounds down; input divisors are positive, so plain integer division is exact floor. A
   divisor of 0 cannot appear, so no guard is coded.
-- `Remap` rewrites the decimal *digits* (`101` with `[1->8]` -> `808`; `0` with `[0->8]` -> `8`),
+- `Remap` rewrites the decimal *digits* ([puzzle example removed] with [puzzle example removed] -> [puzzle example removed]; `0` with `[0->8]` -> `8`),
   simultaneously at all positions, and is a no-op when `from == to`. Since the value is in
   canonical decimal form, no leading zero can be minted.
-- `Oct` re-reads the octal digits *as decimal* (`123` -> `173` -> `255`), i.e.
+- `Oct` re-reads the octal digits *as decimal* ([puzzle example removed] -> [puzzle example removed] -> [puzzle example removed]), i.e.
   `parse_decimal(format_octal(v))`; on `0` it yields `0`.
 - `Backspace` on a single-digit value yields `0`, not the empty screen (`26` -> `2` -> `0` -> `0`).
 - Distinctness: many sequences share a value (`[bksp]` alone, `[9][/2]`-style paths), and every
@@ -102,16 +102,16 @@ the binary calls `solve(text)` = `solve_with_depth(text, 3)`.
 
 | test | input | expected |
 |------|-------|----------|
-| `parse_example_buttons` | `[9] [*9] [/2] [1->9] [oct] [bksp]` | `Append{9}, Mul{9}, Div{2}, Remap{1,9}, Oct, Backspace` |
+| `parse_example_buttons` | [puzzle example removed] | `Append{9}, Mul{9}, Div{2}, Remap{1,9}, Oct, Backspace` |
 | `parse_real_line` | the real `input.txt` line | 9 buttons, kinds `Mul, Oct, Remap, Mul, Div, Remap, Backspace, Append, Append` |
 | `puzzle_example_reachable_set` | example buttons, depth 3 | exactly `{0,1,2,4,5,8,9,11,13,36,40,49,81,89,99,119,121,143,729,819,891,999}` (22 values) |
-| `puzzle_example_sum` | example line, depth 3 | `4268` |
+| `puzzle_example_sum` | example line, depth 3 | [puzzle example removed] |
 | `cross_check_by_sequence_enumeration` | example and real button sets, depths 0..=4 | the layer search's set equals the set built by explicitly enumerating every press sequence (recursion over sequences, dedup only at the end) |
 | `apply_append` | `Append{3}` on `0`, `9`, `33` | `3`, `93`, `333` |
-| `apply_mul` | `Mul{11}` on `0`, `123` | `0`, `1353` |
-| `apply_div` | `Div{7}` on `118`, then on `16` | `16`, `2` |
-| `apply_remap` | `Remap{1,8}` on `101`; `Remap{0,8}` on `0`; `Remap{1,1}` on `111` | `808`, `8`, `111` |
-| `apply_oct` | `Oct` on `123`, then on `173`, then on `0` | `173`, `255`, `0` |
+| `apply_mul` | `Mul{11}` on `0`, [puzzle example removed] | `0`, [puzzle example removed] |
+| `apply_div` | `Div{7}` on [puzzle example removed], then on `16` | `16`, `2` |
+| `apply_remap` | `Remap{1,8}` on [puzzle example removed]; `Remap{0,8}` on `0`; `Remap{1,1}` on `111` | [puzzle example removed], `8`, `111` |
+| `apply_oct` | `Oct` on [puzzle example removed], then on [puzzle example removed], then on `0` | `[puzzle example removed]`, [puzzle example removed], `0` |
 | `apply_backspace` | `Backspace` on `26`, `2`, `0` | `2`, `0`, `0` |
 | `zero_presses` | example buttons, depth 0 | set `{0}`, sum `0` |
 
@@ -121,7 +121,7 @@ the binary calls `solve(text)` = `solve_with_depth(text, 3)`.
 most four digits, and any press whose result would need five digits "instead does nothing" — the
 displayed value is unchanged. Two things follow, and they are the whole design change:
 
-1. **The state space is finite.** Every displayed value lies in `0..=9_999` (`limit = 10^4 - 1`),
+1. **The state space is finite.** Every displayed value lies in `0..=9_[puzzle example removed]` (`limit = 10^4 - 1`),
    because the only digit-growing buttons (`Append`, `Mul`, `Oct`) are exactly the ones the cap
    blocks. "Any number of presses" is therefore no longer a depth parameter to bound but a
    *reachability* question on a directed graph of at most 10 000 nodes: node = screen value,
@@ -141,13 +141,13 @@ cycle detection is required — self-loops from blocked presses are simply edges
 visited node.
 
 Which buttons the cap actually bites: `Append` on any value >= 1000; `Mul` whenever the product
-exceeds 9 999 (the puzzle's `8192 [*2]` -> stays `8192`); `Oct` when the octal digit string has
-five or more digits, i.e. for `v >= 4096` (`4096 -> "10000"`, blocked); `Div`, `Backspace` and
+exceeds 9 [puzzle example removed] (the puzzle's `[puzzle example removed] [*2]` -> stays [puzzle example removed]); `Oct` when the octal digit string has
+five or more digits, i.e. for `v >= [puzzle example removed]` (`[puzzle example removed] -> "10000"`, blocked); `Div`, `Backspace` and
 `Remap` never grow the digit count and are never blocked.
 
 **Functions added** (part 1's `reachable`/`solve_with_depth` stay, so part 1 keeps its own answer):
 
-- `limit_for_digits(digits: u32) -> u64` = `10^digits - 1`; `MAX_DIGITS = 4`, `MAX_DISPLAY = 9_999`.
+- `limit_for_digits(digits: u32) -> u64` = `10^digits - 1`; `MAX_DIGITS = 4`, `MAX_DISPLAY = 9_[puzzle example removed]`.
 - `Button::apply_capped(self, value: u64, limit: u64) -> u64`.
 - `reachable_within(buttons, limit) -> FxHashSet<u64>` — the closure, worklist-driven.
 - `sum_reachable_within(buttons, limit) -> u64`, `solve_unbounded_with_limit(text, limit) -> u64`
@@ -159,17 +159,17 @@ five or more digits, i.e. for `v >= 4096` (`4096 -> "10000"`, blocked); `Div`, `
 
 | test | input | expected |
 |------|-------|----------|
-| `example_unbounded_sum` | example line, `solve_unbounded_with_limit(_, 9_999)` | `35332647` |
+| `example_unbounded_sum` | example line, `solve_unbounded_with_limit(_, 9_[puzzle example removed])` | [puzzle example removed] |
 | `two_digit_screen` | `[2] [*2]`, limit `99` (two-digit screen) | 13 values `{0,2,4,8,16,22,32,42,44,64,82,84,88}`, sum `488` (hand-derived: multiplication stops at `64`, appends stop once the result would need three digits) |
-| `display_limits` | digits 1, 2, 4 | `9`, `99`, `9_999`; `MAX_DISPLAY == limit_for_digits(MAX_DIGITS)` |
-| `apply_capped_mul` | `Mul{2}` with limit `9_999` on `4096`, then on `8192` | `8192`, `8192` (blocked press leaves the display as it was — the puzzle's own example) |
-| `apply_capped_append` | `Append{3}` with limit `9_999` on `0`, `999`, `1234` | `3`, `9993`, `1234` |
-| `apply_capped_oct` | `Oct` with limit `9_999` on `1234`, on `4096` | `2322`, `4096` (octal `10000` is five digits) |
-| `apply_capped_never_blocks_shrinking` | limit `9_999`: `Div{2}` on `9999`, `Backspace` on `9999`, `Remap{1,9}` on `1111` | `4999`, `999`, `9999` |
-| `apply_capped_huge_factor` | `Mul{1_000_000_000_000_000_000}` on `9_999`, limit `9_999` | `9_999` (saturates, then blocked — no wraparound) |
-| `closure_is_closed_under_buttons` | example and real buttons, limit `9_999` | for every reachable `v` and every button, `apply_capped(b, v)` is itself in the reachable set |
-| `unbounded_values_are_capped` | example and real buttons, limit `9_999` | no reachable value exceeds the limit |
-| `cross_check_unbounded_by_iteration` | example and real buttons, limits `9, 99, 999, 9_999` | the worklist closure equals a Kleene iteration that repeatedly applies all buttons to the whole seen set until it stops growing |
+| `display_limits` | digits 1, 2, 4 | `9`, `99`, `9_[puzzle example removed]`; `MAX_DISPLAY == limit_for_digits(MAX_DIGITS)` |
+| `apply_capped_mul` | `Mul{2}` with limit `9_[puzzle example removed]` on [puzzle example removed], then on [puzzle example removed] | [puzzle example removed], [puzzle example removed] (blocked press leaves the display as it was — the puzzle's own example) |
+| `apply_capped_append` | `Append{3}` with limit `9_[puzzle example removed]` on `0`, [puzzle example removed], `1234` | `3`, `9993`, `1234` |
+| `apply_capped_oct` | `Oct` with limit `9_[puzzle example removed]` on `1234`, on [puzzle example removed] | `2322`, [puzzle example removed] (octal `10000` is five digits) |
+| `apply_capped_never_blocks_shrinking` | limit `9_[puzzle example removed]`: `Div{2}` on `9999`, `Backspace` on `9999`, `Remap{1,9}` on `1111` | `4999`, [puzzle example removed], `9999` |
+| `apply_capped_huge_factor` | `Mul{1_000_000_000_000_000_000}` on `9_[puzzle example removed]`, limit `9_[puzzle example removed]` | `9_[puzzle example removed]` (saturates, then blocked — no wraparound) |
+| `closure_is_closed_under_buttons` | example and real buttons, limit `9_[puzzle example removed]` | for every reachable `v` and every button, `apply_capped(b, v)` is itself in the reachable set |
+| `unbounded_values_are_capped` | example and real buttons, limit `9_[puzzle example removed]` | no reachable value exceeds the limit |
+| `cross_check_unbounded_by_iteration` | example and real buttons, limits `9, 99, [puzzle example removed], 9_[puzzle example removed]` | the worklist closure equals a Kleene iteration that repeatedly applies all buttons to the whole seen set until it stops growing |
 | `part_one_values_still_reachable` | real buttons | the part-1 depth-3 set is a subset of the capped closure (its largest value, `933`, is far under the cap) |
 
 ## Self-test, part 1
@@ -181,9 +181,9 @@ against the vendored set — only `regex` and `rustc-hash` are actually used.
 
 - Test-first: the skeleton (`todo!()` bodies, full test module) was run first and gave
   `11 failed; 0 passed`, each failing with `not yet implemented`. One genuine red came from a
-  mistake in my own expected set: I had transcribed the puzzle's example list without `999`
+  mistake in my own expected set: I had transcribed the puzzle's example list without [puzzle example removed]
   (`[9][9][9]`), so `puzzle_example_reachable_set` reported `left: 22, right: 21`. The set in
-  `PLAN.md` and in the test was corrected to the puzzle's 22 values, whose sum is indeed `4268`.
+  `PLAN.md` and in the test was corrected to the puzzle's 22 values, whose sum is indeed [puzzle example removed].
 - `cargo test` (whole workspace): `12 passed; 0 failed` for `common`, plus empty `solve` and
   doc-test runs, finished in 0.01 s. No warnings; the two example button lines are `#[cfg(test)]`
   constants so the library builds warning-free.
@@ -192,7 +192,7 @@ against the vendored set — only `regex` and `rustc-hash` are actually used.
   `real 0m0.002s`. A cold `cargo run --release` including the build is ~5.5 s.
 - Intermediate facts, which all reproduce: the real input parses to the 9 expected buttons; the
   depth-3 reachable set holds 94 distinct values, largest `933`, sum `[answer]`. `933` is
-  `[0->9][3][3]` — `0 -> 9 -> 93 -> 933`, so it exercises the "`[A->B]` applied to `0`" rule the
+  `[0->9][3][3]` — `0 -> 9 -> 93 -> 933`, so it exercises the "[puzzle example removed] applied to `0`" rule the
   example button set cannot test. `1` is `[3][/2]`, `7` is `[2][*7][/2]`.
 - `cross_check_by_sequence_enumeration` compares the layer search against an explicit enumeration
   of every press sequence (recursion over sequences, deduplicated only at the end) for both the
@@ -223,19 +223,19 @@ against the vendored set — only `regex` and `rustc-hash` are actually used.
   buttons, i.e. under 80 k capped applications out of a 10 000-node state space.
 - Intermediate facts, all reproduced from a throwaway stats test (deleted afterwards; the final
   suite is the 24 tests above). The example button set on a four-digit screen closes to 8040
-  values summing to `35332647` — the puzzle's stated part-2 answer, which is the load-bearing
+  values summing to [puzzle example removed] — the puzzle's stated part-2 answer, which is the load-bearing
   check that the "press that would need five digits does nothing" rule is modelled correctly.
   Screen-size ladder (`reachable_within`) for the example / real sets:
   limit 9 -> 5 values, sum 16 / 8 values, sum 34; limit 99 -> 88, 3980 / 93, 4407;
-  limit 999 -> 843, 377867 / 897, 417407; limit 9999 -> 8040, 35332647 / 8814, [answer].
+  limit [puzzle example removed] -> 843, 377867 / 897, 417407; limit 9999 -> 8040, [puzzle example removed] / 8814, [answer].
   The real closure contains 8814 of the 10 000 displayable values, includes `0` and `9999`, and
   all 94 of part 1's depth-3 values are inside it.
 - `cross_check_unbounded_by_iteration` confirms the worklist closure equals a Kleene iteration of
-  the whole-image operator for both button sets at limits 9, 99, 999 and 9999;
+  the whole-image operator for both button sets at limits 9, 99, [puzzle example removed] and 9999;
   `closure_is_closed_under_buttons` confirms no reachable value has a successor outside the set;
-  `apply_capped_*` pin the puzzle's own `4096 [*2] -> 8192`, `8192 [*2] -> 8192` example and the
-  `Oct` five-digit block at `4096`; `two_digit_screen` is checked by hand.
-- Departures from the plan, both cosmetic: `MAX_DISPLAY` is written as the literal `9_999`
+  `apply_capped_*` pin the puzzle's own `[puzzle example removed] [*2] -> [puzzle example removed]`, `[puzzle example removed] [*2] -> [puzzle example removed]` example and the
+  `Oct` five-digit block at [puzzle example removed]; `two_digit_screen` is checked by hand.
+- Departures from the plan, both cosmetic: `MAX_DISPLAY` is written as the literal `9_[puzzle example removed]`
   because `limit_for_digits` uses `u64::pow`, which is not callable in a `const` item — the
   `display_limits` test asserts `MAX_DISPLAY == limit_for_digits(MAX_DIGITS)`, so a wrong literal
   is caught. And saturation was added to `Append` as well as `Mul`; it changes no value either

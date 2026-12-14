@@ -9,7 +9,7 @@ category_part2: sorting and selection
 
 ## Approach
 
-The waypoint strip is the infinite periodic word `roygbv` repeated, so a waypoint's
+The waypoint strip is the infinite periodic word [puzzle example removed] repeated, so a waypoint's
 identity is fully determined by its index modulo 6: index `i` has colour `i % 6`
 with `r=0, o=1, y=2, g=3, b=4, v=5`. The robot's state is therefore just the colour
 index of the waypoint it is standing on (it starts on `r`, index 0). From a waypoint
@@ -62,12 +62,12 @@ millisecond.
 - A colour instruction equal to the colour the robot is standing on moves it a full
   period, `6`, not `0`: the robot always goes to the *next* waypoint of that colour
   (puzzle: "`r` [from a red waypoint] would cause it to travel a distance of `6`";
-  example `vvvvvv` → `35 = 5 + 5*6`).
+  example [puzzle example removed] → `35 = 5 + 5*6`).
 - Empty program (only whitespace in the file) → distance `0`.
 - Trailing newline / `\r\n` / any whitespace inside the file → ignored, since only
-  `roygbv` characters are meaningful.
+  [puzzle example removed] characters are meaningful.
 - First instruction taken from red: e.g. `o` → 1, `r` → 6, `v` → 5.
-- Characters outside `roygbv` (other than whitespace) → `ParseError`, not a silent
+- Characters outside [puzzle example removed] (other than whitespace) → `ParseError`, not a silent
   skip.
 - The real input happens to contain no `g` instructions; that is incidental
   and must not be assumed.
@@ -80,10 +80,10 @@ program parameter); the binary calls the same function with the real program fro
 
 | test | input | expected |
 | --- | --- | --- |
-| `example_obbvb` | `obbvb` | `16` |
-| `example_roygbv` | `roygbv` | `11` |
-| `example_vbgyor` | `vbgyor` | `30` |
-| `example_vvvvvv` | `vvvvvv` | `35` |
+| `example_obbvb` | [puzzle example removed] | `16` |
+| `example_roygbv` | [puzzle example removed] | `11` |
+| `example_vbgyor` | [puzzle example removed] | `30` |
+| `example_vvvvvv` | [puzzle example removed] | `35` |
 | `empty_program_travels_nowhere` | `` (empty string) | `0` |
 | `single_repeat_of_current_colour_is_a_full_period` | `r` | `6` |
 | `single_step_forward` | `o` | `1` |
@@ -125,7 +125,7 @@ rearranged program itself (the puzzle quotes it for two examples), and
 
 ### Input
 
-Identical to part 1: the same single line of 950 `roygbv` characters read from
+Identical to part 1: the same single line of 950 [puzzle example removed] characters read from
 `input.txt`, ASCII-whitespace stripped, each byte mapped to a colour index in
 `0..6` with `ParseError { byte, offset }` on anything else. `rearrange` parses in a
 first pass into the count vector (`[u32; 6]`) and remembers the length; offsets in
@@ -165,7 +165,7 @@ count-vector probes per move, so microseconds. Space `O(n)` for the output strin
 ### Edge cases
 
 - Empty program → `rearrange` gives `""`, distance `0`.
-- A program of one colour is unchangeable: `vvvvvv` rearranges to `vvvvvv`, and the
+- A program of one colour is unchangeable: [puzzle example removed] rearranges to [puzzle example removed], and the
   answer equals part 1's (`35`): the first move is `5`, not `6`, because the robot
   starts on red, then every move is a full period.
 - No ties, ever: the six colours give the six distinct distances `1..=6` from any
@@ -192,13 +192,13 @@ where the puzzle names the rearranged program.
 | --- | --- | --- |
 | `rearranged_rybryb` | `rybryb` | `32` |
 | `rearrange_rybryb_program` | `rybryb` | `"rrbbyy"` |
-| `rearranged_vrvbvg` | `vrvbvg` | `33` |
-| `rearrange_vrvbvg_program` | `vrvbvg` | `"rvvvbg"` |
-| `rearranged_groovyyoyo` | `groovyyoyo` | `55` |
-| `rearranged_roygbv_thrice` | `roygbvroygbvroygbv` | `103` |
-| `rearranging_one_colour_changes_nothing` | `vvvvvv` | `35` (and `"vvvvvv"`) |
-| `rearranged_is_a_permutation` | `groovyyoyo`, `roygbvroygbvroygbv` | sorted output == sorted input |
-| `rearranged_never_shorter_than_written` | `obbvb`, `roygbv`, `vbgyor`, `rybryb` | `rearranged_distance ≥ travel_distance` |
+| `rearranged_vrvbvg` | [puzzle example removed] | `33` |
+| `rearrange_vrvbvg_program` | [puzzle example removed] | `"rvvvbg"` |
+| `rearranged_groovyyoyo` | [puzzle example removed] | `55` |
+| `rearranged_roygbv_thrice` | [puzzle example removed] | [puzzle example removed] |
+| `rearranging_one_colour_changes_nothing` | [puzzle example removed] | `35` (and `"vvvvvv"`) |
+| `rearranged_is_a_permutation` | [puzzle example removed], [puzzle example removed] | sorted output == sorted input |
+| `rearranged_never_shorter_than_written` | [puzzle example removed], [puzzle example removed], [puzzle example removed], `rybryb` | `rearranged_distance ≥ travel_distance` |
 | `empty_program_rearranges_to_nothing` | `` (empty string) | `""`, `0` |
 | `whitespace_is_stripped_when_rearranging` | `"  ryb ryb\n"` | `32` |
 | `invalid_instruction_rejects_rearranging` | `roxyb` | `Err` at offset 2 (`x`) |
@@ -228,7 +228,7 @@ input was copied to `/work/input.txt` (950 instructions, one line).
   well under a millisecond over 950 instructions).
 - Cross-check with an algorithm independent of the residue arithmetic — a real
   character-by-character scan for the next occurrence over an explicitly built
-  `roygbv`-repeated strip of 12 000 waypoints (`awk` over `/puzzle/input.txt`) —
+  [puzzle example removed]-repeated strip of 12 000 waypoints (`awk` over `/puzzle/input.txt`) —
   gives `instructions: 950`, distance `[answer]`, final index `[answer]`. Agrees.
 
 Departures from the plan: none of substance. Two notes. (1) The `ParseError.offset`

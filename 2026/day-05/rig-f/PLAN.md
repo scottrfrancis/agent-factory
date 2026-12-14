@@ -9,7 +9,7 @@ category_part2: graph search
 
 Treat the fancy microwave as a deterministic finite-state machine. The state is
 the *digit string shown on the screen* (a string rather than an integer, because
-`[A]`, `[A->B]` and `[bksp]` are digit/string operations), and every button is a
+`[A]`, [puzzle example removed] and `[bksp]` are digit/string operations), and every button is a
 pure function `String -> String` on that state. "Every number reachable in at
 most three button presses" is then a bounded reachability query: start a
 breadth-first search at the initial screen `"0"`, expand it level by level for
@@ -17,7 +17,7 @@ at most `max_presses = 3` levels, deduplicate states, and sum the numeric value
 of every distinct reachable number once.
 
 The puzzle's example pins down the semantics: `[oct]` rewrites the screen to
-the octal digits of the value (`123 -> 173 -> 255`), `[1->9]` rewrites `81` to
+the octal digits of the value (`[puzzle example removed] -> [puzzle example removed] -> [puzzle example removed]`), `[1->9]` rewrites `81` to
 `89`, and `[bksp]` on a one-digit screen yields `0`. With the Elves' button set
 no button maps a digit to `0`, so a screen can never acquire a leading zero and
 the state string is always the canonical decimal representation of its value;
@@ -58,7 +58,7 @@ pub enum Button {
 `A` and `B` are kept as digit strings so that `[A->B]` is a literal substring
 replacement and `[A]` appends the literal digits. A body must be non-empty and
 consist of ASCII digits only; `A` in `[*A]` and `[/A]` is parsed as `u64` (any
-size, e.g. `[*11]`), and `[/0]` is rejected. Malformed input (missing brackets,
+size, e.g. [puzzle example removed]), and `[/0]` is rejected. Malformed input (missing brackets,
 unknown body, empty or non-numeric operand) is reported as a `ParseError`
 rather than silently ignored.
 
@@ -98,7 +98,7 @@ this never fails.
    the binary calls that one.
 
 Cost: with `B` buttons and at most `k` presses there are at most `B^k = 9^3 =
-729` press sequences, hence at most a few hundred distinct screens; each press
+[puzzle example removed]` press sequences, hence at most a few hundred distinct screens; each press
 copies a string of at most a few characters. The whole search is O(B^k * L)
 time and memory, i.e. microseconds, and no clever pruning is needed.
 
@@ -107,14 +107,14 @@ time and memory, i.e. microseconds, and no clever pruning is needed.
 - `max_presses = 0`: only the initial screen `0` is reachable, sum `0`.
 - Screen `"0"`: `[*A]`, `[/A]`, `[oct]` and `[bksp]` all leave `0`; `[A]`
   replaces the lone `0` instead of appending (`[3]` on `0` gives `3`), and
-  `[0->B]` rewrites it (`[0->8]` on `0` gives `8`).
+  `[0->B]` rewrites it ([puzzle example removed] on `0` gives `8`).
 - `[bksp]` on a one-digit screen gives `0`; repeated presses stay `0`.
-- Division rounds down (`9 / 2 = 4`, `118 / 7 = 16` then `2`); `[/0]` is
+- Division rounds down (`9 / 2 = 4`, `[puzzle example removed] / 7 = 16` then `2`); `[/0]` is
   rejected at parse time.
-- `[A->B]` replaces *all* occurrences, not just the first (`119` with `[1->9]`
-  becomes `999`), and operates on the screen string.
+- [puzzle example removed] replaces *all* occurrences, not just the first ([puzzle example removed] with `[1->9]`
+  becomes [puzzle example removed]), and operates on the screen string.
 - `[oct]` uses the decimal value of the screen and the resulting octal digits
-  are read as a decimal number again (`123 -> 173 -> 255`).
+  are read as a decimal number again (`[puzzle example removed] -> [puzzle example removed] -> [puzzle example removed]`).
 - The same number is reachable by many press sequences; the `BTreeSet` counts
   each distinct number once, and `0` (no presses) is included.
 - Leading zeros cannot arise with the Elves' buttons (no `A->0` button); the
@@ -168,15 +168,15 @@ a millisecond, and the sum is at most `10^4 * 9999 < 10^8`, comfortably inside
 
 Part-2 edge cases:
 
-- Multiply at the cap: `4096 [*2] -> 8192`, but `8192 [*2]` would be `16384`
+- Multiply at the cap: `[puzzle example removed] [*2] -> [puzzle example removed]`, but `[puzzle example removed] [*2]` would be `16384`
   (five digits) and does nothing.
-- Octal at the cap: `4095 [oct] -> 7777` (four digits), but `4096 [oct]` would
+- Octal at the cap: `4095 [oct] -> 7777` (four digits), but `[puzzle example removed] [oct]` would
   be `10000` (five digits) and does nothing, as does `[oct]` on any value
-  `>= 4096`; `9999 [oct]` is blocked.
-- Append at the cap: `999 [9] -> 9999`, but `9999 [9]` would be `99999` and
+  `>= [puzzle example removed]`; `9999 [oct]` is blocked.
+- Append at the cap: `[puzzle example removed] [9] -> 9999`, but `9999 [9]` would be `99999` and
   does nothing.
 - Replace at the cap: a replacement that grows the display past four digits
-  (`999 [9->99]` would be `999999`) does nothing; replacements may also shrink
+  (`[puzzle example removed] [9->99]` would be `999999`) does nothing; replacements may also shrink
   the display (`9999 [9->1] -> 1111`).
 - Divide and backspace never exceed the current digit count, so they are
   never blocked.
@@ -196,19 +196,19 @@ Part-1 tests are in `common/tests/examples.rs`; part-2 tests are in
 `common/tests/part2.rs` and call the `*_capped` functions with `max_digits = 4`
 (the real puzzle's cap).
 
-1. `example_set` (puzzle example): input `[9] [*9] [/2] [1->9] [oct] [bksp]`,
+1. `example_set` (puzzle example): input [puzzle example removed],
    `reachable_values(.., 3)` returns exactly
-   `[0, 1, 2, 4, 5, 8, 9, 11, 13, 36, 40, 49, 81, 89, 99, 119, 121, 143, 729,
-   819, 891, 999]`.
-2. `example_sum` (puzzle example): same input, `sum_reachable(.., 3)` is `4268`.
+   `[0, 1, 2, 4, 5, 8, 9, 11, 13, 36, 40, 49, 81, 89, 99, [puzzle example removed], [puzzle example removed], [puzzle example removed], [puzzle example removed],
+   [puzzle example removed], [puzzle example removed], [puzzle example removed]]`.
+2. `example_sum` (puzzle example): same input, `sum_reachable(.., 3)` is [puzzle example removed].
 3. `append` (puzzle text): `press("0", Append("3")) == "3"`, then pressing
    `Append("3")` again gives `"33"`.
 4. `multiply` (puzzle text): `press("0", Multiply(11)) == "0"` and
-   `press("123", Multiply(11)) == "1353"`.
-5. `divide` (puzzle text): `press("118", Divide(7)) == "16"`, then `"2"`.
-6. `replace` (puzzle text): `press("101", Replace("1", "8")) == "808"` and
+   `press("[puzzle example removed]", Multiply(11)) == "[puzzle example removed]"`.
+5. `divide` (puzzle text): `press("[puzzle example removed]", Divide(7)) == "16"`, then `"2"`.
+6. `replace` (puzzle text): `press("[puzzle example removed]", Replace("1", "8")) == "[puzzle example removed]"` and
    `press("0", Replace("0", "8")) == "8"`.
-7. `octal` (puzzle text): `press("123", Octal) == "173"`, then `"255"`.
+7. `octal` (puzzle text): `press("[puzzle example removed]", Octal) == "[puzzle example removed]"`, then `"[puzzle example removed]"`.
 8. `backspace` (puzzle text): `press("26", Backspace) == "2"`, then `"0"`, then
    `"0"`.
 9. `no_presses`: `reachable_values(&[], 0)` is `{0}` and the sum is `0`.
@@ -220,22 +220,22 @@ Part-1 tests are in `common/tests/examples.rs`; part-2 tests are in
 Part-2 tests (in `common/tests/part2.rs`):
 
 13. `example_part2_sum` (puzzle example): input `[9] [*9] [/2] [1->9] [oct]
-    [bksp]`, `sum_reachable_capped(.., 4)` is `35332647` (the puzzle's stated
+    [bksp]`, `sum_reachable_capped(.., 4)` is [puzzle example removed] (the puzzle's stated
     part-2 answer).
 14. `example_part2_count`: the same input has `8040` distinct reachable values
     in `reachable_values_capped(.., 4)`, including `0` and `9999`.
-15. `cap_multiply`: `press_capped("4096", Multiply(2), 4)` is
-    `Some("8192")`; `press_capped("8192", Multiply(2), 4)` is `None`.
+15. `cap_multiply`: `press_capped("[puzzle example removed]", Multiply(2), 4)` is
+    `Some("[puzzle example removed]")`; `press_capped("[puzzle example removed]", Multiply(2), 4)` is `None`.
 16. `cap_octal`: `press_capped("4095", Octal, 4)` is `Some("7777")`;
-    `press_capped("4096", Octal, 4)` and `press_capped("9999", Octal, 4)` are
+    `press_capped("[puzzle example removed]", Octal, 4)` and `press_capped("9999", Octal, 4)` are
     `None`.
-17. `cap_append`: `press_capped("999", Append("9"), 4)` is `Some("9999")`;
+17. `cap_append`: `press_capped("[puzzle example removed]", Append("9"), 4)` is `Some("9999")`;
     `press_capped("9999", Append("9"), 4)` is `None`.
-18. `cap_replace_grow`: `press_capped("999", Replace("9", "99"), 4)` is `None`.
+18. `cap_replace_grow`: `press_capped("[puzzle example removed]", Replace("9", "99"), 4)` is `None`.
 19. `cap_replace_canonicalise`: `press_capped("10", Replace("1", "0"), 4)` is
     `Some("0")` — leading zeros are not displayed digits.
 20. `cap_divide_backspace`: `press_capped("9999", Divide(2), 4)` is
-    `Some("4999")` and `press_capped("9999", Backspace, 4)` is `Some("999")`;
+    `Some("4999")` and `press_capped("9999", Backspace, 4)` is `Some("[puzzle example removed]")`;
     neither can ever be blocked.
 [input removed]
     [bksp] [3] [2]", 4)` is `Ok([answer])` and
@@ -251,7 +251,7 @@ Part-2 tests (in `common/tests/part2.rs`):
 - `cargo test` (whole workspace): 23 tests — 12 part-1 tests in
   `common/tests/examples.rs` and 11 part-2 tests in `common/tests/part2.rs` —
   all pass (23 passed, 0 failed). Part 1 keeps its exact 22-number example set
-  and sum `4268`; part 2 reproduces the puzzle's example sum `35332647`
+  and sum [puzzle example removed]; part 2 reproduces the puzzle's example sum [puzzle example removed]
   (8040 distinct values) and asserts the real input's sum `[answer]` (8814
   distinct values). Wall time 0.37 s including compilation.
 - `cargo run --release` in `/work` on `input.txt` (copied from
@@ -260,8 +260,8 @@ Part-2 tests (in `common/tests/part2.rs`):
 - Independent cross-check: a separate Node flood fill with no shared code
   (applying the same rules independently: canonical digit strings, blocked
   presses above four digits, deduplication to a fixpoint) also finds 8040
-  values summing to `35332647` for the example and 8814 values summing to
-  `[answer]` for the real input; it also reproduces the part-1 answers `4268`
+  values summing to [puzzle example removed] for the example and 8814 values summing to
+  `[answer]` for the real input; it also reproduces the part-1 answers [puzzle example removed]
   and `[answer]`, matching the Rust search.
 - Departures from the plan: none in design, parsing, state model, search or
   cost. Implementation notes: the library API is re-exported from the crate

@@ -95,7 +95,7 @@ stateDiagram-v2
 
 ### How the puzzle poses it
 
-Each maze is the problem above. The robots are the agents, the shelters the targets, and the BFS distance through open floor is the cost. The product over mazes is the answer, and each factor is independent of the others. On the real input the per-maze minima are 56, 100, 96, 116 and 756, and their product is [answer] (`../rigs/rig-f/day-10/TRANSCRIPT.md` T45, `../rigs/rig-e/day-10/TRANSCRIPT.md` T87, T88). The worked example's three mazes give 28, 36 and 48, and a product of 48384, which all four rigs test (`../rigs/rig-b/day-10/common/tests/regions.rs:74-91`, `../rigs/rig-f/day-10/common/tests/solution.rs:41-58`). What the puzzle does not say is that, on the real input, each compartment holds one robot and one shelter, so the matching is forced. Two rigs found that out and two did not look.
+Each maze is the problem above. The robots are the agents, the shelters the targets, and the BFS distance through open floor is the cost. The product over mazes is the answer, and each factor is independent of the others. On the real input the per-maze minima are 56, 100, 96, 116 and 756, and their product is [answer] (`../rigs/rig-f/day-10/TRANSCRIPT.md` T45, `../rigs/rig-e/day-10/TRANSCRIPT.md` T87, T88). The worked example's three mazes give 28, 36 and 48, and a product of [puzzle example removed], which all four rigs test (`../rigs/rig-b/day-10/common/tests/regions.rs:74-91`, `../rigs/rig-f/day-10/common/tests/solution.rs:41-58`). What the puzzle does not say is that, on the real input, each compartment holds one robot and one shelter, so the matching is forced. Two rigs found that out and two did not look.
 
 ### Four variations on one reduction
 

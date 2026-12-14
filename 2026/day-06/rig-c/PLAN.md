@@ -48,7 +48,7 @@ at least one neighbour in a grid (`N ≥ 2`).
 - Edges are made undirected by inserting both directions and sorting/deduplicating each
   adjacency list (defensive: a pair listed from both sides must not become a double edge,
   which would break the common-neighbour counts).
-- Light IDs are *not* dense: the real input uses `1..=1680` plus `2026` and skips
+- Light IDs are *not* dense: the real input uses `1..=1680` plus [puzzle example removed] and skips
   `1681..=2025`. Arrays are therefore never indexed by ID. Parsing builds `ids: Vec<u32>`
   (all IDs, ascending) plus `index: HashMap<u32, usize>` (rustc-hash), and
   `adj: Vec<Vec<u32>>` of internal indices, so the whole graph is `Graph { ids, adj }`
@@ -105,7 +105,7 @@ layout are `O(V + E)` with tiny constants — about 5k adjacency probes in total
 - Lights with no line of their own (104 of them) must still be in the graph, otherwise
   `n * n == len` fails.
 - A pair of lights described from both sides must collapse to one edge.
-- IDs are sparse and `2026 > 1681`, so ID-indexed arrays are wrong.
+- IDs are sparse and `[puzzle example removed] > 1681`, so ID-indexed arrays are wrong.
 - `straight` legitimately has no answer at the far end of a line, and also at `v` when
   `prev` is a corner's neighbour heading out of the grid — handled by `Option`.
 - The two neighbours of a corner are interchangeable, and any of the four corners may
@@ -194,8 +194,8 @@ Departures from the plan:
 
 The untangled grid has the right *shape* but an unknown *orientation*: the layout recovered
 in part 1 is determined only up to the eight symmetries of the square, and the puzzle gives
-three absolute positions — light `1` at `47,30`, light `2` at `29,59`, light `3` at `56,35` —
-which pin it down. We then report the coordinates of light `2026`.
+three absolute positions — light `1` at `[puzzle example removed]`, light `2` at `[puzzle example removed]`, light `3` at `[puzzle example removed]` —
+which pin it down. We then report the coordinates of light [puzzle example removed].
 
 ## Approach (part 2)
 
@@ -214,7 +214,7 @@ ambiguity — so: for each of the eight `M`, keep `M` iff it carries the local *
 vector `p2 - p1` onto the target `T2 - T1` **and** `p3 - p1` onto `T3 - T1` (using
 differences only, so the not-yet-known translation is not involved). Exactly one `M` should
 survive, provided `1, 2, 3` are not collinear; its translation is then forced to be
-`t = T1 - M·p1`. The answer is `M·p(2026) + t`, printed as `x,y`.
+`t = T1 - M·p1`. The answer is `M·p([puzzle example removed]) + t`, printed as `x,y`.
 
 This is a *registration*, not a placement: we never re-derive positions from the anchors, we
 transform the already-validated layout, so the part-1 validity check (every wire a unit
@@ -226,7 +226,7 @@ embedding were wrong, no `M` would fit all three.
 ## Input (part 2)
 
 No new input format. The three anchor pairs for the real puzzle are `(1, (47, 30))`,
-`(2, (29, 59))`, `(3, (56, 35))`, and the queried ID is `2026`; the manual is parsed exactly
+`(2, (29, 59))`, `(3, (56, 35))`, and the queried ID is [puzzle example removed]; the manual is parsed exactly
 as in part 1. The example's anchors `(1, (11, 20))`, `(2, (10, 22))`, `(3, (12, 20))` with
 query `7` reach the same code through the same parameters.
 
@@ -253,7 +253,7 @@ query `7` reach the same code through the same parameters.
    Collect the survivors. Assert exactly one; `None`/`assert` if zero (inconsistent manual or
    anchors) or two (that would mean `1, 2, 3` collinear, i.e. an under-determined input).
 4. `t = T1 - M·p1`; `position_of(id) = M·cell(id) + t`.
-5. Binary prints `x,y` for `id = 2026` — the answer `[answer]`.
+5. Binary prints `x,y` for `id = [puzzle example removed]` — the answer `[answer]`.
 
 Cost: eight constant-time tests plus one map per queried light — negligible next to the
 `O(V + E)` layout; the program stays at a few thousand adjacency probes.
@@ -270,8 +270,8 @@ Cost: eight constant-time tests plus one map per queried light — negligible ne
 - Our local `y` grows *down* the page while the puzzle's `y` direction is unstated; nothing
   depends on the convention because reflections are in the candidate set, which is the point
   of searching `D4` rather than the four rotations.
-- Light `2026` exists (`ids` are `1..=1680` plus `2026`), but IDs are sparse, so its
-  position comes from `node_of(2026)`, never from an ID-indexed array.
+- Light [puzzle example removed] exists (`ids` are `1..=1680` plus [puzzle example removed]), but IDs are sparse, so its
+  position comes from `node_of([puzzle example removed])`, never from an ID-indexed array.
 - Orienting from a different anchor corner (part 1's free choice) must give the same
   oriented coordinates: asserted for all four corners, since `D4 ∘ D4 = D4`.
 
@@ -282,22 +282,22 @@ Added to `common/src/lib.rs`, through the parameterised entry point
 which derives `n` and the orientation from the manual and the anchors it is handed.
 
 9. `example_anchors_place_light_7_at_12_22` — the part-1 manual, with anchors
-   `1 → 11,20`, `2 → 10,22`, `3 → 12,20` and query `7`, gives `(12, 22)`.
+   `1 → [puzzle example removed]`, `2 → [puzzle example removed]`, `3 → [puzzle example removed]` and query `7`, gives `(12, 22)`.
 10. `orientation_is_unique_for_the_example` — exactly one of the eight dihedral transforms
     satisfies the example's three anchors; and, on a synthetic anchor pair whose offset is
     diagonal (`6 → 0,0`, `2 → -1,-1`, which is the one shape where two transforms agree),
     two transforms survive while adding the off-diagonal third anchor (`1 → 0,1`) cuts it to
     one — so the test pins down what the third anchor buys.
 11. `real_anchors_pick_one_orientation` — on the real input, exactly one transform fits
-    `1 → 47,30`, `2 → 29,59`, `3 → 56,35`, and after applying it, lights `1, 2, 3` sit on
+    `1 → [puzzle example removed]`, `2 → [puzzle example removed]`, `3 → [puzzle example removed]`, and after applying it, lights `1, 2, 3` sit on
     their anchors and every wire is still a unit orthogonal step.
 12. `oriented_layout_is_independent_of_the_anchor_corner` — for the example and the real
     input, orienting the layout built at each of the four corners yields the same position
     for the queried light.
-13. `real_answer_part2` — on the real input, `position_of(REAL_INPUT, REAL_ANCHORS, 2026)`
+13. `real_answer_part2` — on the real input, `position_of(REAL_INPUT, REAL_ANCHORS, [puzzle example removed])`
     equals `[answer]`.
 14. `oriented_coordinates_match_graph_hop_counts` — independent of the orientation code: BFS
-    hop counts from light `2026` to lights `1, 2, 3` in the wire graph equal the Manhattan
+    hop counts from light [puzzle example removed] to lights `1, 2, 3` in the wire graph equal the Manhattan
     distances from `[answer]` to the three anchors (29, 18 and 33 hops), which only the correct
     orientation can do.
 
@@ -321,8 +321,8 @@ The answer, **[answer]**, is corroborated three ways beyond the transform itself
 orientation is confirmed to land lights `1, 2, 3` exactly on their anchors while leaving
 every wire a unit orthogonal step (test 11), the same coordinates come out whichever of the
 four corners the part-1 layout is anchored at (test 12), and the BFS hop counts from light
-`2026` to the three anchor lights in the raw wire graph — 29, 18, 33 — equal the Manhattan
-distances from `[answer]` to `47,30`, `29,59`, `56,35` (test 14), a check that never touches
+[puzzle example removed] to the three anchor lights in the raw wire graph — 29, 18, 33 — equal the Manhattan
+distances from `[answer]` to [puzzle example removed], [puzzle example removed], [puzzle example removed] (test 14), a check that never touches
 the orientation code.
 
 Departures from the plan (part 2):

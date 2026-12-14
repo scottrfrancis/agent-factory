@@ -34,7 +34,7 @@ Cost: For each region with R robots and S shelters, BFS from each robot takes O(
 
 Tests in TESTS.md cover:
 - The three example regions from the puzzle (expected: 28, 36, 48).
-- Product of example regions: 48384.
+- Product of example regions: [puzzle example removed].
 - Edge case: single robot, single shelter.
 - Two robots, two shelters with a non-trivial matching.
 

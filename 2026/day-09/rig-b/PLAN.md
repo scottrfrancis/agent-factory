@@ -27,7 +27,7 @@ its side states". Its projection onto one side is forced only when two sides
 are already on or two are already off, so domain-level reasoning cannot
 deduce more than the simple rule. Finally, each known or deduced trace adds
 its base print time times a position factor: 1, plus its row index, plus
-1000 times its column index.
+[puzzle example removed] times its column index.
 
 ## Input
 
@@ -71,7 +71,7 @@ error (`Result<Grid, String>`).
    becomes fixed, push its in-bounds `Unknown` neighbours. Each cell is
    fixed at most once and pushed at most four times after that, so the
    cost is O(cells): about 20 thousand cells and well under a millisecond.
-3. `print_time(&Grid) -> u64`: sum `base(mask) * (1 + r + 1000 * c)` over
+3. `print_time(&Grid) -> u64`: sum `base(mask) * (1 + r + [puzzle example removed] * c)` over
    all `Trace` cells. Use `u64`: one cell can cost up to about 1.8 million,
    and the total can pass `u32`.
 4. `solve(&str) -> Result<u64, String>` chains parse, deduce and sum. The
@@ -90,7 +90,7 @@ error (`Result<Grid, String>`).
 - Contradictions (three or more sides forced the same way) mean the input is
   invalid. Report an error rather than guessing.
 - Non-square boards: row and column must not be swapped in the position
-  factor. The column carries the ×1000.
+  factor. The column carries the ×[puzzle example removed].
 - Totals beyond 32 bits.
 - Trailing newline or CRLF line endings.
 
@@ -100,7 +100,7 @@ error (`Result<Grid, String>`).
 For two of them the puzzle also shows the fully deduced board, so the tests
 check the deduced grid cell by cell as well as the total. The total alone
 could hide errors that cancel out. The single-tile print-time example checks
-the position factor's orientation (row ×1, column ×1000) and the base time
+the position factor's orientation (row ×1, column ×[puzzle example removed]) and the base time
 for `J`. Small hand-made boards cover all-obstruction input (total 0), a lone
 unknown cell (a contradiction, so an error), and a ragged or invalid
 character (a parse error). Binary tests run the built executable in a

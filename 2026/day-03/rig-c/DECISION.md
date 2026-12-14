@@ -31,7 +31,7 @@ The plan holds both parts: Part 1 in `PLAN.md:10-170` and Part 2 in `PLAN.md:172
 - Part 2, 3-lattice, 6: found as `six_squares_nine_trees`, passed (`PLAN.md:288`, `common/tests/rotated_squares.rs:43`, `T98`).
 - Part 2, scattered rotations, 6: found as `six_squares_scattered_rotations`, passed (`PLAN.md:289`, `common/tests/rotated_squares.rs:51`, `T98`).
 - Part 2, noisy 5x5 map, 5: found as `five_squares_among_many_trees`, passed (`PLAN.md:293`, `common/tests/rotated_squares.rs:61`, `T98`).
-- Part 2, full 7x7 map, 196: found as `hundred_ninety_six_squares_full_seven_by_seven`, passed (`PLAN.md:294`, `common/tests/rotated_squares.rs:66`, `T98`).
+- Part 2, full 7x7 map, [puzzle example removed]: found as `hundred_ninety_six_squares_full_seven_by_seven`, passed (`PLAN.md:294`, `common/tests/rotated_squares.rs:66`, `T98`).
 - Part 2, empty map gives 0: found as `empty_map_has_no_squares`, passed (`PLAN.md:298`, `common/tests/rotated_squares.rs:76`, `T98`).
 - Part 2, single cell gives 0: found as `single_cell_has_no_squares`, passed (`PLAN.md:298`, `common/tests/rotated_squares.rs:81`, `T98`).
 - Part 2, single row `####` gives 0: found as `single_row_has_no_squares`, passed (`PLAN.md:298`, `common/tests/rotated_squares.rs:86`, `T98`).
@@ -67,7 +67,7 @@ The plan holds both parts: Part 1 in `PLAN.md:10-170` and Part 2 in `PLAN.md:172
 ## Cues
 
 - The 5x5 all-tree example, 30 = 16 + 9 + 4 + 1, shows every side length counts, so the side must be tied to the row gap (`PLAN.md:74-75`, `PLAN.md:12-24`).
-- Part 2 examples give 196 for the full 7x7 map. The rig checked that figure against `sum s * (7 - s)^2` before building anything (`PLAN.md:248-252`, `T16`).
+- Part 2 examples give [puzzle example removed] for the full 7x7 map. The rig checked that figure against `sum s * (7 - s)^2` before building anything (`PLAN.md:248-252`, `T16`).
 - The real map has 1,560 trees out of 19,881 cells, 7.8 percent, which makes the tree-pair count (about 1.2 million) small and a dense bound (about 2 * 10^8) tolerable (`PLAN.md:240-246`, `T16`).
 
 ## Design decisions

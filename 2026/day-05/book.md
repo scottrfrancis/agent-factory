@@ -37,7 +37,7 @@ flowchart TD
 
 ### How the puzzle poses it
 
-The screen of a microwave shows a number that starts at 0. The input is one line of nine bracketed buttons. A button appends digits, multiplies, divides with rounding down, replaces one digit string with another, shows the octal digits as a decimal number, or deletes the last digit. The task is to sum every distinct number reachable in at most three presses. A six-button example fixes the reading: its 22 reachable values sum to 4268 (`../rigs/rig-b/day-05/PLAN.md:93-96`). The real input has nine buttons: `*8`, `oct`, `0->9`, `*7`, `/2`, `1->9`, `bksp`, `3` and `2` (`../rigs/rig-b/day-05/PLAN.md:22-23`). All five rigs reached [answer] (`../rigs/rig-b/day-05/PLAN.md:117-119`, `../rigs/rig-c/day-05/PLAN.md:152`, `../rigs/rig-d/day-05/PLAN.md:131-137`, `../rigs/rig-e/day-05/PLAN.md:114-117`, `../rigs/rig-f/day-05/PLAN.md:154-156`). The reachable set holds 94 values, with a largest of 933 (`../rigs/rig-c/day-05/PLAN.md:152`).
+The screen of a microwave shows a number that starts at 0. The input is one line of nine bracketed buttons. A button appends digits, multiplies, divides with rounding down, replaces one digit string with another, shows the octal digits as a decimal number, or deletes the last digit. The task is to sum every distinct number reachable in at most three presses. A six-button example fixes the reading: its 22 reachable values sum to [puzzle example removed] (`../rigs/rig-b/day-05/PLAN.md:93-96`). The real input has nine buttons: `*8`, `oct`, `0->9`, `*7`, `/2`, `1->9`, `bksp`, `3` and `2` (`../rigs/rig-b/day-05/PLAN.md:22-23`). All five rigs reached [answer] (`../rigs/rig-b/day-05/PLAN.md:117-[puzzle example removed]`, `../rigs/rig-c/day-05/PLAN.md:152`, `../rigs/rig-d/day-05/PLAN.md:131-137`, `../rigs/rig-e/day-05/PLAN.md:114-117`, `../rigs/rig-f/day-05/PLAN.md:154-156`). The reachable set holds 94 values, with a largest of 933 (`../rigs/rig-c/day-05/PLAN.md:152`).
 
 ```mermaid
 flowchart LR
@@ -56,8 +56,8 @@ flowchart LR
 | State | `u128` number | `u64` number | `u64` number | `u64` number | `String` of digits |
 | Data structures | `Vec<Button>`, `FxHashSet<u128>` seen, `Vec` frontier | `Vec<Button>`, `HashSet<u64>` seen, `Vec<u64>` frontier | `Vec<Button>`, `FxHashSet<u64>` per layer and seen | `Vec<Button>`, `FxHashSet<u64>` frontier and all | `Vec<Button>`, `HashSet<String>`, `Vec<String>`, `BTreeSet<u64>` |
 | Pruning | against global seen | against global seen | none, layers re-derive values | none, layers re-derive values | against global visited |
-| Cost (from the plan) | at most 729 presses | at most 819 presses, 730 values | at most 819 transitions | at most 820 applications | O(B^k * L), at most 729 sequences |
-| Independent check | two mutation runs | brute force over all 819 sequences | sequence enumeration, depths 0 to 4 | none | Node brute force, outside the crate |
+| Cost (from the plan) | at most [puzzle example removed] presses | at most [puzzle example removed] presses, 730 values | at most [puzzle example removed] transitions | at most 820 applications | O(B^k * L), at most [puzzle example removed] sequences |
+| Independent check | two mutation runs | brute force over all [puzzle example removed] sequences | sequence enumeration, depths 0 to 4 | none | Node brute force, outside the crate |
 | Lines of code | 181 | 278 | 262 | 156 | 241 |
 | Tokens | 201,354 | 842,488 | not recorded (0) | 158,065 | 632,394 |
 | Wall time (s) | 126.4 | 525.5 | 548.7 | 67.8 | 198.7 |
@@ -82,7 +82,7 @@ flowchart LR
 
 **Rig-b** keeps numbers in `u128` with checked multiplication, so an overflow panics instead of giving a wrong sum (`../rigs/rig-b/day-05/common/src/lib.rs:77-79`). It prunes against one `seen` set, and its transcript argues the pruning is sound (see the [decision record](../rigs/rig-b/day-05/DECISION.md), Design decisions). See its [decision record](../rigs/rig-b/day-05/DECISION.md).
 
-**Rig-c** names the graph in the plan: values are nodes and presses are edges (`../rigs/rig-c/day-05/PLAN.md:10-14`). A press returns `None` on overflow (`../rigs/rig-c/day-05/common/src/lib.rs:42-66`). It is the only rig that scans `[...]` groups from the whole text (`../rigs/rig-c/day-05/common/src/lib.rs:98-114`), and it checks the search against all 819 sequences with `itertools` (`../rigs/rig-c/day-05/common/tests/microwave.rs:106`). See its [decision record](../rigs/rig-c/day-05/DECISION.md).
+**Rig-c** names the graph in the plan: values are nodes and presses are edges (`../rigs/rig-c/day-05/PLAN.md:10-14`). A press returns `None` on overflow (`../rigs/rig-c/day-05/common/src/lib.rs:42-66`). It is the only rig that scans `[...]` groups from the whole text (`../rigs/rig-c/day-05/common/src/lib.rs:98-114`), and it checks the search against all [puzzle example removed] sequences with `itertools` (`../rigs/rig-c/day-05/common/tests/microwave.rs:106`). See its [decision record](../rigs/rig-c/day-05/DECISION.md).
 
 **Rig-d** expands whole layers, each deduplicated, with no pruning against earlier layers (`../rigs/rig-d/day-05/common/src/lib.rs:116-131`). It parses with one regex (`../rigs/rig-d/day-05/common/src/lib.rs:73-95`). Its cross-check enumerates every press sequence and dedups at the end (`../rigs/rig-d/day-05/common/src/lib.rs:205-227`). See its [decision record](../rigs/rig-d/day-05/DECISION.md).
 
@@ -127,7 +127,7 @@ Rig-b's departed section is Data structures: the plan has a set for the frontier
 - rig-e: the red phase was staged after the code was written, the plan says 23 values for a 22-value set, and multiplication is unchecked although the plan says no overflow can occur (`../rigs/rig-e/day-05/PLAN.md:110`, `../rigs/rig-e/day-05/PLAN.md:94`, `../rigs/rig-e/day-05/common/src/lib.rs:49`);
 - rig-f: a failed parse falls back to 0, multiplication is unchecked, and a leading zero would keep its own string key (`../rigs/rig-f/day-05/common/src/reach.rs:61-63`, `../rigs/rig-f/day-05/common/src/reach.rs:14`, `../rigs/rig-f/day-05/PLAN.md:115-117`).
 
-Rig-b reports a loose red-then-green order, a built pruning step and an equivalence between two append rules, and finds nothing further (`../rigs/rig-b/day-05/PLAN.md:121-134`). The gaps are mostly the same few across the rigs: how a malformed token is treated, what happens on overflow, how operands wider than one digit behave, and whether a cross-check is required.
+Rig-b reports a loose red-then-green order, a built pruning step and an equivalence between two append rules, and finds nothing further (`../rigs/rig-b/day-05/PLAN.md:[puzzle example removed]-134`). The gaps are mostly the same few across the rigs: how a malformed token is treated, what happens on overflow, how operands wider than one digit behave, and whether a cross-check is required.
 
 ```mermaid
 stateDiagram-v2
@@ -190,7 +190,7 @@ flowchart TD
 
 ### How the puzzle poses it
 
-Part 2 changes two rules. The number of presses is unlimited, and the screen shows at most four digits, so a press whose result would show five does nothing and leaves the value as it was. The task is the sum of every distinct value that can ever be shown. The example's six buttons give 35332647, and its closure holds 8040 values (`../rigs/rig-c/day-05/PLAN.md:215-216`, `../rigs/rig-f/day-05/PLAN.md:225-226`). The real row of nine buttons gives [answer], and its closure holds 8814 of the 10 000 possible screens (`../rigs/rig-d/day-05/PLAN.md:230-232`). All five rigs reached [answer] (`../rigs/rig-b/day-05/PLAN.md:212`, `../rigs/rig-c/day-05/PLAN.md:283-285`, `../rigs/rig-d/day-05/PLAN.md:219-220`, `../rigs/rig-e/day-05/PLAN.md:200-203`, `../rigs/rig-f/day-05/PLAN.md:257-259`). The deepest value is 13 presses from `0` for the real row (`../rigs/rig-c/day-05/PLAN.md:293-295`).
+Part 2 changes two rules. The number of presses is unlimited, and the screen shows at most four digits, so a press whose result would show five does nothing and leaves the value as it was. The task is the sum of every distinct value that can ever be shown. The example's six buttons give [puzzle example removed], and its closure holds 8040 values (`../rigs/rig-c/day-05/PLAN.md:215-216`, `../rigs/rig-f/day-05/PLAN.md:225-226`). The real row of nine buttons gives [answer], and its closure holds 8814 of the 10 000 possible screens (`../rigs/rig-d/day-05/PLAN.md:230-232`). All five rigs reached [answer] (`../rigs/rig-b/day-05/PLAN.md:212`, `../rigs/rig-c/day-05/PLAN.md:283-285`, `../rigs/rig-d/day-05/PLAN.md:219-220`, `../rigs/rig-e/day-05/PLAN.md:200-203`, `../rigs/rig-f/day-05/PLAN.md:257-259`). The deepest value is 13 presses from `0` for the real row (`../rigs/rig-c/day-05/PLAN.md:293-295`).
 
 ```mermaid
 flowchart LR

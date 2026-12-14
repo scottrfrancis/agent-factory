@@ -75,7 +75,7 @@ Build order is test-first: each test above is added (with function signatures st
 ### What changes
 
 Part 2 keeps the same seed, password length and input format, but the password
-start becomes `password_start + 100000000000000`. For the real input that is
+start becomes `password_start + [puzzle example removed]`. For the real input that is
 `100000000001673`, so the string would have to hold `100000000001688` letters.
 Direct simulation is now impossible: the least step count that reaches that
 length is N = 14142136, the final string would be 100000012392324 letters (about
@@ -140,7 +140,7 @@ string and the real seed's 1719-letter string, and against a fresh
 ### Edge cases
 
 - A password window far beyond anything simulable — the reason for the back-map.
-- `password_start + 100000000000000` overflowing `usize` → `checked_add`
+- `password_start + [puzzle example removed]` overflowing `usize` → `checked_add`
   yields `ParseError::InvalidValue("Password start")`.
 - `password_length == 0` → empty answer; `password_start == 1` → `seed[0]`.
 - A seed shorter than two letters cannot supply step 2's copy window; the
@@ -155,7 +155,7 @@ string and the real seed's 1719-letter string, and against a fresh
 
 Numbering continues from the part 1 tests; all are unit tests in the `common`
 crate. The puzzle's part 2 example (seed `abcde`, start 60, length 8, offset
-`100000000000000`) uses different parameters from the real puzzle, so it is
+[puzzle example removed]) uses different parameters from the real puzzle, so it is
 exercised through `word_pass::password_at` / `common::solve_part2`, and the
 binary uses the real values parsed from `input.txt`.
 
@@ -166,7 +166,7 @@ binary uses the real values parsed from `input.txt`.
     every q in `0..=1718`, compared with `extend_to_length("wfcvhqpj", 1719)`.
     Expected: every letter equal.
 13. `password_at_part2_example` — input:
-    `password_at("abcde", 100000000000060, 8)`. Expected: `edebcaac`, the
+    `password_at("abcde", [puzzle example removed], 8)`. Expected: `edebcaac`, the
     puzzle's stated part 2 password.
 14. `password_at_matches_simulation_medium` — input:
     `password_at("abcde", 1_000_000, 16)` versus `password("abcde", 1_000_000, 16)`.

@@ -23,8 +23,8 @@ Rig-i is a chain of agents. In Part 2 the planner (opus) wrote the plan and, unl
 ### Planned tests
 
 - Example at 0 expansions, 40: found, passes (`PLAN.md:53`, `common/src/lib.rs:47-50`, `T79`).
-- Example at 8 expansions, 19472200: found, passes (`PLAN.md:53`, `common/src/lib.rs:57-60`, `T79`).
-- One-expansion check, 222, from the prototype: found, passes (`PLAN.md:53`, `common/src/lib.rs:52-55`, `T79`).
+- Example at 8 expansions, [puzzle example removed]: found, passes (`PLAN.md:53`, `common/src/lib.rs:57-60`, `T79`).
+- One-expansion check, [puzzle example removed], from the prototype: found, passes (`PLAN.md:53`, `common/src/lib.rs:52-55`, `T79`).
 - Port extraction and BFS distances for a single room: found, pass (`PLAN.md:53`, `common/src/summary.rs:229`, `common/src/summary.rs:239`, `common/src/summary.rs:248`, `T79`).
 - Mapping of composite-port positions across child offsets: found, passes (`PLAN.md:53`, `common/src/summary.rs:264`, `T79`).
 - Cross-child edge matching: found, passes (`PLAN.md:53`, `common/src/summary.rs:279`, `T79`).

@@ -90,18 +90,18 @@ start ⇒ ≤ ~10⁴). Runs in microseconds; `u64` cannot overflow.
 All in the `common` crate.
 
 1. **Puzzle example (end-to-end, sums)**: buttons `[9] [*9] [/2] [1->9] [oct]
-   [bksp]`, `solve(text, 3) == 4268`. (Parameter `max_presses` passed to
+   [bksp]`, `solve(text, 3) == [puzzle example removed]`. (Parameter `max_presses` passed to
    `solve`; the binary uses the real value `3`.)
 2. **Puzzle example (exact reachable set)**: `reachable(&buttons, 3)` equals
    the 23 listed values `{0, 1, 2, 4, 5, 8, 9, 11, 13, 36, 40, 49, 81, 89,
-   99, 119, 121, 143, 729, 819, 891, 999}` — plus assert `sum == 4268`.
+   99, [puzzle example removed], [puzzle example removed], [puzzle example removed], [puzzle example removed], [puzzle example removed], [puzzle example removed], [puzzle example removed]}` — plus assert `sum == [puzzle example removed]`.
 3. **Append**: `0 -[3]-> 3 -[3]-> 33` (apply twice).
-4. **Mul**: `0 -[*11]-> 0`; `123 -[*11]-> 1353`.
-5. **Div**: `118 -[/7]-> 16 -[/7]-> 2`.
-6. **Replace**: `101 -[1->8]-> 808`; `0 -[0->8]-> 8`.
-7. **Oct**: `123 -[oct]-> 173 -[oct]-> 255`.
+4. **Mul**: `0 -[*11]-> 0`; `[puzzle example removed] -[*11]-> [puzzle example removed]`.
+5. **Div**: `[puzzle example removed] -[/7]-> 16 -[/7]-> 2`.
+6. **Replace**: `[puzzle example removed] -[1->8]-> [puzzle example removed]`; `0 -[0->8]-> 8`.
+7. **Oct**: `[puzzle example removed] -[oct]-> [puzzle example removed] -[oct]-> [puzzle example removed]`.
 8. **Bksp**: `26 -[bksp]-> 2 -[bksp]-> 0 -[bksp]-> 0`.
-9. **Parse**: the example token line `[9] [*9] [/2] [1->9] [oct] [bksp]` parses
+9. **Parse**: the example token line [puzzle example removed] parses
    to `Append(9), Mul(9), Div(2), Replace("1","9"), Oct, Bksp`.
 
 Test-first: write all tests, `cargo test` must fail (no implementation), then
@@ -159,12 +159,12 @@ then implement to green). Parameter: `max_digits` (example and real puzzle
 both use 4).
 
 10. **Puzzle example (part 2, end-to-end)**: buttons `[9] [*9] [/2] [1->9]
-    [oct] [bksp]`, `solve_part2(text, 4) == 35332647`.
-11. **Cap on multiply**: `apply_bounded(Mul(2), 4096, 4) == 8192`;
-    `apply_bounded(Mul(2), 8192, 4) == 8192` (16 384 > 4 digits ⇒ no-op).
+    [oct] [bksp]`, `solve_part2(text, 4) == [puzzle example removed]`.
+11. **Cap on multiply**: `apply_bounded(Mul(2), [puzzle example removed], 4) == [puzzle example removed]`;
+    `apply_bounded(Mul(2), [puzzle example removed], 4) == [puzzle example removed]` (16 384 > 4 digits ⇒ no-op).
 12. **Cap on oct**: `apply_bounded(Oct, 9999, 4) == 9999` (octal `23417` is 5
     digits); `apply_bounded(Oct, 4095, 4) == 7777` (still 4 digits).
-13. **Cap on append**: `apply_bounded(Append(9), 999, 4) == 9999`;
+13. **Cap on append**: `apply_bounded(Append(9), [puzzle example removed], 4) == 9999`;
     `apply_bounded(Append(9), 9999, 4) == 9999` (no-op).
 14. **Cap on replace**: `apply_bounded(Replace("9"->"99"), 9999, 4) == 9999`
     (8-digit result ⇒ no-op), while `Replace("1"->"9")` on `1111` is `9999`.
@@ -176,7 +176,7 @@ both use 4).
 
 - Red phase: all 9 tests failed against `todo!()` stubs (`0 passed; 9 failed`).
 - Green phase: after implementing `parse`/`apply`/`reachable`/`solve`,
-  `cargo test` passes — 9/9 unit tests, including the example sum `4268` and
+  `cargo test` passes — 9/9 unit tests, including the example sum [puzzle example removed] and
   the exact 22-value reachable set.
 - `cargo run --release` on the real `input.txt` (copied to `/work/input.txt`,
   run with `/work` as the working directory) prints the answer and nothing
@@ -191,7 +191,7 @@ both use 4).
 - Red phase: 6 new tests failed against `todo!()` stubs of `apply_bounded` /
   `reachable_bounded` / `solve_part2` (`9 passed; 6 failed`).
 - Green phase: after implementing them, `cargo test` passes 15/15, including
-  the part 2 example `solve_part2(example, 4) == 35332647` and the cap rules
+  the part 2 example `solve_part2(example, 4) == [puzzle example removed]` and the cap rules
   for `*`/`oct`/append/replace.
 - One plan fix during green: the hand-computed fixture sum for the small
   `[1]`-only fixpoint test was 1222 but is arithmetically 1234

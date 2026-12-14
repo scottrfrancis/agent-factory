@@ -15,16 +15,16 @@ category_part2: graph search
 - Approach: followed. Part 1 applies every button to a frontier three times (`PLAN.md:12-18`); Part 2 changes the exploration, not the buttons, and asks for graph reachability (`PLAN.md:112-117`). The code is `common/src/lib.rs:63-79` and `common/src/lib.rs:108-121`.
 - Input: followed. Tokens are split on whitespace and classified (`PLAN.md:22-34`, `common/src/lib.rs:15-38`).
 - Data structures: followed. `Vec<Button>` and `FxHashSet<u64>` for the frontier and for all values (`PLAN.md:38-42`, `common/src/lib.rs:63-66`). Part 2 uses a visited set and a `Vec` stack (`PLAN.md:129-132`, `common/src/lib.rs:109-111`).
-- Algorithm: followed, cost included. `apply_bounded` returns the old value when the raw result is above the cap, with `checked_mul` and `.parse().ok()` for safety (`PLAN.md:121-127`, `common/src/lib.rs:88-104`). The planned cost is at most 820 applications for Part 1 and 90 000 for Part 2 (`PLAN.md:68-71`, `PLAN.md:138-140`); the run was sub-millisecond (`PLAN.md:200-203`, `T51`).
+- Algorithm: followed, cost included. `apply_bounded` returns the old value when the raw result is above the cap, with `checked_mul` and `.parse().ok()` for safety (`PLAN.md:[puzzle example removed]-127`, `common/src/lib.rs:88-104`). The planned cost is at most 820 applications for Part 1 and 90 000 for Part 2 (`PLAN.md:68-71`, `PLAN.md:138-140`); the run was sub-millisecond (`PLAN.md:200-203`, `T51`).
 - Edge cases: followed. `oct` of `9999` is blocked while `4095` is allowed, and `Replace` can grow digits (`PLAN.md:144-151`, `common/src/lib.rs:94-97`, `common/src/lib.rs:226-227`, `common/src/lib.rs:238-243`).
 
 ### Planned tests
 
-- Test 1, example sum 4268: found, passes (`PLAN.md:92-94`, `common/src/lib.rs:150`).
+- Test 1, example sum [puzzle example removed]: found, passes (`PLAN.md:92-94`, `common/src/lib.rs:150`).
 - Test 2, the exact reachable set: found, passes, without the planned sum assertion (`PLAN.md:95-97`, `common/src/lib.rs:155-165`).
 - Tests 3 to 8, per-button examples: found as `append_replaces_zero_then_concatenates`, `multiply`, `divide_rounds_down`, `replace_digits`, `octal_digits` and `backspace_drops_rightmost`, all pass (`PLAN.md:98-103`, `common/src/lib.rs:168`, `common/src/lib.rs:175`, `common/src/lib.rs:182`, `common/src/lib.rs:189`, `common/src/lib.rs:197`, `common/src/lib.rs:204`).
 - Test 9, parsing: found as `parse_example_buttons`, passes (`PLAN.md:104-105`, `common/src/lib.rs:135`).
-- Test 10, Part 2 example 35332647: found as `part2_example_sum`, passes (`PLAN.md:161-162`, `common/src/lib.rs:212`).
+- Test 10, Part 2 example [puzzle example removed]: found as `part2_example_sum`, passes (`PLAN.md:161-162`, `common/src/lib.rs:212`).
 - Test 11, cap on multiply: found as `cap_on_multiply`, passes (`PLAN.md:163-164`, `common/src/lib.rs:217`).
 - Test 12, cap on oct: found as `cap_on_octal`, passes (`PLAN.md:165-166`, `common/src/lib.rs:224`).
 - Test 13, cap on append: found as `cap_on_append`, passes (`PLAN.md:167-168`, `common/src/lib.rs:231`).
@@ -59,8 +59,8 @@ category_part2: graph search
 
 ## Design decisions
 
-- A separate `apply_bounded` and `reachable_bounded`, so Part 1's tests and functions stay as they were (`PLAN.md:121-136`, `T14`).
-- The cap is checked on the numeric result, with `checked_mul` and a fallible parse for safety (`PLAN.md:124-127`, `common/src/lib.rs:94`, `common/src/lib.rs:101-102`).
+- A separate `apply_bounded` and `reachable_bounded`, so Part 1's tests and functions stay as they were (`PLAN.md:[puzzle example removed]-136`, `T14`).
+- The cap is checked on the numeric result, with `checked_mul` and a fallible parse for safety (`PLAN.md:124-127`, `common/src/lib.rs:94`, `common/src/lib.rs:[puzzle example removed]-102`).
 - A DFS with a stack and a visited set; the visited set ends it, not a counter (`PLAN.md:129-132`, `PLAN.md:153`).
 - The `max_digits` parameter is passed through, so a `[1]`-only row gives a hand-checkable closure (`PLAN.md:171-173`).
 

@@ -15,7 +15,7 @@ The plan holds both parts: Part 1 in `PLAN.md:8-133` and Part 2 in `PLAN.md:137-
 - Approach: followed. Part 1 takes two trees on a row as the top corners and asks a hash set for the two bottom corners (`PLAN.md:12-21`). The code is at `common/src/lib.rs:44-59`. Part 2 takes every ordered pair of trees as a directed edge, rotates it a quarter turn, asks the set for the other two corners, and divides the raw count by 4 (`PLAN.md:143-167`). The code is at `common/src/lib.rs:67-86`.
 - Input: followed. Lines are trimmed of trailing whitespace, blank lines dropped, and the width is the longest row (`PLAN.md:25-31`, `PLAN.md:171-173`). The code is at `common/src/lib.rs:13-42`, and the binary reads `input.txt` at `day03/src/main.rs:2`.
 - Data structures: followed. `Grid` holds height, width, `row_trees` and a `HashSet<(usize, usize)>` (`PLAN.md:35-45`) at `common/src/lib.rs:4-10`. Part 2 adds a row-major `trees` vector filled in the same parse pass (`PLAN.md:177-180`, `common/src/lib.rs:15`, `common/src/lib.rs:28`).
-- Algorithm: followed, cost included. Part 1 is pairs within each row and two lookups (`PLAN.md:49-63`, `common/src/lib.rs:46-57`). Part 2 is two nested loops over `trees`, `r = (dc, -dr)`, a sign check, two lookups, an assertion and `raw / 4` (`PLAN.md:184-194`, `common/src/lib.rs:69-85`). The plan's cost for Part 2 is 2,432,040 ordered pairs and about 4.9 million lookups (`PLAN.md:196-200`). That count equals `1560 * 1559`, and the code does that work.
+- Algorithm: followed, cost included. Part 1 is pairs within each row and two lookups (`PLAN.md:49-63`, `common/src/lib.rs:46-57`). Part 2 is two nested loops over `trees`, `r = (dc, -dr)`, a sign check, two lookups, an assertion and `raw / 4` (`PLAN.md:184-194`, `common/src/lib.rs:69-85`). The plan's cost for Part 2 is 2,432,040 ordered pairs and about 4.9 million lookups (`PLAN.md:[puzzle example removed]-200`). That count equals `1560 * 1559`, and the code does that work.
 - Edge cases: followed. The pair with `P = Q` is skipped (`PLAN.md:213-214`, `common/src/lib.rs:71-73`). Corners with a negative coordinate are rejected before the lookup (`PLAN.md:215-216`, `common/src/lib.rs:144-146`). The raw count must divide by 4, and the code asserts it (`PLAN.md:219-220`, `common/src/lib.rs:84`). Part 1's bottom row outside the map is rejected by the set (`PLAN.md:73-74`, `common/src/lib.rs:50-51`).
 
 ### Planned tests
@@ -33,7 +33,7 @@ The plan holds both parts: Part 1 in `PLAN.md:8-133` and Part 2 in `PLAN.md:137-
 - Part 2, example 5, 3x3 lattice, 6: found as `part2_example_six_squares_three_by_three_lattice`, passed (`PLAN.md:235-237`, `common/tests/squares.rs:235`, `T78`).
 - Part 2, example 6, tilted lattice, 6: found as `part2_example_six_squares_rotated_lattice`, passed (`PLAN.md:238`, `common/tests/squares.rs:244`, `T78`).
 - Part 2, example 7, noisy map, 5: found as `part2_example_busy_pattern_has_five_squares`, passed (`PLAN.md:239-240`, `common/tests/squares.rs:253`, `T78`).
-- Part 2, example 8, full 7x7 map, 196: found as `part2_example_full_seven_by_seven_grid`, passed (`PLAN.md:241`, `common/tests/squares.rs:260`, `T78`).
+- Part 2, example 8, full 7x7 map, [puzzle example removed]: found as `part2_example_full_seven_by_seven_grid`, passed (`PLAN.md:241`, `common/tests/squares.rs:260`, `T78`).
 - Part 2, the Part 1 examples keep their Part 1 answers under `count_squares`: found as the unchanged Part 1 tests, passed (`PLAN.md:245-246`, `common/tests/squares.rs:16-85`, `T78`).
 - Part 2, 2x2 gives 1: found as `part2_two_by_two_block_is_one_square`, passed (`PLAN.md:247`, `common/tests/squares.rs:269`, `T78`).
 - Part 2, 3x3 gives 6: found as `part2_three_by_three_full_grid_has_six_squares`, passed (`PLAN.md:247-248`, `common/tests/squares.rs:276`, `T78`).
@@ -63,9 +63,9 @@ The plan holds both parts: Part 1 in `PLAN.md:8-133` and Part 2 in `PLAN.md:137-
 
 ## Cues
 
-- The 5x5 all-tree map gives 30, so every side counts, and the 7x7 map gives 196, of which 91 are axis-aligned and 105 rotated (`PLAN.md:69-71`, `PLAN.md:206-208`).
+- The 5x5 all-tree map gives 30, so every side counts, and the 7x7 map gives [puzzle example removed], of which 91 are axis-aligned and 105 rotated (`PLAN.md:69-71`, `PLAN.md:206-208`).
 - The offset tilted example has trees at (0,1), (1,4), (3,0) and (4,3). The rig worked out that the edge from (0,1) to (1,4), turned a quarter turn, lands on the other two, so tilted squares come from edge pairs (`T19`).
-- The real map has 1,560 trees, so ordered pairs number about 2.4 million, which a hash set can serve (`PLAN.md:196-200`).
+- The real map has 1,560 trees, so ordered pairs number about 2.4 million, which a hash set can serve (`PLAN.md:[puzzle example removed]-200`).
 
 ## Design decisions
 
@@ -93,7 +93,7 @@ The plan holds both parts: Part 1 in `PLAN.md:8-133` and Part 2 in `PLAN.md:137-
 - Part 2 green: 34 passed, 0 failed, in 1.21 s (`T78`, `PLAN.md:266-271`).
 - `cargo run --release` printed `[answer]\n`, and the self-test says about 0.06 s while the timed run read 0.045 s (`T78`, `PLAN.md:272-274`).
 - Both methods agree on [answer] on the real map. Part 1's [answer] sits inside it, so the self-test counts 1,600 squares that exist only with rotation (`PLAN.md:275-279`, `common/tests/squares.rs:415-425`).
-- The run record gives 525 lines of code, 821,486 tokens, 196.6 s of wall time and the answer [answer]: [record](../../../records/day-03-part-2-i55-rig-f-r1.jsonl).
+- The run record gives 525 lines of code, 821,486 tokens, [puzzle example removed].6 s of wall time and the answer [answer]: [record](../../../records/day-03-part-2-i55-rig-f-r1.jsonl).
 
 ## Limits
 

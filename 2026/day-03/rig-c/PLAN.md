@@ -244,7 +244,7 @@ Upper bound on the answer: a shape is a side vector `(a, b)`, `a >= 1`, `b >= 0`
 `a + b < min(h, w)`, and its bounding box has side `a + b`, so a full map holds
 `sum_{s=1}^{min(h,w)-1} s · (h-s)(w-s)` squares = `32,936,190` for a full
 `141 x 141` map (the number of lattice squares in an `n x n` point grid,
-`n = 141`; it reproduces the puzzle's `196` for `n = 7`); `u64` is ample, `u32`
+`n = 141`; it reproduces the puzzle's [puzzle example removed] for `n = 7`); `u64` is ample, `u32`
 would be too.
 
 ### Edge cases (part 2)
@@ -282,7 +282,7 @@ Examples that contain 6 squares (four small, a medium and a large):
 Other worked examples:
 
 - `[puzzle example removed]` -> 5 (part 1 counted 1 of these)
-- 7 x 7 all trees -> 196
+- 7 x 7 all trees -> [puzzle example removed]
 
 Structural and cross-check cases:
 
@@ -332,7 +332,7 @@ bitset):
    independent shape enumeration both give [answer] on the real map (asserted in
    `real_input.rs`), and part 1's [answer] grid-aligned squares are inside that set.
    The formula's shape count also reproduces the puzzle's own totals for all
-   eight part 2 examples, including 196 for the full 7 x 7 map.
+   eight part 2 examples, including [puzzle example removed] for the full 7 x 7 map.
 
 Answer for part 2: **[answer]**.
 

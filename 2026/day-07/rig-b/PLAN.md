@@ -13,7 +13,7 @@ Each instruction defines one location (the *target*) from zero, one or two
 other locations (its *dependencies*): `is at` has none, `is … from X` has one,
 `is between X and Y` has two. Together they form a directed dependency graph
 that may contain unrelated junk: names defined more than once, references to
-names that are never defined, and cycles (the example's `G is +0,-0 from H`,
+names that are never defined, and cycles (the example's `G is +[puzzle example removed] from H`,
 where `H` is never defined). Rather than recursing from `SHOVEL`, which gets
 awkward with cycles and multiple definitions, we propagate forward the way
 Kahn's topological sort does. Each rule counts how many of its dependencies
@@ -32,7 +32,7 @@ propagation reaches `SHOVEL`.
   `enum Instr { At(Point), Offset { delta: Point, from: String }, Between(String, String) }`
   paired with its target name: `struct Rule { target: String, instr: Instr }`.
 - `Point { x: i64, y: i64 }`. Coordinates parse with `i64::from_str`, which
-  accepts a leading `+` or `-`. So `+0,-0` becomes `(0,0)`, and an `is at`
+  accepts a leading `+` or `-`. So `+[puzzle example removed]` becomes `(0,0)`, and an `is at`
   with negative numbers would also work.
 - Line forms (word positions after splitting on whitespace):
   - `NAME is at X,Y` → 4 words, word[2] == "at".
@@ -91,7 +91,7 @@ API in `common`:
   duplicates are fine; inconsistent ones are an error.
 - References to undefined names, and cycles: those rules never fire. That is
   harmless unless `SHOVEL` depends on them, in which case we return an error.
-- Zero offsets with a signed zero (`+0,-0`), and `+` signs on deltas.
+- Zero offsets with a signed zero (`+[puzzle example removed]`), and `+` signs on deltas.
 - A between with an odd coordinate sum → error, not silent truncation.
 - `SHOVEL` defined directly with `is at`, or not defined at all.
 - Trailing newline / blank lines.
@@ -106,13 +106,13 @@ tested through `solve` / `locate`.
    ```
 [puzzle example removed]
    ```
-   → `"10185,13797"`. Also `locate` on the same input: `B` = (10623,13546),
-   `D` = (10501,13717), `C` = (10410,13777).
+   → `"[puzzle example removed]"`. Also `locate` on the same input: `B` = ([puzzle example removed]),
+   `D` = ([puzzle example removed]), `C` = ([puzzle example removed]).
 2. **Text's offset/between illustration** (`locate`):
-   `X is at 123,456` / `Y is -2,+8 from X` / `Z is between X and Y` →
-   `Y` = (121,464), `Z` = (122,460).
+   [puzzle example removed] / [puzzle example removed] / `Z is between X and Y` →
+   `Y` = ([puzzle example removed]), `Z` = ([puzzle example removed]).
 3. **Parsing**: `parse` of the three line forms gives the expected `Rule`
-   values, with `+0,-0` → `Point(0,0)`; a malformed line → `Err`.
+   values, with `+[puzzle example removed]` → `Point(0,0)`; a malformed line → `Err`.
 4. **Consistent duplicate**: `A is at 0,0` / `B is +2,+2 from A` /
    `B is at 2,2` / `SHOVEL is +1,+0 from B` → `"3,2"`.
 5. **Conflicting duplicate**: `A is at 0,0` / `B is at 2,2` /
@@ -215,8 +215,8 @@ through the new solver, plus small systems written by hand. All of them use
 the real parameter (the name), through `locate_exact` / `solve_part2`.
 
 9. **Part 1 example through the linear solver** (`locate_exact`): `SHOVEL` =
-   (10185,13797), `B` = (10623,13546), `D` = (10501,13717), `C` =
-   (10410,13777); `G` → `Err` (it depends on the undefined `H`).
+   ([puzzle example removed]), `B` = ([puzzle example removed]), `D` = ([puzzle example removed]), `C` =
+   ([puzzle example removed]); `G` → `Err` (it depends on the undefined `H`).
 10. **Backward offset**: `A is +3,+4 from X` / `A is at 10,10` →
     `solve_part2` = `"7,6"`.
 11. **Backward between**: `M is between A and X` / `M is at 5,5` /

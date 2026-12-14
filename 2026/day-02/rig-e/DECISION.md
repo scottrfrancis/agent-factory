@@ -23,11 +23,11 @@ The run record is [day-02-part-2-i39-rig-e-r1.jsonl](../../../records/day-02-par
 ### Planned tests
 
 - `rybryb` gives 32: found as `part2_walkthrough_rybryb`, passed (`PLAN.md:148`, `common/src/lib.rs:118`, `T42`).
-- `vrvbvg` gives 33: found as `part2_example_vrvbvg`, passed (`PLAN.md:149`, `common/src/lib.rs:124`, `T42`).
-- `groovyyoyo` gives 55: found as `part2_example_groovyyoyo`, passed (`PLAN.md:150`, `common/src/lib.rs:130`, `T42`).
-- `roygbvroygbvroygbv` gives 103: found as `part2_example_three_cycles`, passed (`PLAN.md:151`, `common/src/lib.rs:135`, `T42`).
+- [puzzle example removed] gives 33: found as `part2_example_vrvbvg`, passed (`PLAN.md:149`, `common/src/lib.rs:124`, `T42`).
+- [puzzle example removed] gives 55: found as `part2_example_groovyyoyo`, passed (`PLAN.md:150`, `common/src/lib.rs:130`, `T42`).
+- [puzzle example removed] gives [puzzle example removed]: found as `part2_example_three_cycles`, passed (`PLAN.md:151`, `common/src/lib.rs:135`, `T42`).
 - Empty program gives 0: found as `part2_empty_program`, passed (`PLAN.md:152`, `common/src/lib.rs:140`, `T42`).
-- `vvvvvv` gives 35: found as `part2_single_color_matches_part1`, passed (`PLAN.md:153`, `common/src/lib.rs:146`, `T42`).
+- [puzzle example removed] gives 35: found as `part2_single_color_matches_part1`, passed (`PLAN.md:153`, `common/src/lib.rs:146`, `T42`).
 
 ### Added tests
 
@@ -50,7 +50,7 @@ The run record is [day-02-part-2-i39-rig-e-r1.jsonl](../../../records/day-02-par
 
 - The instructions can be rearranged, so only their colour counts matter (`PLAN.md:86`).
 - Six distinct colours give six distinct step lengths, so there are no ties (`PLAN.md:90`, `PLAN.md:92`, `T16`).
-- The thinking worked the examples by hand. It first misread the distances from red, then recomputed and reached 32, 33, 55 and 103 (`T16`).
+- The thinking worked the examples by hand. It first misread the distances from red, then recomputed and reached 32, 33, 55 and [puzzle example removed] (`T16`).
 - The real input has 951 bytes, and the binary needs `input.txt` in `/work` (`T21`, `T22`).
 
 ## Design decisions

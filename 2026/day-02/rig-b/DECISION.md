@@ -23,11 +23,11 @@ The run record is [day-02-part-2-i39-rig-b-r1.jsonl](../../../records/day-02-par
 ### Planned tests
 
 - `rybryb` gives 32: found as `part2_example_rybryb`, passed (`PLAN.md:106`, `common/src/lib.rs:145`, `T23`).
-- `vrvbvg` gives 33: found as `part2_example_vrvbvg`, passed (`PLAN.md:107`, `common/src/lib.rs:150`, `T23`).
-- `groovyyoyo` gives 55: found as `part2_example_groovyyoyo`, passed (`PLAN.md:108`, `common/src/lib.rs:155`, `T23`).
-- `roygbvroygbvroygbv` gives 103: found as `part2_example_roygbv_x3`, passed (`PLAN.md:109`, `common/src/lib.rs:160`, `T23`).
-- `rearrange` of `rybryb` is `rrbbyy` and of `vrvbvg` is `rvvvbg`: found as `part2_rearranged_orders`, passed (`PLAN.md:110`, `common/src/lib.rs:165`, `T23`).
-- `rearrange` keeps the multiset on `groovyyoyo`: found as `part2_rearrange_keeps_multiset`, passed (`PLAN.md:112`, `common/src/lib.rs:171`, `T23`).
+- [puzzle example removed] gives 33: found as `part2_example_vrvbvg`, passed (`PLAN.md:107`, `common/src/lib.rs:150`, `T23`).
+- [puzzle example removed] gives 55: found as `part2_example_groovyyoyo`, passed (`PLAN.md:108`, `common/src/lib.rs:155`, `T23`).
+- [puzzle example removed] gives [puzzle example removed]: found as `part2_example_roygbv_x3`, passed (`PLAN.md:109`, `common/src/lib.rs:160`, `T23`).
+- `rearrange` of `rybryb` is `rrbbyy` and of [puzzle example removed] is [puzzle example removed]: found as `part2_rearranged_orders`, passed (`PLAN.md:110`, `common/src/lib.rs:165`, `T23`).
+- `rearrange` keeps the multiset on [puzzle example removed]: found as `part2_rearrange_keeps_multiset`, passed (`PLAN.md:112`, `common/src/lib.rs:171`, `T23`).
 - Empty input gives 0, `rybryb\n` gives 32 and `rxb` is an `Err`: found as `part2_whitespace_empty_invalid`, passed (`PLAN.md:114`, `common/src/lib.rs:181`, `T23`).
 
 ### Added tests
@@ -52,12 +52,12 @@ The run record is [day-02-part-2-i39-rig-b-r1.jsonl](../../../records/day-02-par
 - The order of the program no longer matters, only the count of each color (`PLAN.md:80`, `T6`).
 - From a color `c` the six step lengths are the six distinct values 6 down to 1, so the best move is unique (`PLAN.md:87`, `PLAN.md:90`).
 - The rig counted the colors of the real input: no `g`, and 244 `r`, 153 `o`, 176 `y`, 243 `b`, 134 `v` (`T8`, `PLAN.md:139`).
-- Two puzzle examples were checked by hand before any code: `rybryb` as 32 and `vrvbvg` as 33 (`T6`).
+- Two puzzle examples were checked by hand before any code: `rybryb` as 32 and [puzzle example removed] as 33 (`T6`).
 
 ## Design decisions
 
 - Count the colors in an array of six and take the first color with a count above zero along the preference order `c, c-1, ..., c-5` (`PLAN.md:88`, `common/src/lib.rs:64`).
-- Emit the rearranged program as a vector so the puzzle's quoted orders `rrbbyy` and `rvvvbg` can be tested literally, and score it with Part 1's `total_distance` (`PLAN.md:110`, `common/src/lib.rs:77`, `common/src/lib.rs:165`). The plan lists the output vector but does not give a reason; the test is the use the evidence shows.
+- Emit the rearranged program as a vector so the puzzle's quoted orders `rrbbyy` and [puzzle example removed] can be tested literally, and score it with Part 1's `total_distance` (`PLAN.md:110`, `common/src/lib.rs:77`, `common/src/lib.rs:165`). The plan lists the output vector but does not give a reason; the test is the use the evidence shows.
 - Keep Part 1's functions and tests, and point the binary at `solve_part2` (`PLAN.md:98`, `day02/src/main.rs:11`).
 - Implement `rearrange` whole in one step. The thinking says it is needed by every test anyway (`T18`).
 - Label Part 2 `simulation` again (`PLAN.md:5`). The reason is not in the evidence.

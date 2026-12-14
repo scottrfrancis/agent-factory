@@ -27,7 +27,7 @@ category_part2: sorting and selection
 - `tie_break_prefers_smaller_id`: found, passed (`PLAN.md:110`, `common/src/lib.rs:159`, `T88`).
 - `fewer_distinct_ids_than_k`: found, passed (`PLAN.md:113`, `common/src/lib.rs:165`, `T88`).
 - `whitespace_tolerant_parsing`: found, passed (`PLAN.md:115`, `common/src/lib.rs:171`, `T88`).
-- `example_from_puzzle_bottom`, 193050: found, passed (`PLAN.md:213`, `common/src/lib.rs:180`, `T88`).
+- `example_from_puzzle_bottom`, [puzzle example removed]: found, passed (`PLAN.md:213`, `common/src/lib.rs:180`, `T88`).
 - `bottom_ordering_is_count_then_id`, `[55, 45, 78]`: found, passed (`PLAN.md:216`, `common/src/lib.rs:185`, `T88`).
 - `bottom_parameterized_k_one`: found, passed (`PLAN.md:219`, `common/src/lib.rs:194`, `T88`).
 - `bottom_parameterized_k_two`: found, passed (`PLAN.md:222`, `common/src/lib.rs:200`, `T88`).

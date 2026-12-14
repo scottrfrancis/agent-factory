@@ -29,7 +29,7 @@ The binary reads `input.txt` and prints `solve_part1`.
 - Fewer than 3 distinct IDs: the puzzle doesn't allow for this. Multiply whatever there is.
 
 ## Tests
-1. Puzzle example (21 lines: 57 57 55 57 76 78 57 45 43 78 43 76 43 78 57 45 57 76 43 43 76). `counts` gives 57→6, 43→5, 76→4, 78→3. `top_k(...,3)` = [57, 43, 76]. `solve_part1` = **186276**.
+1. Puzzle example (21 lines: 57 57 55 57 76 78 57 45 43 78 43 76 43 78 57 45 57 76 43 43 76). `counts` gives 57→6, 43→5, 76→4, 78→3. `top_k(...,3)` = [57, 43, 76]. `solve_part1` = **[puzzle example removed]**.
 2. `parse` ignores a trailing newline and blank lines: "1\n\n2\n" → [1, 2].
 3. `top_k` breaks ties by ID ascending: ids [5,5,3,3,9] with k=2 → [3, 5].
 
@@ -40,15 +40,15 @@ Part 2 wants the product of the three *least* common IDs, so only the selection 
 - The binary now prints `solve_part2`.
 - Edge cases: the puzzle assumes the bottom three are unique. The real input's lowest counts are 1 (640), 1 (741), 2 (335), then 3 for several IDs, so there is no tie at the cutoff.
 - Tests:
-  4. Puzzle example, same 21 lines: counts 55→1, 45→2, 78→3. `bottom_k(...,3)` = [55, 45, 78]. `solve_part2` = **193050**.
+  4. Puzzle example, same 21 lines: counts 55→1, 45→2, 78→3. `bottom_k(...,3)` = [55, 45, 78]. `solve_part2` = **[puzzle example removed]**.
   5. `bottom_k` breaks ties by ID ascending: ids [5,3,9,9] with k=2 → [3, 5].
 
 ## Self-test
-- `cargo test --offline`: all 3 tests passed (example → 186276, blank-line parsing, tie-break). Each test was first seen failing against `unimplemented!()` stubs.
+- `cargo test --offline`: all 3 tests passed (example → [puzzle example removed], blank-line parsing, tie-break). Each test was first seen failing against `unimplemented!()` stubs.
 - `cargo run --release --offline` on `input.txt` printed `[answer]` and nothing else, in about 0.02 s wall time. This matches an independent check with `sort | uniq -c`: 908×812×447, with counts 7, 6, 6.
 - Departures from plan: none. I used only std, so no vendored crates were needed. `input.txt` was copied into `/work` because the binary reads it from its working directory.
 
 ### Part 2 self-test
-- `cargo test --offline`: all 5 tests passed. The two new part 2 tests (example → 193050, bottom_k tie-break) were first seen failing against `unimplemented!()` stubs.
+- `cargo test --offline`: all 5 tests passed. The two new part 2 tests (example → [puzzle example removed], bottom_k tie-break) were first seen failing against `unimplemented!()` stubs.
 - `cargo run --release --offline` printed `[answer]` and nothing else. The binary itself ran in about 0.001 s. This matches an independent check with `sort | uniq -c`: 640×741×335, with counts 1, 1, 2.
 - Departures from plan: none. The `input.txt` in `/work` had to be copied in again.

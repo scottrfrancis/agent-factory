@@ -4,7 +4,7 @@
 
 ### The design problem
 
-The input is a rectangular board of cells, 140 by 140 in the real case. Each cell is an obstruction, a trace whose shape is given, or a damaged trace whose shape is unknown. A trace joins exactly two of its four sides, which gives six shapes. Two neighbouring cells are joined only when both point at each other, and nothing joins across an obstruction or off the board. The task is to fix every damaged trace whose shape these rules force, and then to total a price over all fixed traces. A shape has a base price, and the position factor is 1, plus the row, plus 1000 times the column. Four rigs took the problem, and the figures below come from their decision records: [rig-a](../rigs/rig-a/day-09/DECISION.md), [rig-b](../rigs/rig-b/day-09/DECISION.md), [rig-e](../rigs/rig-e/day-09/DECISION.md) and [rig-f](../rigs/rig-f/day-09/DECISION.md). All four print [answer].
+The input is a rectangular board of cells, 140 by 140 in the real case. Each cell is an obstruction, a trace whose shape is given, or a damaged trace whose shape is unknown. A trace joins exactly two of its four sides, which gives six shapes. Two neighbouring cells are joined only when both point at each other, and nothing joins across an obstruction or off the board. The task is to fix every damaged trace whose shape these rules force, and then to total a price over all fixed traces. A shape has a base price, and the position factor is 1, plus the row, plus [puzzle example removed] times the column. Four rigs took the problem, and the figures below come from their decision records: [rig-a](../rigs/rig-a/day-09/DECISION.md), [rig-b](../rigs/rig-b/day-09/DECISION.md), [rig-e](../rigs/rig-e/day-09/DECISION.md) and [rig-f](../rigs/rig-f/day-09/DECISION.md). All four print [answer].
 
 A designer faces these forces.
 
@@ -12,7 +12,7 @@ A designer faces these forces.
 - **Cascades.** Fixing one cell can fix the next, so one pass over the board is not enough (`../rigs/rig-b/day-09/PLAN.md:20`, `../rigs/rig-e/day-09/PLAN.md:87`).
 - **Which neighbours count.** A rule can read only neighbours already decided, or the whole set of shapes a damaged neighbour still allows. The second is stronger on paper. On the real board and on both examples the two give the same total (`../rigs/rig-f/day-09/TRANSCRIPT.md` T84).
 - **Size.** The board has 19,600 cells (`../rigs/rig-a/day-09/PLAN.md:31`). Of them 13,157 are damaged, and 1,881 stay unknown after propagation (`../rigs/rig-b/day-09/TRANSCRIPT.md` T44, T60). No method in the table below is slow on this.
-- **The orientation of the factor.** The row adds 1 per step and the column adds 1000, and one worked example is three cells wide, so a swap shows (`../rigs/rig-a/day-09/PLAN.md:68-70`). Totals pass 32 bits (`../rigs/rig-b/day-09/PLAN.md:72-74`).
+- **The orientation of the factor.** The row adds 1 per step and the column adds [puzzle example removed], and one worked example is three cells wide, so a swap shows (`../rigs/rig-a/day-09/PLAN.md:68-70`). Totals pass 32 bits (`../rigs/rig-b/day-09/PLAN.md:72-74`).
 - **Cases the examples leave out.** Given traces that contradict their neighbours, a board of one damaged cell, ragged rows, CRLF line endings and a blank line inside the board.
 
 Four designs are realistic. Write C for the number of cells and S for the number of shapes, here 6.
@@ -32,7 +32,7 @@ flowchart LR
   P --> Q["queue of unknown cells"]
   Q --> R["propagate: fix a cell when its sides force one shape"]
   R --> F["fixpoint: no cell changes"]
-  F --> S["sum base price x (1 + row + 1000 x column) over fixed cells"]
+  F --> S["sum base price x (1 + row + [puzzle example removed] x column) over fixed cells"]
   S --> O["print [answer]"]
 ```
 
@@ -242,7 +242,7 @@ flowchart LR
   B --> R
   U --> B
   D -- yes --> V["verify one cycle covers every cell"]
-  V --> S["price: sum base price x (1 + row + 1000 x column)"]
+  V --> S["price: sum base price x (1 + row + [puzzle example removed] x column)"]
   S --> O["print [answer]"]
 ```
 

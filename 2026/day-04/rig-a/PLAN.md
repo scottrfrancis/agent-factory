@@ -34,7 +34,7 @@ n ≈ 20 000, so the worst case is 4·10⁸ cheap steps, under a second in relea
 - The period may not divide n. The last copy of the instructions is simply cut off.
 
 ## Tests
-- `min_period`: `rgbrgbrgbr`→3, `?rv`→2, `o??v???y`→5, `??bg?v??`→4, `??b?????`→1, `???`→1.
+- `min_period`: `rgbrgbrgbr`→3, [puzzle example removed]→2, [puzzle example removed]→5, [puzzle example removed]→4, `??b?????`→1, `???`→1.
 - `part1` on the 6-line example → 16.
 - `part2` on the 14-line part 2 example → 16.
 

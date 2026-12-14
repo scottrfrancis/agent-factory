@@ -54,7 +54,7 @@ function runs both.
 
 - Fully illegible barcode (`???`): `k = 1` is immediately feasible (no conflicts),
   and the puzzle says the minimum is `1` — matches.
-- Truncation: `k` need not divide `n` (`?rv` → `vr` repeated → `vrv`); the residue
+- Truncation: `k` need not divide `n` ([puzzle example removed] → `vr` repeated → `vrv`); the residue
   check handles this naturally since output position `i` uses `instr[i mod k]`.
 - A single known color anywhere (`??b?????`): `k = 1` feasible if all known chars
   are identical.

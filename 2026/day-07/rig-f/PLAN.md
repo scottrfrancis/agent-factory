@@ -13,8 +13,8 @@ what changes for the second half of the puzzle.
 ## Approach
 
 Every instruction is a linear constraint on the integer coordinates of named
-2D locations. Absolute instructions (`X is at 123,456`) pin a location;
-offset instructions (`Y is -2,+8 from X`) relate two locations by a fixed
+2D locations. Absolute instructions ([puzzle example removed]) pin a location;
+offset instructions ([puzzle example removed]) relate two locations by a fixed
 vector; midpoint instructions (`Z is between X and Y`) force one location to
 be the exact midpoint of two others. The puzzle is therefore a small
 constraint-propagation problem: seed the known coordinates from all absolute
@@ -38,7 +38,7 @@ three forms (names are tokens of ASCII capital letters; in this input they are
 1 to 6 characters long, e.g. `SHOVEL`):
 
 * `<NAME> is at <x>,<y>` — both numbers are signed 64-bit integers.
-* `<NAME> is <dx>,<dy> from <NAME>` — signed offsets, e.g. `-2,+8`.
+* `<NAME> is <dx>,<dy> from <NAME>` — signed offsets, e.g. [puzzle example removed].
 * `<NAME> is between <NAME> and <NAME>`.
 
 Parsing is by token, not by fixed column: split each line on `" is "`, then
@@ -97,7 +97,7 @@ line is an error rather than silently skipped.
    overwritten.
 4. After the fixpoint, return `known.get("SHOVEL")`. If it is absent (name
    missing, or its chain depends on never-defined names), the result is `None`.
-5. The binary prints the answer as `x,y` (e.g. `10185,13797`) and nothing
+5. The binary prints the answer as `x,y` (e.g. [puzzle example removed]) and nothing
    else.
 
 Cost at the real input's size: parsing is `O(L)` for `L = 811` lines. The
@@ -120,7 +120,7 @@ Memory is `O(n)` for the instructions and the known map.
 * Exact midpoint: if either coordinate sum is odd, the `between` definition is
   unusable; the name may still resolve through another definition.
 * Signed numbers: coordinates and offsets may be negative; parsing must accept
-  `-2,+8` and similar.
+  [puzzle example removed] and similar.
 * Name length is variable (single letters such as `D` up to `SHOVEL`); parsing
   must not assume a fixed width.
 * Unresolvable target: if `SHOVEL` is undefined or its chain is broken,

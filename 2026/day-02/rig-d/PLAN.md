@@ -11,7 +11,7 @@ category_part2: sorting and selection
 
 The infinite waypoint line `roygbvroygbv...` is periodic with period 6, so a
 position is fully described by one of six residue classes -- its colour. Assign
-each colour its index in `roygbv`: `r=0, o=1, y=2, g=3, b=4, v=5`. The robot
+each colour its index in [puzzle example removed]: `r=0, o=1, y=2, g=3, b=4, v=5`. The robot
 starts on a red waypoint, i.e. at residue 0.
 
 From a waypoint of colour `from`, the next waypoint of colour `to` sits ahead of
@@ -71,7 +71,7 @@ values are bounded by `6n` ~ 5700, so there is no overflow risk in `usize`.
   (`o` first -> 1, `v` first -> 5).
 - Trailing newline / stray whitespace at the end (or start) of the input line is
   not an instruction: trim it.
-- Any byte outside `roygbv` is a parse error rather than something to skip
+- Any byte outside [puzzle example removed] is a parse error rather than something to skip
   silently.
 - Empty program -> total distance 0 (no example given, but the fold's identity).
 - Every distance is at least 1, so the total strictly grows; the answer is a
@@ -86,10 +86,10 @@ function the binary calls is the function under test.
 
 | # | input (program) | expected total | source |
 |---|-----------------|----------------|--------|
-| 1 | `obbvb`  | 16 | puzzle worked example (1+3+6+1+5) |
-| 2 | `roygbv` | 11 | puzzle example |
-| 3 | `vbgyor` | 30 | puzzle example |
-| 4 | `vvvvvv` | 35 | puzzle example |
+| 1 | [puzzle example removed]  | 16 | puzzle worked example (1+3+6+1+5) |
+| 2 | [puzzle example removed] | 11 | puzzle example |
+| 3 | [puzzle example removed] | 30 | puzzle example |
+| 4 | [puzzle example removed] | 35 | puzzle example |
 | 5 | `""`     | 0  | edge case: empty program |
 
 Plus unit tests of the single-step helper `common::distance(from, to) -> usize`:
@@ -132,7 +132,7 @@ with trailing newline, and `rox` erroring at offset 2 with byte `x`).
 (5 bytes on stdout: `[answer]\n`, empty stderr, exit 0) in 0.17 s wall clock, which
 is cargo plus process startup; the fold over 950 instructions is measurable at
 well under a microsecond. Cross-checked independently by brute force: an awk
-simulation that materialises `roygbv` repeated 2000 times and walks the robot
+simulation that materialises [puzzle example removed] repeated 2000 times and walks the robot
 instruction by instruction finds the same [answer] over 950 instructions, landing at
 0-based position [answer]. Two consistency checks agree: the total is the final
 position, and [answer] mod 6 == 0, i.e. the robot ends on red, which is what the
@@ -181,7 +181,7 @@ original order is ignored from that point on.
 - `u8` accumulator `here`, current colour index, starting at `RED`.
 - `usize` accumulator for the running total.
 - `Vec<u8>`: the emitted rearrangement, kept because the puzzle quotes rearranged
-  programs (`rrbbyy`, `rvvvbg`) so a test can compare them literally, and because
+  programs (`rrbbyy`, [puzzle example removed]) so a test can compare them literally, and because
   the total is then just `travel` of part 1 applied to that vector -- the two parts
   share one code path. A total-only variant would run in O(1) extra space.
 
@@ -209,7 +209,7 @@ under `6n ~= 5700`, so `usize` is generous.
 - A colour absent from the program (the real input contains no `g` at all) is
   simply never picked; the scan skips its zero count.
 - When only one colour remains, every remaining step is that colour, each costing
-  6 after the first (`vvvvvv` -> 5 then five times 6 = 35).
+  6 after the first ([puzzle example removed] -> 5 then five times 6 = 35).
 - Empty program: `counts` is all zeros, the loop body never runs, `rearrange`
   returns an empty vector and the total is 0; `best_from(here, &[0; 6])` must
   return `None`, which the loop never asks for because it only runs while
@@ -224,20 +224,20 @@ smaller parameter, so no separate parameterised entry point exists.
 | # | input program | expected arrangement | expected total | source |
 |---|---------------|----------------------|----------------|--------|
 | 1 | `rybryb`  | `rrbbyy` | 32  | puzzle worked example |
-| 2 | `vrvbvg`  | `rvvvbg` | 33  | puzzle example, arrangement quoted |
-| 3 | `groovyyoyo` | -- | 55 | puzzle example |
-| 4 | `roygbvroygbvroygbv` | -- | 103 | puzzle example |
+| 2 | [puzzle example removed]  | [puzzle example removed] | 33  | puzzle example, arrangement quoted |
+| 3 | [puzzle example removed] | -- | 55 | puzzle example |
+| 4 | [puzzle example removed] | -- | [puzzle example removed] | puzzle example |
 | 5 | `""` | `""` | 0 | edge case: nothing to rearrange |
 | 6 | `r` | `r` | 6 | one instruction, same colour costs a period |
 | 7 | `o` | `o` | 1 | one instruction, adjacent colour |
-| 8 | `vvvvvv` | `vvvvvv` | 35 | a single colour repeated |
-| 9 | `obbvb` | -- | 25 | part-1 program rearranged |
+| 8 | [puzzle example removed] | [puzzle example removed] | 35 | a single colour repeated |
+| 9 | [puzzle example removed] | -- | 25 | part-1 program rearranged |
 
 Helper tests on the two new primitives:
 
 | # | call | expected | note |
 |---|------|----------|------|
-| 10 | `counts("rybryb")` | `[2, 0, 2, 0, 2, 0]` | one entry per colour in `roygbv` order |
+| 10 | `counts("rybryb")` | `[2, 0, 2, 0, 2, 0]` | one entry per colour in [puzzle example removed] order |
 | 11 | `counts("")` | `[0, 0, 0, 0, 0, 0]` | |
 | 12 | `best_from(RED, counts("rybryb"))` | `Some(RED)` | puzzle step 1: `r` (6) beats `b` (4) and `y` (2) |
 | 13 | `best_from(RED, counts("yybb"))` | `Some(BLUE)` | puzzle step 3: `r` exhausted, `b` (4) beats `y` (2) |
@@ -265,7 +265,7 @@ Note the binary now prints *this* part's answer only; part 1's `[answer]` is no
 longer printed, as instructed.
 
 Cross-check, independent of the mod-6 arithmetic: a throwaway Node script that
-materialises `roygbv` x 1200 as a real waypoint line, and at each step finds the
+materialises [puzzle example removed] x 1200 as a real waypoint line, and at each step finds the
 distance to every still-available colour by *scanning forward* along that line,
 then takes the maximum. Same greedy rule, same 950 steps -> **[answer]**, ending at
 0-based position [answer] whose colour on the line is `o`, consistent with

@@ -36,7 +36,7 @@ flowchart TD
 
 ### How the puzzle poses it
 
-A robot stands on a strip of waypoints that repeat `r o y g b v` forever, with period 6. It starts on a red waypoint. The input is a single program of about 950 color letters, one per instruction. Each instruction sends the robot to the very next waypoint of that color, and the answer is the total distance travelled. The puzzle's four examples give 16, 11, 30 and 35 (`rigs/rig-a/day-02/PLAN.md:38`). The program `obbvb` costs 1, 3, 6, 1 and 5 (`rigs/rig-b/day-02/PLAN.md:71`).
+A robot stands on a strip of waypoints that repeat `r o y g b v` forever, with period 6. It starts on a red waypoint. The input is a single program of about 950 color letters, one per instruction. Each instruction sends the robot to the very next waypoint of that color, and the answer is the total distance travelled. The puzzle's four examples give 16, 11, 30 and 35 (`rigs/rig-a/day-02/PLAN.md:38`). The program [puzzle example removed] costs 1, 3, 6, 1 and 5 (`rigs/rig-b/day-02/PLAN.md:71`).
 
 Two things make the puzzle a test of the principle. A repeated color costs 6, not 0. A color that lies behind the robot is reached by wrapping forward, so `v` then `b` costs 5, not 1 (`rigs/rig-a/day-02/PLAN.md:40`). All five rigs reached [answer] on the real input, which is 950 or 951 bytes depending on the trailing newline (`rigs/rig-b/day-02/PLAN.md:20`, `rigs/rig-c/day-02/PLAN.md:22`).
 
@@ -172,7 +172,7 @@ flowchart TD
 
 ### How the puzzle poses it
 
-Part 2 changes one rule. The program is no longer followed in order. The Elves may rearrange it, and the robot is to get, at every move, the unused instruction that carries it furthest. The step rule is Part 1's, with a same-color step costing 6. The puzzle's examples give 32 for `rybryb`, which becomes `rrbbyy`, and 33 for `vrvbvg`, which becomes `rvvvbg`. The other two give 55 for `groovyyoyo` and 103 for `roygbvroygbvroygbv` (`rigs/rig-b/day-02/PLAN.md:106`, `rigs/rig-b/day-02/PLAN.md:110`).
+Part 2 changes one rule. The program is no longer followed in order. The Elves may rearrange it, and the robot is to get, at every move, the unused instruction that carries it furthest. The step rule is Part 1's, with a same-color step costing 6. The puzzle's examples give 32 for `rybryb`, which becomes `rrbbyy`, and 33 for [puzzle example removed], which becomes [puzzle example removed]. The other two give 55 for [puzzle example removed] and [puzzle example removed] for [puzzle example removed] (`rigs/rig-b/day-02/PLAN.md:106`, `rigs/rig-b/day-02/PLAN.md:110`).
 
 The real input has 244 `r`, 153 `o`, 176 `y`, 243 `b`, 134 `v` and no `g` (`rigs/rig-b/day-02/PLAN.md:141`). The greedy rule makes five runs: all the `r`, then the `v`, then the `b`, the `y` and the `o`. Each switch loses 1, 1, 2 and 1 against a step of 6, so the total is 5 below the maximum of 6 per instruction (`rigs/rig-c/day-02/PLAN.md:260`, `rigs/rig-c/day-02/PLAN.md:261`). All five rigs reached [answer].
 

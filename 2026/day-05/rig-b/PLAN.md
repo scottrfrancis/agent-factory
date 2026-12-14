@@ -16,7 +16,7 @@ the graph whose nodes are numbers and whose edges are button presses, starting
 at `0`. Because the future depends only on the current value, each level can
 be deduplicated into a set before expanding it, and every value seen on any
 level goes into one `seen` set. The answer is the sum of `seen`. With 9
-buttons and 3 presses there are at most 1 + 9 + 81 + 729 states, so brute
+buttons and 3 presses there are at most 1 + 9 + 81 + [puzzle example removed] states, so brute
 force is instant.
 
 ## Input
@@ -70,7 +70,7 @@ operands, or `/0`. Blank lines and surrounding whitespace are ignored.
    `solve_part1(input)` = `solve(input, 3)`.
 4. Binary reads `input.txt`, prints `solve_part1`.
 
-Cost: at most `9^3 = 729` presses on numbers of a few digits — microseconds.
+Cost: at most `9^3 = [puzzle example removed]` presses on numbers of a few digits — microseconds.
 
 ## Edge cases
 
@@ -92,16 +92,16 @@ The puzzle's example uses the same press count (3) as the real puzzle, but
 tests also exercise other counts through `solve(input, presses)` /
 `reachable(buttons, presses)`.
 
-1. Example (puzzle): `solve("[9] [*9] [/2] [1->9] [oct] [bksp]", 3) == 4268`,
-   and `solve_part1` of the same input `== 4268`.
+1. Example (puzzle): `solve("[9] [*9] [/2] [1->9] [oct] [bksp]", 3) == [puzzle example removed]`,
+   and `solve_part1` of the same input `== [puzzle example removed]`.
 2. Example reachable set: `reachable(.., 3)` sorted equals
-   `0 1 2 4 5 8 9 11 13 36 40 49 81 89 99 119 121 143 729 819 891 999`.
+   `0 1 2 4 5 8 9 11 13 36 40 49 81 89 99 [puzzle example removed] [puzzle example removed] [puzzle example removed] [puzzle example removed] [puzzle example removed] [puzzle example removed] [puzzle example removed]`.
 3. Button examples from the text, via `press`:
-   - `[3]`: `0 → 3 → 33`;
-   - `[*11]`: `0 → 0`, `123 → 1353`;
-   - `[/7]`: `118 → 16 → 2`;
-   - `[1->8]`: `101 → 808`; `[0->8]`: `0 → 8`;
-   - `[oct]`: `123 → 173 → 255`;
+   - [puzzle example removed]: `0 → 3 → 33`;
+   - [puzzle example removed]: `0 → 0`, `[puzzle example removed] → [puzzle example removed]`;
+   - [puzzle example removed]: `[puzzle example removed] → 16 → 2`;
+   - [puzzle example removed]: `[puzzle example removed] → [puzzle example removed]`; [puzzle example removed]: `0 → 8`;
+   - `[oct]`: `[puzzle example removed] → [puzzle example removed] → [puzzle example removed]`;
    - `[bksp]`: `26 → 2 → 0 → 0`.
 4. Parsing: the example line parses to
    `[Append("9"), Mul(9), Div(2), Replace("1","9"), Oct, Backspace]`;
@@ -144,7 +144,7 @@ string format/parse. That is a few milliseconds. The sum is at most
 Part 2 edge cases:
 
 - A press that would overflow does nothing, so it gives a self-loop, not a
-  clamped value: `[*2]` on `8192` stays `8192`, not `9999`.
+  clamped value: [puzzle example removed] on [puzzle example removed] stays [puzzle example removed], not `9999`.
 - Only the result is checked. A button whose result fits is applied even if
   some intermediate step would not fit. This only matters for strings, and
   there are none here.
@@ -158,16 +158,16 @@ Part 2 edge cases:
 Part 2 tests (examples first):
 
 6. Example (puzzle): `solve_part2("[9] [*9] [/2] [1->9] [oct] [bksp]") ==
-   35332647`, also `solve_bounded(.., 4)`.
+   [puzzle example removed]`, also `solve_bounded(.., 4)`.
 7. Screen limit example from the text, via `press_bounded(.., 4)`:
-   `[*2]`: `4096 → 8192`, `8192 → 8192`. Also `[oct]` on `9999` stays `9999`,
+   [puzzle example removed]: `[puzzle example removed] → [puzzle example removed]`, `[puzzle example removed] → [puzzle example removed]`. Also `[oct]` on `9999` stays `9999`,
    and `[9]` on `9999` stays `9999`.
 8. Small screen through `reachable_bounded(buttons, 1)` on the example
    (worked by hand): `0→9`; `9: /2→4, 1->9→9, bksp→0, others overflow`;
    `4→2→1→0`; `1: 1->9→9, oct→1`. Set `{0, 1, 2, 4, 9}`, sum `16`.
 9. Consistency: on the example, all 22 part 1 values (`reachable(.., 3)`)
    are in `reachable_bounded(.., 4)`. Every prefix of a part 1 path is
-   itself a part 1 value, and all of them are `≤ 999`, so the bound never
+   itself a part 1 value, and all of them are `≤ [puzzle example removed]`, so the bound never
    changes any of those presses.
 
 ## Self-test
@@ -175,7 +175,7 @@ Part 2 tests (examples first):
 - Layout: workspace `/work` with `common` (library: `Button`, `parse_buttons`,
   `press`, `reachable`, `solve`, `solve_part1`) and one binary `day05`.
   Only `rustc-hash` is used. Builds offline with cargo 1.100.0.
-- `cargo test`: 5 tests pass (example sum 4268, the exact 22-value example
+- `cargo test`: 5 tests pass (example sum [puzzle example removed], the exact 22-value example
   set, every button example from the text, parsing, and budgets 0 and 1).
 - `cargo run --release` with `input.txt` (a copy of `/puzzle/input.txt`) in
   the working directory, run from both `/work` and `/work/day05`, prints
@@ -214,5 +214,5 @@ Part 2 tests (examples first):
 - Where the build departed from the plan:
   - The flood fill uses a `Vec` as a stack (DFS order), not a queue. Order
     does not matter for a closure.
-  - Test 7 got one extra check: `[9]` on `999 → 9999` (a press that lands
+  - Test 7 got one extra check: `[9]` on `[puzzle example removed] → 9999` (a press that lands
     exactly on the limit is allowed).

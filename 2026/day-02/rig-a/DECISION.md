@@ -12,7 +12,7 @@ The run record is [day-02-part-1-i37-rig-a-r1.jsonl](../../../records/day-02-par
 
 ### Sections
 
-- Approach: followed. The plan reduces the repeating `roygbv` strip to a position modulo 6 and charges `(t - c) mod 6`, with 0 read as 6 (`PLAN.md:9`). The code does this in `step` (`common/src/lib.rs:7`).
+- Approach: followed. The plan reduces the repeating [puzzle example removed] strip to a position modulo 6 and charges `(t - c) mod 6`, with 0 read as 6 (`PLAN.md:9`). The code does this in `step` (`common/src/lib.rs:7`).
 - Input: followed. The plan reads the whole file as a `&str`, ignores whitespace and panics on any other character (`PLAN.md:16`). The code filters whitespace and panics with the character in the message (`common/src/lib.rs:18`, `common/src/lib.rs:19`); the binary reads `input.txt` (`day02/src/main.rs:2`).
 - Data structures: departed. The plan names a parsed `Vec<u8>` of color indices plus a `u64` total (`PLAN.md:21`). The code never builds the vector. It folds over the filtered characters with a `u8` current index and a `u64` total (`common/src/lib.rs:16`, `common/src/lib.rs:17`).
 - Algorithm: followed. The plan is one linear pass, O(n) with n about 950 (`PLAN.md:28`). The code is one loop over the characters (`common/src/lib.rs:18`). It uses O(1) extra space, which is better than the plan's implied vector.
@@ -20,10 +20,10 @@ The run record is [day-02-part-1-i37-rig-a-r1.jsonl](../../../records/day-02-par
 
 ### Planned tests
 
-- `obbvb` gives 16: found, passed (`PLAN.md:38`, `common/src/lib.rs:31`, `T26`).
-- `roygbv` gives 11: found, passed (`PLAN.md:39`, `common/src/lib.rs:36`, `T26`).
-- `vbgyor` gives 30: found, passed (`PLAN.md:40`, `common/src/lib.rs:41`, `T26`).
-- `vvvvvv` gives 35: found, passed (`PLAN.md:41`, `common/src/lib.rs:46`, `T26`).
+- [puzzle example removed] gives 16: found, passed (`PLAN.md:38`, `common/src/lib.rs:31`, `T26`).
+- [puzzle example removed] gives 11: found, passed (`PLAN.md:39`, `common/src/lib.rs:36`, `T26`).
+- [puzzle example removed] gives 30: found, passed (`PLAN.md:40`, `common/src/lib.rs:41`, `T26`).
+- [puzzle example removed] gives 35: found, passed (`PLAN.md:41`, `common/src/lib.rs:46`, `T26`).
 - `step(0,0)` is 6, `step(0,1)` is 1, `step(5,4)` is 5: found as `step_distances`, passed (`PLAN.md:43`, `common/src/lib.rs:51`, `T26`).
 - `total_distance("")` is 0 and `"obbvb\n"` is 16: found as `empty_and_whitespace`, passed (`PLAN.md:44`, `common/src/lib.rs:58`, `T26`).
 
@@ -53,7 +53,7 @@ The run record is [day-02-part-1-i37-rig-a-r1.jsonl](../../../records/day-02-par
 
 - Keep one small state, the current color index. It starts at red, 0 (`PLAN.md:13`, `common/src/lib.rs:16`).
 - Compute the step as `(to + 6 - from) % 6` and turn a 0 into 6, so it stays unsigned (`common/src/lib.rs:8`, `common/src/lib.rs:9`).
-- Panic on a character outside `roygbv` rather than skip it (`PLAN.md:18`, `common/src/lib.rs:19`).
+- Panic on a character outside [puzzle example removed] rather than skip it (`PLAN.md:18`, `common/src/lib.rs:19`).
 - Print only the number (`day02/src/main.rs:3`).
 - The category is `number theory` (`PLAN.md:3`). The reason for that choice over `simulation` is not in the evidence (see Limits).
 

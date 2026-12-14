@@ -118,7 +118,7 @@ flowchart TD
 
 ### How the puzzle poses it
 
-Part 2 lets the squares tilt. Any four trees at the corners of a square, at any angle, now count, and the corners are still map cells. The examples make the reading plain: the all-tree 7x7 map holds 196 squares, the number of lattice squares in a 7-point grid, `sum k * (7 - k)^2` (`rigs/rig-b/day-03/PLAN.md:98-104`). Axis-aligned squares are the special case in which one component of the edge is zero. The eight examples give 1, 1, 1, 1, 6, 6, 5 and 196 (`rigs/rig-b/day-03/PLAN.md:143-150`). The real map gives [answer], which includes Part 1's [answer], so 1,600 squares exist only once tilting is allowed (`rigs/rig-f/day-03/PLAN.md:275-279`).
+Part 2 lets the squares tilt. Any four trees at the corners of a square, at any angle, now count, and the corners are still map cells. The examples make the reading plain: the all-tree 7x7 map holds [puzzle example removed] squares, the number of lattice squares in a 7-point grid, `sum k * (7 - k)^2` (`rigs/rig-b/day-03/PLAN.md:98-104`). Axis-aligned squares are the special case in which one component of the edge is zero. The eight examples give 1, 1, 1, 1, 6, 6, 5 and [puzzle example removed] (`rigs/rig-b/day-03/PLAN.md:143-150`). The real map gives [answer], which includes Part 1's [answer], so 1,600 squares exist only once tilting is allowed (`rigs/rig-f/day-03/PLAN.md:275-279`).
 
 ```mermaid
 flowchart LR
@@ -145,12 +145,12 @@ All four rigs enumerate pairs of trees and test two corners. They differ in whic
 | Independent check | none | shape enumeration over cells | subsets, canonical corner, diagonals | diagonals, four-subsets |
 | Lines of code | 242 | 602 | 545 | 525 |
 | Tokens | 160,875 | 983,245 | not recorded (0) | 821,486 |
-| Wall time (s) | 86.4 | 743.5 | 812.6 | 196.6 |
+| Wall time (s) | 86.4 | 743.5 | 812.6 | [puzzle example removed].6 |
 | Binary time (self-test) | about 4 ms | about 7 ms | about 9 ms | about 0.06 s |
 | Tests in the suite | 24 | 36 | 32 | 34 |
 | Result | [answer] | [answer] | [answer] | [answer] |
 
-The code is `rigs/rig-b/day-03/common/src/lib.rs:89`, `rigs/rig-c/day-03/common/src/lib.rs:142`, `rigs/rig-d/day-03/common/src/lib.rs:135` and `rigs/rig-f/day-03/common/src/lib.rs:67`. The plans give the costs (`rigs/rig-b/day-03/PLAN.md:130-132`, `rigs/rig-c/day-03/PLAN.md:240-246`, `rigs/rig-d/day-03/PLAN.md:281-285`, `rigs/rig-f/day-03/PLAN.md:196-200`). Lines of code, tokens and time are from the run records. The suites include Part 1's tests. Rig-d's token figure is 0 in its record, so it is shown as not recorded. The binary times are from each self-test (`rigs/rig-b/day-03/PLAN.md:183-185`, `rigs/rig-c/day-03/PLAN.md:337-339`, `rigs/rig-d/day-03/PLAN.md:411-414`, `rigs/rig-f/day-03/PLAN.md:272-274`) and are mostly process start-up.
+The code is `rigs/rig-b/day-03/common/src/lib.rs:89`, `rigs/rig-c/day-03/common/src/lib.rs:142`, `rigs/rig-d/day-03/common/src/lib.rs:135` and `rigs/rig-f/day-03/common/src/lib.rs:67`. The plans give the costs (`rigs/rig-b/day-03/PLAN.md:130-132`, `rigs/rig-c/day-03/PLAN.md:240-246`, `rigs/rig-d/day-03/PLAN.md:281-285`, `rigs/rig-f/day-03/PLAN.md:[puzzle example removed]-200`). Lines of code, tokens and time are from the run records. The suites include Part 1's tests. Rig-d's token figure is 0 in its record, so it is shown as not recorded. The binary times are from each self-test (`rigs/rig-b/day-03/PLAN.md:183-185`, `rigs/rig-c/day-03/PLAN.md:337-339`, `rigs/rig-d/day-03/PLAN.md:411-414`, `rigs/rig-f/day-03/PLAN.md:272-274`) and are mostly process start-up.
 
 ```mermaid
 flowchart TD

@@ -21,7 +21,7 @@ once regardless of how many instructions reference it. An "in progress" mark tur
 dependency cycle into a reported error instead of infinite recursion. Definitions that
 are not reachable from `SHOVEL` — the "extra unrelated instructions" the Elf warns
 about — are simply never resolved, so they cannot affect the answer (and, in the
-puzzle's own example, `G is +0,-0 from H` with `H` undefined never even needs `H`).
+puzzle's own example, `G is +[puzzle example removed] from H` with `H` undefined never even needs `H`).
 
 Coordinates stay integers: offsets are integers and the puzzle guarantees the midpoint
 is exact, so `Between` is `((x1 + x2) / 2, (y1 + y2) / 2)` after asserting both sums are
@@ -86,7 +86,7 @@ wall over 500 runs, i.e. process start-up dominated).
 
 - Unrelated instructions (nearly all of them: one target out of 915 names) must not
   matter; they are unreached. Also, an unreached definition may reference an
-  *undefined* name (`G is +0,-0 from H` in the example) without breaking the run.
+  *undefined* name (`G is +[puzzle example removed] from H` in the example) without breaking the run.
 - Instruction order is irrelevant: `SHOVEL` is line 228 and its dependency `D` is
   defined later in the file, so resolution must not assume dependencies come first.
 - `Between` arguments may be given in either order and may themselves be midpoints or
@@ -94,7 +94,7 @@ wall over 500 runs, i.e. process start-up dominated).
   offset from `D`, which is a midpoint of `E` and `B`.
 - Midpoints must be exact: both coordinate sums must be even (puzzle says "exactly
   halfway"); checked, not assumed.
-- Offsets with a missing `+`, and the identity offset `+0,-0`, must parse.
+- Offsets with a missing `+`, and the identity offset `+[puzzle example removed]`, must parse.
 - Names are 1–6 capital letters (`G`, `SHOVEL`), so `[A-Z]+` cannot collide with a
   coordinate token; coordinates may be negative in principle.
 - Duplicate definitions of one name, and self/cyclic definition chains, are reported as
@@ -111,17 +111,17 @@ its parameter, so the puzzle's small example goes through the same code path as 
    ```
 [puzzle example removed]
    ```
-   expected `Point { x: 10185, y: 13797 }`, and `format!("{point}")` == `"10185,13797"`.
+   expected `Point { x: 10185, y: 13797 }`, and `format!("{point}")` == `"[puzzle example removed]"`.
 2. `parses_three_instruction_forms` — one line of each grammar, checked through
    `parse_line`: `A is at 1,2` → `At(Point{x:1,y:2})`;
-   `B is +17,-161 from A` → `From(Point{x:17,y:-161}, "A")`;
-   `C is between A and B` → `Between("A","B")`. Plus `B is 17,-161 from A`
+   `B is +[puzzle example removed] from A` → `From(Point{x:17,y:-161}, "A")`;
+   `C is between A and B` → `Between("A","B")`. Plus `B is [puzzle example removed] from A`
    (plus sign omitted) → the same `From`, and a blank line → `Ok(None)`.
 3. `nested_midpoints` — hand-built chain `P is at 0,0` / `Q is +4,+8 from P` /
    `R is between P and Q` / `SHOVEL is between P and R` → `Point { x: 1, y: 2 }`
    (midpoint of a midpoint, exercising exact-halving arithmetic).
 4. `file_order_irrelevant` — the same example input as test 1 with its lines reversed
-   still yields `10185,13797`.
+   still yields [puzzle example removed].
 5. `cycle_reported` — `A is +1,+0 from B` / `B is +1,+0 from A` /
    `SHOVEL is +0,+0 from A` → `Err(SolveError::Cycle(_))` (no hang).
 6. `unknown_reference_reported` — `A is at 0,0` / `SHOVEL is between A and Z` →
@@ -249,7 +249,7 @@ point `common::solve_linear(&str, &str)`, so the small hand-built systems and th
     `1/2 + 1/3 == 5/6`, `1/2 × 2/3 == 1/3`, `(1/2)/(3/4) == 2/3`,
     `Rat::int(3).is_integer()`, `(1/2).is_integer() == false`, division by zero → `Err`.
 17. `linear_solver_agrees_with_chain_resolver` — on the puzzle's 8-line example
-    (`SHOVEL = 10185,13797`, which also exercises the never-defined `H` as a harmless
+    (`SHOVEL = [puzzle example removed]`, which also exercises the never-defined `H` as a harmless
     free variable) and on the real input, `solve_linear(text, "SHOVEL") ==
     solve_shovel(text)`.
 18. `real_x_yields_single_coord_pair` — smoke test over `day07/input.txt`:
@@ -301,7 +301,7 @@ Where the build departed from the plan:
 2. The restatement guard became a public helper (`restatement_conflicts`) asserted empty
    by tests, instead of a pass inside `solve_shovel`: a solver-internal pass would have
    had to resolve unrelated junk, and unrelated definitions may legitimately be
-   unresolvable (test 1's `G is +0,-0 from H`, with `H` never defined). Data-structures
+   unresolvable (test 1's `G is +[puzzle example removed] from H`, with `H` never defined). Data-structures
    section updated to match.
 3. Three tests (8, 9, 11) beyond the original list were added to make the input-level
    claims checkable rather than asserted in prose, and `pinned_answer` now hard-codes

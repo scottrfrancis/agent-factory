@@ -20,10 +20,10 @@ category_part2: sorting and selection
 
 ### Planned tests
 
-- Puzzle example, `[57, 43, 76]` and 186276: found as `example_part1`, passed (`PLAN.md:32`, `common/src/lib.rs:46`, `T26`).
+- Puzzle example, `[57, 43, 76]` and [puzzle example removed]: found as `example_part1`, passed (`PLAN.md:32`, `common/src/lib.rs:46`, `T26`).
 - `parse` skips a trailing newline and blank lines: found as `parse_skips_blanks`, passed (`PLAN.md:33`, `common/src/lib.rs:57`, `T26`).
 - `top_k` ties break by ascending ID, `[5,5,3,3,9]` gives `[3, 5]`: found as `top_k_tie_break`, passed (`PLAN.md:34`, `common/src/lib.rs:62`, `T26`).
-- Part 2 puzzle example, `[55, 45, 78]` and 193050: found as `example_part2`, passed (`PLAN.md:43`, `common/src/lib.rs:67`, `T26`).
+- Part 2 puzzle example, `[55, 45, 78]` and [puzzle example removed]: found as `example_part2`, passed (`PLAN.md:43`, `common/src/lib.rs:67`, `T26`).
 - `bottom_k` ties break by ascending ID, `[5,3,9,9]` gives `[3, 5]`: found as `bottom_k_tie_break`, passed (`PLAN.md:44`, `common/src/lib.rs:74`, `T26`). Ascending order of the two count-1 IDs is the only thing it can check, so a descending rule would fail it.
 
 ### Added tests

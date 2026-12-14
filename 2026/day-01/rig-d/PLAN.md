@@ -98,7 +98,7 @@ In `common/src/lib.rs` (`cargo test`).
 1. `example_from_puzzle` - the puzzle's example list, the 21 IDs
    `57 57 55 57 76 78 57 45 43 78 43 76 43 78 57 45 57 76 43 43 76` as one
    newline-separated string, through `top_k_product(&parse_ids(s), 3)`.
-   Expected: `Some(186276)` (top three IDs `57`, `43`, `76`).
+   Expected: `Some([puzzle example removed])` (top three IDs `57`, `43`, `76`).
 2. `top_k_ordering_is_count_then_id` - same example string, `k = 3`, via the
    ordering it produces (exposed as `top_k_ids(&parse_ids(s), 3)`):
    expected `vec![57, 43, 76]` (counts 6, 5, 4).
@@ -113,13 +113,13 @@ In `common/src/lib.rs` (`cargo test`).
 6. `fewer_distinct_ids_than_k` - input `"7\n7\n7\n"`, `k = 3` -> `None`; and
    `k = 0` -> `None`.
 7. `whitespace_tolerant_parsing` - the example with extra blank lines, spaces
-   and CRLF parses to the same 21 IDs and still gives `Some(186276)`.
+   and CRLF parses to the same 21 IDs and still gives `Some([puzzle example removed])`.
 
 ## Part 2
 
 **What the puzzle now asks.** The same list of IDs, but the product of the three
 IDs that appear *least* often. On the puzzle's example the answer is
-`45 * 78 * 55 = 193050` (counts 2, 3, 1 respectively).
+`45 * 78 * 55 = [puzzle example removed]` (counts 2, 3, 1 respectively).
 
 ### Approach
 

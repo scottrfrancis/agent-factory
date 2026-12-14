@@ -91,7 +91,7 @@ Unit tests in `common/src/lib.rs`, plus a binary integration test:
    57 57 55 57 76 78 57 45 43 78 43 76 43 78 57 45 57 76 43 43 76
    ```
 
-   expected `top_product(&ids, 3) == Some(186276)` (the three IDs are `76`, `57`, `43`).
+   expected `top_product(&ids, 3) == Some([puzzle example removed])` (the three IDs are `76`, `57`, `43`).
 2. Frequency counting on the same example: `count_ids` gives `57 -> 6`, `43 -> 5`,
    `76 -> 4`, `78 -> 3`, `45 -> 2`, `55 -> 1`, and `500`/`1990` style totals are not
    asserted here — only these six entries and `map.len() == 6`.
@@ -112,7 +112,7 @@ Unit tests in `common/src/lib.rs`, plus a binary integration test:
 
 The Elf now needs the three *least* common IDs: the rarest containers are the ones that
 are hard to find, and the answer is the product of those three IDs. For the example list
-that is `55`, `45`, `78`, i.e. `193050`.
+that is `55`, `45`, `78`, i.e. `[puzzle example removed]`.
 
 **What changes in the design.** Nothing about counting: part 1 already builds the full
 frequency table, so part 2 is the same selection with the comparison flipped —

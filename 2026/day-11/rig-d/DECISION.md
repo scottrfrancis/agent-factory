@@ -6,7 +6,7 @@ catalog_version: unrecorded
 
 # Day 11, Part 1: rig-d decision record
 
-Rig-d ran the program once from 2026 and got [answer], the same value as the other four rigs (`T89`, `T91`). Its run record still says the run failed: the verdict is "failed the suite (01: Crashed, real: Crashed)", the answer field is null, and the plan is marked as missing its front matter, principle, category and self-test ([run record](../../../records/day-11-part-1-i372-rig-d-r1.jsonl)). The record shows 375 lines of code, 27 tool calls and 298.1 s of wall time. Its token total is not recorded (the counter is 0, while the per-field counts show 25,103 input, 409,133 cached and 23,034 output), and the model is named `coder`, which the harness did not recognise (`stderr.log` line 1 in [the run folder](../../../runs/day-11-part-1-i372-rig-d-r1/stderr.log)).
+Rig-d ran the program once from [puzzle example removed] and got [answer], the same value as the other four rigs (`T89`, `T91`). Its run record still says the run failed: the verdict is "failed the suite (01: Crashed, real: Crashed)", the answer field is null, and the plan is marked as missing its front matter, principle, category and self-test ([run record](../../../records/day-11-part-1-i372-rig-d-r1.jsonl)). The record shows 375 lines of code, 27 tool calls and 298.1 s of wall time. Its token total is not recorded (the counter is 0, while the per-field counts show 25,103 input, 409,133 cached and 23,034 output), and the model is named `coder`, which the harness did not recognise (`stderr.log` line 1 in [the run folder](../../../runs/day-11-part-1-i372-rig-d-r1/stderr.log)).
 
 The principle and category above are not in the rig's plan, which has no front matter (`PLAN.md:1`). They are the explainer's, read from what the plan and code do (`PLAN.md:3-7`, `src/lib.rs:162-171`), and they match the label the other three plans give.
 
@@ -16,7 +16,7 @@ The plan was written in its own layout, with no `Approach`, `Input`, `Data struc
 
 ### Sections
 
-- **Approach: followed.** The plan's `Objective` and rules say: start the accumulator at 2026, run every instruction top to bottom, print the final value (`PLAN.md:3-7`, `PLAN.md:22-24`). `answer` parses, runs with `ITEM = 2026` and prints (`src/main.rs:10-17`, `src/main.rs:30-34`).
+- **Approach: followed.** The plan's `Objective` and rules say: start the accumulator at [puzzle example removed], run every instruction top to bottom, print the final value (`PLAN.md:3-7`, `PLAN.md:22-24`). `answer` parses, runs with `ITEM = [puzzle example removed]` and prints (`src/main.rs:10-17`, `src/main.rs:30-34`).
 - **Input: followed.** The plan counts 170 non-empty lines in six shapes and literals up to about 1.4e14, and asks for a hand-rolled strict parser with no regex (`PLAN.md:31-37`, `PLAN.md:50-53`). `parse` and `parse_instr` do it, with a first-separator split on ` if acc `, exact prefixes, and a constant reader that rejects empties, spaces and junk (`src/lib.rs:90-158`).
 - **Data structures: followed.** `Op { Add, SubtractFrom }`, `Cond { Lt, Gt }`, `Instr { op, cond: Option<Cond> }` and `ParseError::Line { n, line, reason }`, all `i128` (`PLAN.md:44-49`; `src/lib.rs:17-49`, `src/lib.rs:66-76`).
 - **Algorithm: followed; the plan gives no cost.** `run` is one pass, with the guard tested against the pre-instruction value and a checked add or subtract that panics, naming the instruction, on overflow (`PLAN.md:54-57`; `src/lib.rs:51-64`, `src/lib.rs:162-171`). No complexity figure appears anywhere in the plan; that is a gap in the plan, not a departure of the build.
@@ -27,7 +27,7 @@ The plan was written in its own layout, with no `Approach`, `Input`, `Data struc
 The plan lists four test groups (`PLAN.md:67-75`).
 
 - `found`: instruction semantics, `acc + X`, `X - acc`, a negative literal, a guard that passes, and a guard that fails and repeats as a no-op, all pass (`tests/day11.rs:33-64`).
-- `found`: the 12-line sample program from 2026 equals 3545, passes (`tests/day11.rs:192-196`).
+- `found`: the 12-line sample program from [puzzle example removed] equals [puzzle example removed], passes (`tests/day11.rs:192-196`).
 - `found`: the parser accepts all six shapes and rejects malformed lines, passes (`tests/day11.rs:103-141`, `tests/day11.rs:151-177`).
 - `found`: the real input parses to 170 instructions and runs to [answer], passes (`tests/day11.rs:199-208`).
 
@@ -65,7 +65,7 @@ The plan states the machine as one register, two instructions, an optional guard
 - **Size and shape.** 170 lines in six shapes (`PLAN.md:33-35`).
 - **Magnitude.** Literals near 1.4e14, accumulated values "checked in code rather than assumed" (`PLAN.md:36-37`). The first note in the transcript works out that `X - acc` can at worst double a magnitude, so 170 steps could in principle reach 2^170, which is why it picks `i128` with checks (`T14`).
 - **Guard timing and strictness.** Guard before the instruction; a failing guard is a no-op (`PLAN.md:17-22`).
-- **Sample trace.** A first hand trace of the sample gave 3544, because it read guard 10 as true; the rig caught it against the stated 3545 (`PLAN.md:94-97`, `T21`).
+- **Sample trace.** A first hand trace of the sample gave 3544, because it read guard 10 as true; the rig caught it against the stated [puzzle example removed] (`PLAN.md:94-97`, `T21`).
 
 The plan names one design, the pass. In `T14` the rig weighs Python-style big integers and a "tiny big-integer", and decides checked `i128` is enough.
 
@@ -73,7 +73,7 @@ The plan names one design, the pass. In `T14` the rig weighs Python-style big in
 
 - "No branching, no looping, no other state: strictly one pass" (`PLAN.md:22-23`).
 - The six shapes counted in the input, 43, 43, 35, 23, 15 and 11 (`PLAN.md:33-35`, `T13`).
-- The puzzle's three fixtures, the two-step 11 to 8 to 85 example, the guard that runs once, and the sample giving 3545 (`PLAN.md:26-29`).
+- The puzzle's three fixtures, the two-step 11 to 8 to 85 example, the guard that runs once, and the sample giving [puzzle example removed] (`PLAN.md:26-29`).
 - The tool list: the rig had `Bash`, `Edit` and `Read` and no `Write`, so it created files through heredocs (`T20`, `T21`).
 
 ## Design decisions

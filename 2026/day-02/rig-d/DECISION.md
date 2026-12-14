@@ -16,20 +16,20 @@ The run record is [day-02-part-2-i39-rig-d-r1.jsonl](../../../records/day-02-par
 
 - Approach: followed. The plan picks, among the colours still unused, the one that maximises the distance, and argues that the distance map is a bijection onto 1 to 6, so there are no ties and no search (`PLAN.md:147`, `PLAN.md:156`, `PLAN.md:163`). The code walks backwards from the current colour and takes the first with a count (`common/src/lib.rs:79`, `common/src/lib.rs:87`).
 - Input: followed. `parse` is unchanged and the result is compressed at once to a count table (`PLAN.md:174`, `common/src/lib.rs:101`, `common/src/lib.rs:71`).
-- Data structures: departed. The plan lists `[usize; PERIOD]` counts, a `u8` `here`, a `usize` running total and a `Vec<u8>` of the arrangement (`PLAN.md:179`, `PLAN.md:181`, `PLAN.md:182`, `PLAN.md:183`). The code has the counts, `here` and the vector, and has no running total: the total comes from `travel` over the vector (`common/src/lib.rs:101`, `common/src/lib.rs:102`, `common/src/lib.rs:103`, `common/src/lib.rs:115`).
-- Algorithm: departed in form, same cost. The plan loops while `remaining > 0`, adds `distance(here, to)` to a total, and prints the total (`PLAN.md:189`, `PLAN.md:195`, `PLAN.md:197`). The code loops `while let Some(to) = best_from(...)` and scores the vector with `travel` (`common/src/lib.rs:104`, `common/src/lib.rs:115`). The plan's cost is at most 6 probes per instruction, O(6n) time and O(n) space (`PLAN.md:199`). The code has the same cost: 6 probes in `best_from` and one vector of the program's length (`common/src/lib.rs:89`, `common/src/lib.rs:103`).
+- Data structures: departed. The plan lists `[usize; PERIOD]` counts, a `u8` `here`, a `usize` running total and a `Vec<u8>` of the arrangement (`PLAN.md:179`, `PLAN.md:181`, `PLAN.md:182`, `PLAN.md:183`). The code has the counts, `here` and the vector, and has no running total: the total comes from `travel` over the vector (`common/src/lib.rs:101`, `common/src/lib.rs:102`, `common/src/lib.rs:[puzzle example removed]`, `common/src/lib.rs:115`).
+- Algorithm: departed in form, same cost. The plan loops while `remaining > 0`, adds `distance(here, to)` to a total, and prints the total (`PLAN.md:189`, `PLAN.md:195`, `PLAN.md:197`). The code loops `while let Some(to) = best_from(...)` and scores the vector with `travel` (`common/src/lib.rs:104`, `common/src/lib.rs:115`). The plan's cost is at most 6 probes per instruction, O(6n) time and O(n) space (`PLAN.md:199`). The code has the same cost: 6 probes in `best_from` and one vector of the program's length (`common/src/lib.rs:89`, `common/src/lib.rs:[puzzle example removed]`).
 - Edge cases: followed. The standing colour wins while it lasts, no ties, a missing `g` is skipped, one colour left costs 6 each, an empty program gives `None` and 0, and the arrangement is a permutation (`PLAN.md:204`, `PLAN.md:207`, `PLAN.md:209`, `PLAN.md:211`, `PLAN.md:213`, `PLAN.md:217`). The tests cover them (`common/tests/day02.rs:126`, `common/tests/day02.rs:137`, `common/tests/day02.rs:174`, `common/tests/day02.rs:179`).
 
 ### Planned tests
 
 The plan lists 16 rows in two tables (`PLAN.md:224`, `PLAN.md:238`). The suite maps them to 12 test functions.
 
-- Rows 1 and 2, `rybryb` as `rrbbyy` and 32, and `vrvbvg` as `rvvvbg` and 33: found, passed (`PLAN.md:226`, `PLAN.md:227`, `common/tests/day02.rs:106`, `common/tests/day02.rs:111`, `T64`).
-- Rows 3 and 4, `groovyyoyo` as 55 and `roygbvroygbvroygbv` as 103: found, passed (`PLAN.md:228`, `PLAN.md:229`, `common/tests/day02.rs:116`, `common/tests/day02.rs:121`, `T64`).
+- Rows 1 and 2, `rybryb` as `rrbbyy` and 32, and [puzzle example removed] as [puzzle example removed] and 33: found, passed (`PLAN.md:226`, `PLAN.md:227`, `common/tests/day02.rs:106`, `common/tests/day02.rs:111`, `T64`).
+- Rows 3 and 4, [puzzle example removed] as 55 and [puzzle example removed] as [puzzle example removed]: found, passed (`PLAN.md:228`, `PLAN.md:229`, `common/tests/day02.rs:116`, `common/tests/day02.rs:121`, `T64`).
 - Row 5, empty program: found, passed (`PLAN.md:230`, `common/tests/day02.rs:126`, `T64`).
 - Rows 6 and 7, `r` as 6 and `o` as 1: found as `part2_single_instructions`, passed (`PLAN.md:231`, `PLAN.md:232`, `common/tests/day02.rs:131`, `T64`).
-- Row 8, `vvvvvv` as 35: found, passed (`PLAN.md:233`, `common/tests/day02.rs:137`, `T64`).
-- Row 9, `obbvb` rearranged as 25: found, passed (`PLAN.md:234`, `common/tests/day02.rs:142`, `T64`).
+- Row 8, [puzzle example removed] as 35: found, passed (`PLAN.md:233`, `common/tests/day02.rs:137`, `T64`).
+- Row 9, [puzzle example removed] rearranged as 25: found, passed (`PLAN.md:234`, `common/tests/day02.rs:142`, `T64`).
 - Rows 10 and 11, `counts` of `rybryb` and of the empty program: found as `counts_tally_by_colour`, passed (`PLAN.md:240`, `PLAN.md:241`, `common/tests/day02.rs:147`, `T64`).
 - Rows 12 to 14, `best_from` on three planned cases: found in `best_from_prefers_the_furthest_available_colour`, passed (`PLAN.md:242`, `PLAN.md:243`, `PLAN.md:244`, `common/tests/day02.rs:154`, `T64`).
 - Row 15, `best_from` with no instructions is `None`: found, passed (`PLAN.md:245`, `common/tests/day02.rs:174`, `T64`).
@@ -62,7 +62,7 @@ The plan lists 16 rows in two tables (`PLAN.md:224`, `PLAN.md:238`). The suite m
 - The multiset is all that is given, and each move picks the furthest available colour (`PLAN.md:147`, `PLAN.md:150`).
 - The puzzle quotes two rearranged programs, so the rig wanted the vector to compare them literally (`PLAN.md:183`, `T13`).
 - The real input has 244 `r` and no `g`, so the arrangement starts with a long run of `r` (`PLAN.md:205`, `PLAN.md:209`, `T77`).
-- A hand check of `vrvbvg` first looked wrong, and the rig found it had miscounted the letters (`T13`).
+- A hand check of [puzzle example removed] first looked wrong, and the rig found it had miscounted the letters (`T13`).
 
 ## Design decisions
 
@@ -89,7 +89,7 @@ The plan lists 16 rows in two tables (`PLAN.md:224`, `PLAN.md:238`). The suite m
 - Red: the 12 new tests failed with `not implemented` and Part 1's 11 passed (`PLAN.md:250`, `T50`, `T51`).
 - Green: 23 passed (`PLAN.md:253`, `T64`).
 - The binary printed `[answer]\n` with empty stderr and exit 0, in 0.019 s through `cargo run` (`PLAN.md:257`, `T73`).
-- A Node script that builds `roygbv` x 1200 and scans forward gave `[answer]`, ending on orange at position [answer], and the argmax distance was unique at all 950 steps (`PLAN.md:267`, `PLAN.md:272`, `T77`).
+- A Node script that builds [puzzle example removed] x 1200 and scans forward gave `[answer]`, ending on orange at position [answer], and the argmax distance was unique at all 950 steps (`PLAN.md:267`, `PLAN.md:272`, `T77`).
 - The run record shows verdict `suite-passed`, answer [answer], 274 lines of code, tokens recorded as 0, and 501.1 s of wall time.
 
 ## Limits

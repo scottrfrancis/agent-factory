@@ -27,7 +27,7 @@ All 21 planned tests are found and pass: 13 for Part 1 and 8 more for Part 2. Th
 - 8 `r?g` → 3: found, pass (`PLAN.md:69`, `common/src/lib.rs:143`).
 - 9 `rg` → 2: found, pass (`PLAN.md:70`, `common/src/lib.rs:148`).
 - 10 `r` → 1: found, pass (`PLAN.md:71`, `common/src/lib.rs:153`).
-- 11 `fits_period` on `o??v???y`, p = 4 false and p = 5 true: found, pass (`PLAN.md:72`, `common/src/lib.rs:158`).
+- 11 `fits_period` on [puzzle example removed], p = 4 false and p = 5 true: found, pass (`PLAN.md:72`, `common/src/lib.rs:158`).
 - 12 CRLF and blank lines `Ok(4)`: found, pass (`PLAN.md:73`, `common/src/lib.rs:164`).
 - 13 `parse("rgx")` is an error: found, pass (`PLAN.md:74`, `common/src/lib.rs:169`).
 - 14 `solve_part2` on the 14-line document `Ok(16)`: found, pass (`PLAN.md:122`, `common/src/lib.rs:176`).

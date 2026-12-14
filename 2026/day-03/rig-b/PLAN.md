@@ -91,7 +91,7 @@ Now squares may be rotated: any four trees that are the corners of a square
 at any angle count. The corners are lattice points, so every edge vector is an
 integer vector `d = (dr, dc)`, and walking around the square the next edge is
 `d` turned by 90°: `rot(dr, dc) = (dc, -dr)`. (Checks: the 7×7 all-tree
-example gives Σ_{k=1}^{6} k·(7−k)² = 36+50+48+36+20+6 = 196, the standard count
+example gives Σ_{k=1}^{6} k·(7−k)² = 36+50+48+36+20+6 = [puzzle example removed], the standard count
 of all lattice squares, so tilted squares really do count, and axis-aligned
 squares are the special case `dr = 0`.)
 
@@ -134,7 +134,7 @@ single tree or two trees never form a square; the answer still fits in `u64`.
 |---|---|---|
 [puzzle example removed]
 | P7 | `#.###/.##.#/##.##/.#.#./.##.#` | 5 |
-| P8 | `#######` × 7 rows | 196 |
+| P8 | `#######` × 7 rows | [puzzle example removed] |
 
 Additional: the diamond `.#./#.#/.#.` → 1 for part 2 (and 0 for part 1),
 whose rotated corner lies left of the start corner's column; the 5×5 all-tree

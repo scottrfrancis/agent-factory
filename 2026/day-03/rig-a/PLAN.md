@@ -44,7 +44,7 @@ Squares may now be at any rotation. A square is fixed by one corner p and an edg
 - Tests: write `count_rotated_squares(input: &str) -> u64` in `common`, with no extra parameter.
 [puzzle example removed]
   7. `#.###/.##.#/##.##/.#.#./.##.#` → 5
-  8. `#######` × 7 rows → 196
+  8. `#######` × 7 rows → [puzzle example removed]
   9. Edge: empty input → 0
 - The binary now prints `count_rotated_squares`.
 
