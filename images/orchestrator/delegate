@@ -13,7 +13,11 @@ in="$SPOOL/in/$id"
 out="$SPOOL/out/$id"
 mkdir -p "$in"
 cp "$1" "$in/spec.md"
-tar -C "$WORK" --exclude=./target --exclude=./.delegate -cf "$in/work.tar" .
+# The runner's tar reader takes only files and directories under plain relative paths, in ustar
+# headers: the members are named from /work's entries (no "./" root), and a symbolic link, such as
+# AGENTS.md, goes as a copy of its target, as does a second name of the same file.
+(cd "$WORK" && find . -mindepth 1 -maxdepth 1 ! -name target ! -name .delegate -printf '%P\0' |
+  tar --format=ustar --dereference --hard-dereference --ignore-failed-read --null --verbatim-files-from -cf "$in/work.tar" -T -)
 : > "$in/READY"
 echo "delegate: request $id sent to the worker; waiting (up to $WAIT s)" >&2
 t=0
