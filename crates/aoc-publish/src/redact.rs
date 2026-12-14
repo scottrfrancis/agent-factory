@@ -51,12 +51,13 @@
 //!
 //! Since B-104, a puzzle value quoted inline is replaced too. The values are
 //! read from the pages by [`puzzle_values`]: inside each `<article>`, the
-//! text of every `<code>` and `<em>` element, and within it each number of
-//! three digits or more, each run of numbers joined by commas, and the whole
-//! text when it holds a digit or is made only of [`SYMBOLS`], two different
-//! ones at least, and is three characters or longer. In each line the line
-//! rules leave, after its answers, each value that stands with no ASCII
-//! digit on either side, inside a word too, becomes
+//! text of every `<code>` and `<em>` element, example blocks included, and
+//! within it each number of three digits or more without its sign, so that a
+//! page's `-905` also catches `905`, each run of numbers joined by commas,
+//! and the whole text when it holds a digit or is made only of [`SYMBOLS`],
+//! two different ones at least, and is three characters or longer. In each
+//! line the line rules leave, after its answers, each value that stands with
+//! no ASCII digit on either side, inside a word too, becomes
 //! `[puzzle example removed]`, the longest first, and a code span whose whole
 //! text is a value becomes the marker without its backticks. The marker
 //! itself holds no digit and no symbol but `v`, so no value can match it.
@@ -428,8 +429,8 @@ fn replace_values_once(line: &str, values: &[String]) -> (String, u32) {
 
 /// The puzzle values of a page (B-104): inside each `<article>`, the text of
 /// every `<code>` and `<em>` element, its tags removed and its entities
-/// decoded, and within it each number of [`VALUE_CHARS`] digits or more, a
-/// leading minus with it, and each run of numbers joined by commas; and the
+/// decoded, and within it each number of [`VALUE_CHARS`] digits or more,
+/// without its sign, and each run of numbers joined by commas; and the
 /// whole text, trimmed, when it is [`VALUE_CHARS`] characters or longer on
 /// one line and holds a digit or is made only of [`SYMBOLS`], two different
 /// ones at least. A word in emphasis and an ellipsis are not values. A value
@@ -452,27 +453,29 @@ fn puzzle_values(html: &str) -> Vec<String> {
     out
 }
 
-/// The numbers of `text` that are values: each of [`VALUE_CHARS`] digits or
-/// more, with the minus before it, and each run of two or more numbers,
-/// minus signs included, joined by commas.
+/// The numbers of `text` that are values: the digits of each number of
+/// [`VALUE_CHARS`] digits or more, its sign left out, and each run of two or
+/// more numbers joined by commas, with the minus signs inside it and none
+/// before its first number.
 fn numbers(text: &str) -> Vec<&str> {
     let b = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
-        let Some(mut end) = number_end(b, i) else {
+        let Some(mut end) = digits_end(b, i) else {
             i += 1;
             continue;
         };
-        let mut count = 0;
+        let mut count = 1;
         let mut start = i;
         loop {
-            count += 1;
-            if b[start..end].iter().filter(|c| c.is_ascii_digit()).count() >= VALUE_CHARS {
+            if end - start >= VALUE_CHARS {
                 out.push(&text[start..end]);
             }
-            match b.get(end).filter(|&&c| c == b',').and_then(|_| number_end(b, end + 1)) {
-                Some(next) => (start, end) = (end + 1, next),
+            // The next number of the run: a comma, a minus or not, digits.
+            let from = end + 1 + usize::from(b.get(end + 1) == Some(&b'-'));
+            match b.get(end).filter(|&&c| c == b',').and_then(|_| digits_end(b, from)) {
+                Some(next) => (start, end, count) = (from, next, count + 1),
                 None => break,
             }
         }
@@ -484,12 +487,10 @@ fn numbers(text: &str) -> Vec<&str> {
     out
 }
 
-/// The end of the number that starts at `i` in `b`: a minus or not, then
-/// one or more ASCII digits.
-fn number_end(b: &[u8], i: usize) -> Option<usize> {
-    let from = if b.get(i) == Some(&b'-') { i + 1 } else { i };
-    let digits = b.get(from..)?.iter().take_while(|c| c.is_ascii_digit()).count();
-    (digits > 0).then_some(from + digits)
+/// The end of the ASCII digits that start at `i` in `b`, when there are any.
+fn digits_end(b: &[u8], i: usize) -> Option<usize> {
+    let digits = b.get(i..)?.iter().take_while(|c| c.is_ascii_digit()).count();
+    (digits > 0).then_some(i + digits)
 }
 
 /// The inner HTML of each `name` element of `html`, from its opening tag,
@@ -1006,7 +1007,7 @@ mod tests {
         got.sort();
         got.dedup();
         let mut want = [
-            "light 7 at 12,-3", "12,-3", "4361", "^v^>", "-905", "v.v", "x=1", "2,5,1", "300", "1,2,-30",
+            "light 7 at 12,-3", "12,-3", "4361", "^v^>", "-905", "905", "v.v", "x=1", "2,5,1", "300", "1,2,-30",
         ]
         .map(String::from)
         .to_vec();
@@ -1079,7 +1080,20 @@ mod tests {
     fn inline_values_add_up_apart_from_the_example_marker() {
         let mut a = vr().redact("4361\n").1;
         a += vr().redact("905 and -905\n").1;
-        assert_eq!(a.inline(), 2);
+        assert_eq!(a.inline(), 3);
         assert_eq!(Marker::ALL.map(|m| a.get(m)), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_number_is_a_value_without_its_sign_so_a_pages_minus_905_catches_a_bare_905() {
+        let r = Redactor::new(&[], &["<article><p>It ends at <code>x=-905</code>.</p></article>"], "");
+        assert_eq!(r.redact("got 905 and -905, x=-905\n").0, format!("got {M} and -{M}, {M}\n"));
+        assert_eq!(r.find("got 905\n"), Some(Marker::Example));
+    }
+
+    #[test]
+    fn a_run_keeps_the_signs_inside_it_but_not_one_before_its_first_number() {
+        let page = "<article><code>-1,2,-305 ex-alpha-121</code></article>";
+        assert_eq!(puzzle_values(page), ["305", "1,2,-305", "121", "-1,2,-305 ex-alpha-121"]);
     }
 }
