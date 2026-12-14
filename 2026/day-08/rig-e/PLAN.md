@@ -97,7 +97,7 @@ Tests live in `common` (library) unit tests; the binary only wires input to
 
 ## What changes
 
-`100000000000000` is added to "Password start". The needed string length
+[puzzle example removed] is added to "Password start". The needed string length
 becomes ~10^14 letters (needing ~1.4·10^7 steps), so the part-1 simulation is
 infeasible in time and space. Parsing, the step rule and the password reading
 rule are unchanged; only the way we reach far-out letters changes.
@@ -152,7 +152,7 @@ Cost per position: `O(depth * log N_max)` with `depth ~ 5` and
 
 ## Tests (part 2, test-first)
 
-6. **Part 2 puzzle example:** `solve_part2("abcde", 100000000000060, 8)`
+6. **Part 2 puzzle example:** `solve_part2("abcde", [puzzle example removed], 8)`
    → `"edebcaac"`.
 7. **Cross-check against direct simulation:** with `s63 = extend_n("abcde", 632)`
    (length 200033), `letter_at("abcde", p) == s63[p-1]` for every

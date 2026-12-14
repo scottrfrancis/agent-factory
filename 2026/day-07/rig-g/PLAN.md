@@ -44,7 +44,7 @@ Cost: O(n²) worst case where n is number of locations, since each resolution st
 
 ## Tests
 
-- Example from puzzle: SHOVEL at 10185,13797
+- Example from puzzle: SHOVEL at [puzzle example removed]
 - Self-test with real input: binary prints `[answer]` (coordinates only)
 
 ## Self-test

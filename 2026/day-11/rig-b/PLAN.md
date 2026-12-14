@@ -28,7 +28,7 @@ shapes, where `N`, `X` and `Y` are signed decimal integers (a negative value
 has a leading `-`):
 
 - `acc = acc + N`: add. A negative addend is written as `+ -N`, never as `- N`.
-- `acc = X - acc`: reflect.
+- [puzzle example removed]: reflect.
 - either shape followed by ` if acc < Y` or ` if acc > Y`: a guard.
 
 Parse it like this:
@@ -69,7 +69,7 @@ Nothing else is needed. The run keeps no memory or history.
    - If the guard passes, apply the operation: `Add(n)` sets `acc = acc + n`
      and `Sub(x)` sets `acc = x - acc`.
    - Return `acc`.
-3. Part 1 is `run(&program, 2026)`. The starting item number is fixed in the
+3. Part 1 is `run(&program, [puzzle example removed])`. The starting item number is fixed in the
    puzzle text. Keep it as a named constant, not as an input.
 
 Cost: one pass over the program, O(L) time and O(L) memory with L = 170.

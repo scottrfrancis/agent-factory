@@ -5,7 +5,7 @@ principle_part2: piecewise-affine symbolic execution of the whole program
 category_part2: constraint solving
 ---
 
-# PLAN — Advent of Code 2026, Day 11 ("Sprawling Warehouse")
+# PLAN — Advent of Code [puzzle example removed], Day 11 ("Sprawling Warehouse")
 
 ## Approach
 
@@ -31,13 +31,13 @@ output is the target.
 State: one register `acc`, an integer. Instructions:
 
 - `acc = acc + X` -> `acc := acc + X`
-- `acc = X - acc` -> `acc := X - acc`
+- [puzzle example removed] -> `acc := X - acc`
 
 Optional guard appended to any instruction, evaluated **before** the instruction
 runs, against the accumulator's current value:
 
-- `... if acc < Y` -> execute only when `acc < Y`
-- `... if acc > Y` -> execute only when `acc > Y`
+- [puzzle example removed] -> execute only when `acc < Y`
+- [puzzle example removed] -> execute only when `acc > Y`
 
 A failing guard makes the instruction a no-op; execution continues with the next
 line. No branching, no looping, no other state: strictly one pass, top to bottom.
@@ -54,7 +54,7 @@ bodies with an optional guard (` if acc ` followed by `< Y` or `> Y`) appended.
 The parser accepts exactly the six shapes
 
 `acc = acc + X`, `acc = acc + X if acc < Y`, `acc = acc + X if acc > Y`,
-`acc = X - acc`, `acc = X - acc if acc < Y`, `acc = X - acc if acc > Y`
+[puzzle example removed], `acc = X - acc if acc < Y`, `acc = X - acc if acc > Y`
 
 and rejects anything else. It produces `Vec<Instr>` where
 
@@ -211,7 +211,7 @@ exponential worst case) meant no pruning heuristic was needed, and
   (`Ok(vec![])`); unparseable non-blank lines are errors carrying 1-based line
   numbers.
 - `cargo clippy` cannot run here: the `clippy` component is not installed for
-  toolchain 1.100.0 and `rustup component add clippy` fails (no network).
+  toolchain 1.[puzzle example removed].0 and `rustup component add clippy` fails (no network).
   Substituted with `RUSTFLAGS="-D warnings" cargo build --all-targets`. So
   "clippy clean" is NOT verified — it is unavailable offline.
 - Part 1 was verified two ways: a manual top-to-bottom trace of the puzzle's

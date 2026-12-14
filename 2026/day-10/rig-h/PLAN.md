@@ -47,7 +47,7 @@ Cost per region: O(R × W × H) for BFS (R robots, W width, H height), and O(n! 
 
 Tests in TESTS.md cover:
 1. The three example regions from the puzzle with their expected minimum steps (28, 36, 48).
-2. The product of the three examples (48384).
+2. The product of the three examples ([puzzle example removed]).
 3. Edge cases: single robot/single shelter, disconnected regions.
 
 ## Self-test

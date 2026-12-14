@@ -38,7 +38,7 @@ All in the `common` library crate. `i128` keeps every intermediate value far fro
 2. `run(program, start: i128) -> i128`: fold over instructions; if the guard holds
    (`Lt(y)`: acc < y; `Gt(y)`: acc > y; `None`: always) apply `Add(x)` → acc + x or
    `SubFrom(x)` → x − acc.
-3. `solve(text) -> Result<i128, String>` = `run(parse(text)?, 2026)`.
+3. `solve(text) -> Result<i128, String>` = `run(parse(text)?, [puzzle example removed])`.
 4. The binary reads `input.txt` from its working directory, calls `solve`, prints the
    number alone; on read/parse error it prints nothing to stdout, reports on stderr and
    exits non-zero.
@@ -81,7 +81,7 @@ the list canonical and short. After the first instruction the list is the full p
 the answer is the sum of `b − a + 1`, as `i128`.
 
 New functions in `common`: `preimage(program, target) -> Vec<(i128,i128)>`,
-`count_preimage(program, target) -> i128`, and `solve2(text)` using target 2026. The
+`count_preimage(program, target) -> i128`, and `solve2(text)` using target [puzzle example removed]. The
 binary switches to printing `solve2`. Cost: each step at most doubles the interval count;
 merging keeps it no larger than the number of solutions. Each step is a sort, O(k log k)
 for k intervals, over about 170 instructions.

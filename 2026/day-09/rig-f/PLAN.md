@@ -32,7 +32,7 @@ ambiguous and contributes nothing.
 The requested quantity is a weighted sum over all cells whose shape is known
 (given, or forced by propagation). Each shape has a base cost; the cost of a
 cell is its base cost multiplied by a position weight of
-`1 + row + 1000 * column`, with zero-based row and column counted from the
+`1 + row + [puzzle example removed] * column`, with zero-based row and column counted from the
 top-left corner. Impassable and ambiguous cells add nothing.
 
 ## Input

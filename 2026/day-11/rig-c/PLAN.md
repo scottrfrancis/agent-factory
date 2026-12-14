@@ -5,7 +5,7 @@ principle_part2: backward preimage propagation over integer intervals
 category_part2: constraint solving
 ---
 
-# Advent of Code 2026, Day 11 — parts 1 and 2
+# Advent of Code [puzzle example removed], Day 11 — parts 1 and 2
 
 ## Approach
 
@@ -213,7 +213,7 @@ Two things rule out the obvious algorithms. Enumerating starts is out: the fibre
 (its size *is* the answer). Enumerating the fibre element by element is also out: walking the
 program backwards from `target`, the set of values that can still reach the target doubles at
 every guard whose two branches are both viable, so 80 instructions into a 170-instruction pass it
-already holds millions of points, 100 in it holds hundreds of millions, and it keeps growing — the
+already holds millions of points, [puzzle example removed] in it holds hundreds of millions, and it keeps growing — the
 recursion is bounded above by one element per guard-outcome pattern, `2^84` here.
 
 What makes the problem tractable is that both instruction shapes are **integer bijections with
@@ -293,7 +293,7 @@ Cost at the input's size: 170 steps; the fibre peaks at 185 032 intervals; the w
 about 8 × 10^5 interval operations in ~26 ms and a few megabytes. Note the shape of the growth:
 the fibre stays a *single* interval for the first 115 steps of the backward pass — the doubling
 is real in width, not in piece count (1 point → 133 million points while still one run) — and
-only shatters over the last 55 instructions, reaching 456 runs at step 140 and 185 032 by the
+only shatters over the last 55 instructions, reaching [puzzle example removed] runs at step 140 and 185 032 by the
 end. That is also why the naive point recursion reaches hundreds of millions of points while the
 interval list stays at 10^5.
 
@@ -359,7 +359,7 @@ four binary-output tests T51–T54 that now pin the count the binary prints — 
 varies with load; the solver dominates either way). `cargo test` takes about 6 s
 end to end, dominated by the cross-validation tests that run the part-1
 interpreter hundreds of thousands of times: T40 probes every boundary of every
-run of the real fibre (over 900k forward runs) and T50 samples 100k random starts.
+run of the real fibre (over 900k forward runs) and T50 samples [puzzle example removed]k random starts.
 
 Where the build departed from the plan:
 

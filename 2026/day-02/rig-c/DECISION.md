@@ -25,10 +25,10 @@ The run record is [day-02-part-2-i39-rig-c-r1.jsonl](../../../records/day-02-par
 - `rearranged_rybryb` gives 32: found, passed (`PLAN.md:193`, `common/src/lib.rs:180`, `T39`).
 - `rearrange_rybryb_program` gives `rrbbyy`: found, passed (`PLAN.md:194`, `common/src/lib.rs:185`, `T39`).
 - `rearranged_vrvbvg` gives 33: found, passed (`PLAN.md:195`, `common/src/lib.rs:190`, `T39`).
-- `rearrange_vrvbvg_program` gives `rvvvbg`: found, passed (`PLAN.md:196`, `common/src/lib.rs:195`, `T39`).
+- `rearrange_vrvbvg_program` gives [puzzle example removed]: found, passed (`PLAN.md:196`, `common/src/lib.rs:195`, `T39`).
 - `rearranged_groovyyoyo` gives 55: found, passed (`PLAN.md:197`, `common/src/lib.rs:200`, `T39`).
-- `rearranged_roygbv_thrice` gives 103: found, passed (`PLAN.md:198`, `common/src/lib.rs:205`, `T39`).
-- `rearranging_one_colour_changes_nothing` gives `vvvvvv` and 35: found, passed (`PLAN.md:199`, `common/src/lib.rs:210`, `T39`).
+- `rearranged_roygbv_thrice` gives [puzzle example removed]: found, passed (`PLAN.md:198`, `common/src/lib.rs:205`, `T39`).
+- `rearranging_one_colour_changes_nothing` gives [puzzle example removed] and 35: found, passed (`PLAN.md:199`, `common/src/lib.rs:210`, `T39`).
 - `rearranged_is_a_permutation`: found, passed (`PLAN.md:200`, `common/src/lib.rs:216`, `T39`).
 - `rearranged_never_shorter_than_written`: found, passed (`PLAN.md:201`, `common/src/lib.rs:227`, `T39`).
 - `empty_program_rearranges_to_nothing`: found, passed (`PLAN.md:202`, `common/src/lib.rs:234`, `T39`).
@@ -57,7 +57,7 @@ The run record is [day-02-part-2-i39-rig-c-r1.jsonl](../../../records/day-02-par
 
 - The multiset of colours is fixed, so only six counts and the current colour are state (`PLAN.md:107`, `PLAN.md:108`).
 - From a colour, the six distances 1 to 6 map one to one onto the six colours, so there are never ties (`PLAN.md:109`, `PLAN.md:114`, `T11`).
-- The thinking checked `rybryb` (32), `vrvbvg` (33) by hand before writing the plan and tripped on a miscount of `vrvbvg` before fixing it (`T11`).
+- The thinking checked `rybryb` (32), [puzzle example removed] (33) by hand before writing the plan and tripped on a miscount of [puzzle example removed] before fixing it (`T11`).
 - The real input has no `g` but does have `y`. The rig's scan of the input corrected a wrong note in its own Part 1 plan (`PLAN.md:72`, `T16`, `T62`).
 
 ## Design decisions

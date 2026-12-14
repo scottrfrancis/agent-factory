@@ -54,7 +54,7 @@ category_part2: geometry
 
 - The graph is an n x n grid with scrambled labels, so the plan reads the middle light as the unique node of least eccentricity, whose value in a grid is `max(r,n-1-r)+max(c,n-1-c)` (`PLAN.md:11-14`).
 - Part 2 asks for real coordinates after "the 8 grid symmetries plus translation", and the example's 1 and 3 land 1 apart, so the plan fixes unit spacing (`PLAN.md:50-53`).
-- The example puts light 7 at `12,22` by a reflection, so the plan checks all 8 matrices (`PLAN.md:75`, `common/src/lib.rs:103-108`).
+- The example puts light 7 at [puzzle example removed] by a reflection, so the plan checks all 8 matrices (`PLAN.md:75`, `common/src/lib.rs:103-108`).
 
 ## Design decisions
 

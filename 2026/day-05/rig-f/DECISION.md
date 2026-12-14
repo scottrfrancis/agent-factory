@@ -55,9 +55,9 @@ category_part2: graph search
 
 ## Cues
 
-- Some buttons are digit operations (`[A]`, `[A->B]`, `[bksp]`), so the state is a string (`PLAN.md:10-13`).
+- Some buttons are digit operations (`[A]`, [puzzle example removed], `[bksp]`), so the state is a string (`PLAN.md:10-13`).
 - The four-digit cap makes the state space at most 10 000 screens (`PLAN.md:134-137`, `T15`).
-- The example's 35332647 pins down the cap rule (`PLAN.md:223-224`, `T80`).
+- The example's [puzzle example removed] pins down the cap rule (`PLAN.md:223-224`, `T80`).
 
 ## Design decisions
 
@@ -83,7 +83,7 @@ The reported departures are the re-export, the binary output and the missing `ru
 - `cargo test` passes 23 tests, in 0.37 s with compilation (`PLAN.md:251-256`, `T73`).
 - Red was a compile error, `unresolved imports common::reach::press_capped` (`T65`).
 - `cargo run --release` prints `[answer]` and nothing else, 0.04 s for the run (`PLAN.md:257-259`, `T79`).
-- The Node flood fill gives 8040 values and sum 35332647 for the example, and 8814 and [answer] for the real row (`PLAN.md:260-265`, `T42`).
+- The Node flood fill gives 8040 values and sum [puzzle example removed] for the example, and 8814 and [answer] for the real row (`PLAN.md:260-265`, `T42`).
 - The run record says the suite passed, with 385 lines of code, 1,063,181 tokens and 171.6 s wall time ([run record](../../../records/day-05-part-2-i86-rig-f-r1.jsonl)).
 
 ## Limits

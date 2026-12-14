@@ -27,7 +27,7 @@ the side they share; a tile may never contact a blocked square or the area
 outside the board. Damaged squares (`.`) have an unknown shape.
 
 The two questions are about the total print time, where a tile's cost is its
-base time multiplied by `1 + row + 1000 * col` (both coordinates counted from
+base time multiplied by `1 + row + [puzzle example removed] * col` (both coordinates counted from
 zero from the top-left corner), summed over the tiles whose shape is known.
 
 * Part 1 works out which damaged squares are *forced* to a single shape by the
@@ -147,7 +147,7 @@ milliseconds.
 *Pricing* — after a solution is found, walk the cycle from any square to confirm
 it visits every non-blocked square exactly once and returns home, read each
 square's shape off its two true contact sides, and sum
-`base(shape) * (1 + row + 1000 * col)` in `u64`. Pricing is O(cells). Part 1's
+`base(shape) * (1 + row + [puzzle example removed] * col)` in `u64`. Pricing is O(cells). Part 1's
 price skips squares whose shape propagation has not determined.
 
 ## Edge cases
@@ -176,7 +176,7 @@ price skips squares whose shape propagation has not determined.
 reason:
 
 * The tile table and the position factor, so a mistaken base time or a mistaken
-  `1 + row + 1000 * col` cannot slip through.
+  `1 + row + [puzzle example removed] * col` cannot slip through.
 * Part 1 on each of the statement's boards: its total, priced by `part1_cost`,
   and its deduced board compared shape by shape with the partially repaired
   board the statement prints. Those two checks together pin the degree rules

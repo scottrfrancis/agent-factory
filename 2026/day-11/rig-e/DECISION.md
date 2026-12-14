@@ -12,8 +12,8 @@ Rig-e read the puzzle as a pure left-to-right walk over a one-register program: 
 
 ### Sections
 
-- **Approach: followed.** Parse each line to one instruction, start at the seed, fold in order honouring the optional guard, and take care over the two asymmetric forms and the guard timing (`PLAN.md:8-16`). `run` is that fold (`common/src/lib.rs:79-95`), the binary seeds it with 2026 (`day11/src/main.rs:4`, `day11/src/main.rs:16`).
-- **Input: followed.** The shape `acc = acc + X` or `acc = X - acc` with an optional guard, parsed into `Instruction { op, condition }`, integers as `i64` (`PLAN.md:20-33`). The types match (`common/src/lib.rs:11-29`).
+- **Approach: followed.** Parse each line to one instruction, start at the seed, fold in order honouring the optional guard, and take care over the two asymmetric forms and the guard timing (`PLAN.md:8-16`). `run` is that fold (`common/src/lib.rs:79-95`), the binary seeds it with [puzzle example removed] (`day11/src/main.rs:4`, `day11/src/main.rs:16`).
+- **Input: followed.** The shape `acc = acc + X` or [puzzle example removed] with an optional guard, parsed into `Instruction { op, condition }`, integers as `i64` (`PLAN.md:20-33`). The types match (`common/src/lib.rs:11-29`).
 - **Data structures: followed.** `Op { Add, SubtractFrom }`, `Condition { LessThan, GreaterThan }`, `Instruction`, a `Vec<Instruction>` and one `i64` (`PLAN.md:37-41`; `common/src/lib.rs:11-29`, `common/src/lib.rs:68`, `common/src/lib.rs:80`).
 - **Algorithm: departed in the parse step; cost followed.** The plan's step 2 splits off an optional ` if ` suffix and classifies the head by an `acc + ` prefix or a ` - acc` suffix (`PLAN.md:46-49`). The code does neither: it splits the line on whitespace, demands exactly 5 or 9 tokens and reads each by position (`common/src/lib.rs:32-65`). Steps 1, 3 and 4 are followed (`PLAN.md:45`, `PLAN.md:50-55`; `common/src/lib.rs:68-75`, `common/src/lib.rs:79-95`, `day11/src/main.rs:7-16`). The cost, O(n) time and space for about 170 instructions, with a parse error meaning no output and a non-zero exit (`PLAN.md:57-59`), holds: the release binary ran in about 1 ms (`T54`) and errors exit non-zero (`day11/src/main.rs:19-22`).
 - **Edge cases: followed.** Negative operands, strict comparisons, guard on the pre-instruction value, unconditional lines, `SubtractFrom(x)` distinct from `Add(-x)`, blank lines (`PLAN.md:63-73`). Each has a test (`common/tests/common_tests.rs:42-56`, `common/tests/common_tests.rs:85-95`, `common/tests/common_tests.rs:97-114`).
@@ -63,13 +63,13 @@ The plan names one design. In the transcript the rig also considers a regex and 
 ## Cues
 
 - "No branching, looping or memory beyond the register" (`PLAN.md:11-13`).
-- The recipe's rule for examples that share the real parameter: since the example's start equals 2026, the function takes the start as a parameter and the binary hard-codes 2026 (`T6`, `PLAN.md:50-51`).
+- The recipe's rule for examples that share the real parameter: since the example's start equals [puzzle example removed], the function takes the start as a parameter and the binary hard-codes [puzzle example removed] (`T6`, `PLAN.md:50-51`).
 - The vendored crates in `/opt/vendor` and the offline cargo config, which made a regex possible but unneeded (`T9`, `T11`, `T15`).
 - The recipe's rule that on failure the binary prints nothing and exits non-zero (`T6`, `PLAN.md:57-59`).
 
 ## Design decisions
 
-- **A fold over the instruction list with `run(initial_acc, &program)`.** The start is a parameter so tests need not use 2026 (`common/src/lib.rs:79-95`, `PLAN.md:50-51`, `T6`).
+- **A fold over the instruction list with `run(initial_acc, &program)`.** The start is a parameter so tests need not use [puzzle example removed] (`common/src/lib.rs:79-95`, `PLAN.md:50-51`, `T6`).
 - **Tokenised parsing with exact token counts.** Five tokens for an unguarded line, nine for a guarded one, each position checked (`common/src/lib.rs:32-65`). The reason given at the time is that it is "clean and robust" (`T42`).
 - **`i64`, unchecked.** The input's constants fit, and sums stay far from the limit (`PLAN.md:32-33`, `common/src/lib.rs:14-16`, `T6`).
 - **Errors as `String`.** `parse_line` and `parse_program` return `Result<_, String>` and the binary prints them to stderr (`common/src/lib.rs:32`, `common/src/lib.rs:68`, `day11/src/main.rs:19-22`).
@@ -80,7 +80,7 @@ The plan names one design. In the transcript the rig also considers a regex and 
 
 - **Regex parsing.** Vendored crates were available; manual string work was chosen as simple enough (`T15`).
 - **Prefix and suffix parsing, as the plan wrote it.** Replaced during the build by the token form (`T15`, `T42`).
-- **A binary that takes the start value as an argument.** Not taken; the example uses the same 2026, so only `run` is parametric (`T6`).
+- **A binary that takes the start value as an argument.** Not taken; the example uses the same [puzzle example removed], so only `run` is parametric (`T6`).
 
 ## Departures
 

@@ -21,9 +21,9 @@ instructions" the puzzle warns about.
 
 The input is a text file, one instruction per line, three shapes:
 
-- `X is at 123,456` — absolute coordinates (x and y are plain integers,
+- [puzzle example removed] — absolute coordinates (x and y are plain integers,
   possibly negative).
-- `Y is -2,+8 from X` — offset: `dx,dy` carry explicit signs, added to the
+- [puzzle example removed] — offset: `dx,dy` carry explicit signs, added to the
   coordinates of the referenced location.
 - `Z is between A and B` — midpoint: component-wise average of two locations.
 
@@ -68,14 +68,14 @@ is tiny relative to n.
   (they are simply never evaluated).
 - Midpoints are guaranteed exact by the puzzle ("exactly halfway"), so integer
   division is fine; even if odd, truncation would be the defined behavior.
-- Offsets use explicit `+`/`-` signs on both components, including `+0,-0`.
+- Offsets use explicit `+`/`-` signs on both components, including `+[puzzle example removed]`.
 - Names vary in length (2–6 uppercase letters); `SHOVEL` is the fixed target.
 
 ## Tests
 
 1. **Puzzle example** (from puzzle.md): the 8-line example resolves `SHOVEL`
    to `(10185, 13797)`. Test: feed the example block to the library's solver,
-   expect `"10185,13797"`.
+   expect `"[puzzle example removed]"`.
 2. **Direct absolute**: single line `SHOVEL is at 1,2` → `(1, 2)`.
 3. **Offset chain**: `A is at 10,10`; `B is -3,+5 from A`; `SHOVEL is +1,+1 from B`
    → `(8, 16)`.
@@ -122,7 +122,7 @@ is a plain rational linear system, solved exactly:
    equations that mention them) from `target`, keeping only the connected
    component of instructions relevant to `target`. On the real input X's
    component is 661 of 811 lines; SHOVEL's is 150. Disconnected junk
-   (e.g. `G is +0,-0 from H`) is excluded, so underdetermined unrelated
+   (e.g. `G is +[puzzle example removed] from H`) is excluded, so underdetermined unrelated
    names never perturb the solve.
 3. **Linearise** the component's equations into sparse rows:
    `FxHashMap<var_idx, Rat>` for coefficients plus two constant
@@ -178,16 +178,16 @@ are untouched.
 5. **Fractional output contract**: `X is between A and B`, `A is at 0,0`,
    `B is at 3,7` → `"3/2,7/2"`.
 6. **System engine reproduces the part-1 example**: the 8-line puzzle
-   example; `solve_system(input, "SHOVEL")` → `"10185,13797"`.
+   example; `solve_system(input, "SHOVEL")` → `"[puzzle example removed]"`.
 7. **Real-input motif end-to-end**: a crafted system combining backward
    offsets, double-definition sharing (`SN`/`SCD` vs `KPW`), shared-anchor
-   between-pairs, plus one disconnected junk line (`G is +0,-0 from H`):
+   between-pairs, plus one disconnected junk line (`G is +[puzzle example removed] from H`):
 [input removed]
 [input removed]
    `SN is -58,-147 from KPW`, `SN is at 100,200`,
    `QK is between ND and FC`, `QK is at 300,400`,
    `NV is between RD and JV`, `NV is between RD and PP`,
-   `PP is at 8,18`, `G is +0,-0 from H`
+   `PP is at 8,18`, `G is +[puzzle example removed] from H`
    → `KPW = (158,347)`, `SCD = (100,200)`, `TFD = (300,400)`,
    `QP = (200,300)`, `JV = PP = (8,18)`, `X = (104,159)` → `"104,159"`.
 8. **Real-input regressions** (input copied to `day07/input.txt`, read via

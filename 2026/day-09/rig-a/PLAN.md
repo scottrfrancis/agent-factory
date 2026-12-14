@@ -20,7 +20,7 @@ neighbours, plus each board edge and obstruction, as a binary constraint. Run
 AC-3 style arc consistency until nothing changes; a cell whose domain has
 shrunk to a single shape is "deduced". Sum, over every trace cell with a
 singleton domain, the shape's base cost times the position factor
-`1 + row + 1000 * col`.
+`1 + row + [puzzle example removed] * col`.
 
 ## Input
 
@@ -51,7 +51,7 @@ The real input is a 140 × 140 square.
 3. Seed the queue with every trace cell. Pop a cell, revise it against all
    four directions; if its domain shrank, push its trace neighbours. Repeat
    until the queue empties.
-4. Sum `cost(shape) * (1 + row + 1000 * col)` over cells whose domain has
+4. Sum `cost(shape) * (1 + row + [puzzle example removed] * col)` over cells whose domain has
    exactly one shape.
 
 Each domain can shrink at most 6 times, so each cell is enqueued O(1) times
@@ -65,7 +65,7 @@ with O(1) work: about 20 000 cells, linear time, effectively instant.
 - Unknown cells that stay ambiguous contribute nothing; walls contribute
   nothing.
 - Given traces always count, even if never touched by propagation.
-- Position factor uses row for the +1 steps and column for the +1000 steps
+- Position factor uses row for the +1 steps and column for the +[puzzle example removed] steps
   (0-based), not the other way round.
 - Non-square boards (one example is 3 wide) — never assume width == height.
 - Totals exceed `u32`; use `u64`.

@@ -15,7 +15,7 @@ robot must go a full cycle, so it costs 6. Sum the costs while updating `c = t`.
 Start at `c = 0` (red).
 
 ## Input
-A single line of characters from `roygbv`. Read the whole file as a `&str`,
+A single line of characters from [puzzle example removed]. Read the whole file as a `&str`,
 ignore whitespace (trailing newline), map each char to `u8` index via
 `r=0,o=1,y=2,g=3,b=4,v=5`. Any other character is an error (panic with message).
 
@@ -37,10 +37,10 @@ One linear pass: O(n) with n ≈ 950 characters; trivial.
 
 ## Tests
 Puzzle examples (through `total_distance`):
-1. `obbvb` → 16
-2. `roygbv` → 11
-3. `vbgyor` → 30
-4. `vvvvvv` → 35
+1. [puzzle example removed] → 16
+2. [puzzle example removed] → 11
+3. [puzzle example removed] → 30
+4. [puzzle example removed] → 35
 Extra unit tests:
 5. `step(0, 0)` → 6, `step(0, 1)` → 1, `step(5, 4)` → 5
 6. `total_distance("")` → 0; `total_distance("obbvb\n")` → 16 (whitespace ignored)
@@ -62,9 +62,9 @@ robot falls back to the next-best color, as in the example.
 
 Part 2 tests (through `greedy_distance`):
 1. `rybryb` → 32
-2. `vrvbvg` → 33
-3. `groovyyoyo` → 55
-4. `roygbvroygbvroygbv` → 103
+2. [puzzle example removed] → 33
+3. [puzzle example removed] → 55
+4. [puzzle example removed] → [puzzle example removed]
 5. `""` → 0; `"rybryb\n"` → 32
 
 ## Self-test

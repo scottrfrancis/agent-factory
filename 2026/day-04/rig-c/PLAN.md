@@ -60,9 +60,9 @@ used because it makes the "cut-off tail" and `?` handling obviously correct.)
 ## Edge cases
 
 - Fully illegible barcode (`???`) — no conflicting pair, so `p = 1`, matching the text.
-- `p` that does not divide `n` (`?rv` → 2, `o??v???y` → 5): allowed, the final repetition is
+- `p` that does not divide `n` ([puzzle example removed] → 2, [puzzle example removed] → 5): allowed, the final repetition is
   truncated; the scan over `1..=n` naturally covers it.
-- Known colours that repeat with a partial period (`??bg?v??` → 4) — a divisor of `n` is not
+- Known colours that repeat with a partial period ([puzzle example removed] → 4) — a divisor of `n` is not
   required and neither is a period of the whole string.
 - Two different known colours sitting in the same residue class even though `?`s separate
   them (`r?r?v`): caught by pair distances, which is why the rule is stated over pairs and

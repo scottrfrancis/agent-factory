@@ -7,7 +7,7 @@ category_part2: simulation
 
 # Approach
 
-Represent the repeating colors `roygbv` by indices `0` through `5`, with the robot initially at red (`0`). For each instruction, the distance to the next waypoint of the requested color is the smallest positive integer equivalent to the difference between the target and current indices modulo `6`. Thus a same-color instruction costs `6`, not `0`. Process instructions in order, add each cost to a running total, and update the current index to the target index.
+Represent the repeating colors [puzzle example removed] by indices `0` through `5`, with the robot initially at red (`0`). For each instruction, the distance to the next waypoint of the requested color is the smallest positive integer equivalent to the difference between the target and current indices modulo `6`. Thus a same-color instruction costs `6`, not `0`. Process instructions in order, add each cost to a running total, and update the current index to the target index.
 
 # Input
 
@@ -43,10 +43,10 @@ For a program of `n` instructions, this takes `O(n)` time and `O(1)` auxiliary s
 
 All examples call the parameterized library function `common::travel_distance(program: &str)`, and the binary calls the same function with the real program from `input.txt`.
 
-- `obbvb` returns `16`, covering the worked example and several wrapping moves.
-- `roygbv` returns `11`, covering one step to every other color and a full-cycle return to red.
-- `vbgyor` returns `30`, covering repeated backward-looking requests that each wrap forward.
-- `vvvvvv` returns `35`, covering five units to reach violet initially and six units for every subsequent violet.
+- [puzzle example removed] returns `16`, covering the worked example and several wrapping moves.
+- [puzzle example removed] returns `11`, covering one step to every other color and a full-cycle return to red.
+- [puzzle example removed] returns `30`, covering repeated backward-looking requests that each wrap forward.
+- [puzzle example removed] returns `35`, covering five units to reach violet initially and six units for every subsequent violet.
 - An empty program returns `0`.
 
 # Self-test
@@ -68,7 +68,7 @@ The binary continues to read `input.txt` as a `String`, trims surrounding ASCII 
 
 ## Data structures
 
-- A `[usize; 6]` array holds the number of unused instructions for each color, indexed in `roygbv` order.
+- A `[usize; 6]` array holds the number of unused instructions for each color, indexed in [puzzle example removed] order.
 - A `u64` accumulates the total distance.
 - A `usize` tracks how many instructions remain, and a `u8` holds the current waypoint index.
 - The scan over the six candidate colors uses scalar values only; no rearranged `String` or list of moves needs to be constructed.
@@ -96,9 +96,9 @@ For `n` instructions, counting is `O(n)` and at most `6n` candidate distances ar
 The examples call the parameterized function `common::rearranged_travel_distance(program: &str)`; the binary calls the same function with the full program from `input.txt`.
 
 - `rybryb` returns `32`, covering the worked greedy rearrangement `rrbbyy`, including fallback after red is exhausted.
-- `vrvbvg` returns `33`, covering the worked rearrangement `rvvvbg` and a later five-unit fallback.
-- `groovyyoyo` returns `55`, covering uneven counts and repeated greedy choices.
-- `roygbvroygbvroygbv` returns `103`, covering a longer mixed program.
+- [puzzle example removed] returns `33`, covering the worked rearrangement `rvvvbg` and a later five-unit fallback.
+- [puzzle example removed] returns `55`, covering uneven counts and repeated greedy choices.
+- [puzzle example removed] returns [puzzle example removed], covering a longer mixed program.
 - An empty program returns `0`.
 
 ## Self-test

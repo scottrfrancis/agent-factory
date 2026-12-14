@@ -21,7 +21,7 @@ Answer with `SHOVEL`'s coordinates as `x,y`.
 One instruction per line, three shapes, parsed by splitting on whitespace:
 - `NAME is at X,Y` -> `Def::At(i64, i64)`
 - `NAME is DX,DY from REF` -> `Def::Offset(i64, i64, String)` (`i64::from_str`
-  accepts a leading `+`, so `+0,-0` is fine)
+  accepts a leading `+`, so `+[puzzle example removed]` is fine)
 - `NAME is between A and B` -> `Def::Between(String, String)`
 Blank lines are skipped and malformed lines are an error. The result is a
 `Vec<(String, Def)>`, which keeps duplicates.
@@ -42,7 +42,7 @@ in the worst case; in practice there are only a few passes.
 
 ## Edge cases
 - Instructions come in any order, and references may point forward.
-- `+0,-0` offsets parse to 0.
+- `+[puzzle example removed]` offsets parse to 0.
 - Duplicate definitions: any definition that resolves may be used, and all of
   them must agree.
 - Definitions that reference undefined names, or that sit on a cycle, simply
@@ -51,10 +51,10 @@ in the worst case; in practice there are only a few passes.
 
 ## Tests
 1. `solve(EXAMPLE)` on the puzzle's 8-line example
-   (`A is at 10606,13707` … `D is between E and B`) == `"10185,13797"`.
+   (`A is at [puzzle example removed]` … `D is between E and B`) == `"[puzzle example removed]"`.
 2. Intermediate values from the walkthrough, via `resolve_all(EXAMPLE, name)`:
-   `B` == (10623,13546), `D` == (10501,13717), `C` == (10410,13777).
-3. `parse_line("G is +0,-0 from H")` == `("G", Offset(0,0,"H"))`.
+   `B` == ([puzzle example removed]), `D` == ([puzzle example removed]), `C` == ([puzzle example removed]).
+3. `parse_line("G is +[puzzle example removed] from H")` == `("G", Offset(0,0,"H"))`.
 4. Cycle: (`A is between B and C`, `B is +1,+1 from A`, `C is at 0,0`,
    `SHOVEL is +0,+0 from A`) makes `solve` return an error.
 5. Duplicate where the first definition can't resolve:
@@ -104,12 +104,12 @@ Part 2 tests:
    `N is between R and J`, `X is between J and R` -> J = (4,6), so X = `"2,3"`.
 9. Reverse conflict: `A is +1,+1 from R`, `A is at 5,5`, `R is at 0,0`,
    `X is at 0,0` -> error.
-10. Part 1 still gives `10185,13797` on the example, and `solve_part2` on the
+10. Part 1 still gives [puzzle example removed] on the example, and `solve_part2` on the
     example errors, since it has no `X`.
 11. Simultaneous equations that no single instruction can solve:
     `Z is at 0,0`, `Z is between X and Y`, `X is +2,+4 from Y` -> `"1,2"`.
 12. Underdetermined: `X is between A and B`, `A is at 0,0` -> error.
-13. Linear check on part 1: `linear_solve(EXAMPLE, "SHOVEL")` == (10185,13797).
+13. Linear check on part 1: `linear_solve(EXAMPLE, "SHOVEL")` == ([puzzle example removed]).
 
 ## Self-test
 - `cargo test`: all 6 unit tests in `common` pass.

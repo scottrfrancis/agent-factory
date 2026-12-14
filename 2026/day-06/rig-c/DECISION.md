@@ -76,7 +76,7 @@ category_part2: geometry
 - **Generate the 8 matrices.** `dihedrals()` builds them from swap and sign loops so none can be mistyped or left out (`PLAN.md:245-247`, `common/src/lib.rs:323-340`).
 - **Derive positions on demand.** No `Placement` structure is added; the oriented position comes from `cell_of` plus the matrix and translation, so Part 1 stays the single source of truth (`PLAN.md:248-251`, `common/src/lib.rs:373-377`, `common/src/lib.rs:422-426`).
 - **Require a unique fit and non-collinear anchors.** `position_of` asserts a non-zero cross product and exactly one surviving matrix (`PLAN.md:259-260`, `PLAN.md:272-273`, `common/src/lib.rs:402-421`).
-- **Cross-check without the orientation code.** Test 14 compares BFS hop counts from light 2026 to the three anchors with the Manhattan distances from `[answer]`. It was added because the thinking found a check that shares no code with the matrix search (`PLAN.md:329-332`, `common/src/lib.rs:659-668`, `T84`, `T85`).
+- **Cross-check without the orientation code.** Test 14 compares BFS hop counts from light [puzzle example removed] to the three anchors with the Manhattan distances from `[answer]`. It was added because the thinking found a check that shares no code with the matrix search (`PLAN.md:329-332`, `common/src/lib.rs:659-668`, `T84`, `T85`).
 - **Red first, in Rust.** No Python was available, so the exploration was done as tests against `todo!()` stubs (`T33`, `T34`, `T45`).
 
 ## Alternatives
@@ -98,7 +98,7 @@ category_part2: geometry
 - All 14 tests pass with no warnings (`T105`, `T137`, `PLAN.md:319-320`).
 - The binary prints exactly `[answer]\n`, 6 bytes, about 22 ms through cargo and 2 ms directly (`T105`, `PLAN.md:321-324`).
 - The answer is checked three ways: the unique orientation lands lights 1, 2 and 3 on their anchors with unit wires (test 11), each of the four corners gives the same coordinates (test 12), and BFS hops of 29, 18 and 33 equal the Manhattan distances (test 14) (`PLAN.md:326-332`, `common/src/lib.rs:602-668`).
-- The local coordinates of lights 1, 2, 3 and 2026 and the hand check of the matrix `[[0,-1],[-1,0]]` are in the transcript (`T59`, `T60`).
+- The local coordinates of lights 1, 2, 3 and [puzzle example removed] and the hand check of the matrix `[[0,-1],[-1,0]]` are in the transcript (`T59`, `T60`).
 
 ## Limits
 

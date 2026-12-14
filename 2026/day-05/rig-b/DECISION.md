@@ -15,24 +15,24 @@ category_part2: graph search
 - Approach: followed. The plan takes the display as the whole state and BFS levels 0 to 3 from `0` (`PLAN.md:12-20`); Part 2 turns it into a flood fill until the frontier empties (`PLAN.md:114-119`). The code is `common/src/lib.rs:91-110` and `common/src/lib.rs:135-148`.
 - Input: followed. Tokens split on whitespace, parsed into an enum, errors for bad tokens and `/0` (`PLAN.md:24-40`); see `common/src/lib.rs:28-60`.
 - Data structures: departed. The plan has an `FxHashSet` for `seen` and for the frontier (`PLAN.md:48`). The code keeps the frontier in a `Vec` (`common/src/lib.rs:94`), and the self-test reports it (`PLAN.md:192-194`). Part 2 uses a `Vec` stack and a `seen` set (`common/src/lib.rs:136-138`), as `PLAN.md:132-135` allows.
-- Algorithm: followed, cost included. The optional pruning of seen values (`PLAN.md:66-68`) was built (`common/src/lib.rs:102-104`). Part 2 adds `try_press`, `press_bounded`, `reachable_bounded` and `solve_part2` as planned (`PLAN.md:123-138`, `common/src/lib.rs:67-82`, `common/src/lib.rs:125-159`). The planned cost is 729 presses for Part 1 and 9·10^4 for Part 2 (`PLAN.md:73`, `PLAN.md:140-142`). The measured time is 0.006 s for the binary (`PLAN.md:212-213`, `T40`).
+- Algorithm: followed, cost included. The optional pruning of seen values (`PLAN.md:66-68`) was built (`common/src/lib.rs:102-104`). Part 2 adds `try_press`, `press_bounded`, `reachable_bounded` and `solve_part2` as planned (`PLAN.md:[puzzle example removed]-138`, `common/src/lib.rs:67-82`, `common/src/lib.rs:125-159`). The planned cost is [puzzle example removed] presses for Part 1 and 9·10^4 for Part 2 (`PLAN.md:73`, `PLAN.md:140-142`). The measured time is 0.006 s for the binary (`PLAN.md:212-213`, `T40`).
 - Edge cases: followed. Append on 0, `bksp`, `oct`, floor division and `/0` are in `common/src/lib.rs:33-54` and `common/src/lib.rs:69-81`. A blocked press is a self-loop, not a clamp (`PLAN.md:146-147`, `common/src/lib.rs:127-130`).
 
 ### Planned tests
 
-- Test 1, example sum 4268: found, passes (`PLAN.md:95-96`, `common/src/lib.rs:168`, `T37`).
+- Test 1, example sum [puzzle example removed]: found, passes (`PLAN.md:95-96`, `common/src/lib.rs:168`, `T37`).
 - Test 2, the 22-value example set: found, passes (`PLAN.md:97-98`, `common/src/lib.rs:174`).
 - Test 3, button examples: found, passes (`PLAN.md:99-105`, `common/src/lib.rs:199`).
 - Test 4, parsing and rejection: found, passes (`PLAN.md:106-108`, `common/src/lib.rs:211`).
 - Test 5, budgets 0 and 1: found, passes (`PLAN.md:109-110`, `common/src/lib.rs:264`).
-- Test 6, Part 2 example 35332647: found, passes (`PLAN.md:160-161`, `common/src/lib.rs:230`).
+- Test 6, Part 2 example [puzzle example removed]: found, passes (`PLAN.md:160-161`, `common/src/lib.rs:230`).
 - Test 7, screen limit: found, passes (`PLAN.md:162-164`, `common/src/lib.rs:236`).
 - Test 8, one-digit screen `{0, 1, 2, 4, 9}`: found, passes (`PLAN.md:165-167`, `common/src/lib.rs:246`).
-- Test 9, Part 1 values inside the Part 2 set: found, passes (`PLAN.md:168-171`, `common/src/lib.rs:255`).
+- Test 9, Part 1 values inside the Part 2 set: found, passes (`PLAN.md:168-171`, `common/src/lib.rs:[puzzle example removed]`).
 
 ### Added tests
 
-- None. The suite holds the nine planned tests and all pass (`T44`, `PLAN.md:209`). One extra assertion, `[9]` on `999`, sits inside test 7 (`common/src/lib.rs:242`).
+- None. The suite holds the nine planned tests and all pass (`T44`, `PLAN.md:209`). One extra assertion, `[9]` on [puzzle example removed], sits inside test 7 (`common/src/lib.rs:242`).
 
 ### Departures
 
@@ -40,7 +40,7 @@ category_part2: graph search
 - Reported: the pruning was built and the frontier is a `Vec` (`PLAN.md:192-194`, `common/src/lib.rs:94`).
 - Reported: "append on 0 replaces" equals plain appending as numbers, so no test tells them apart (`PLAN.md:195-197`, `common/src/lib.rs:70-74`).
 - Reported: the Part 2 flood fill uses a `Vec` as a stack, so DFS order (`PLAN.md:215-216`, `common/src/lib.rs:138-145`).
-- Reported: test 7 got one extra check, `999 -> 9999` (`PLAN.md:217-218`, `common/src/lib.rs:242`).
+- Reported: test 7 got one extra check, `[puzzle example removed] -> 9999` (`PLAN.md:217-218`, `common/src/lib.rs:242`).
 - Reported: `input.txt` was missing from the workspace and was copied again (`PLAN.md:210-212`, `T40`).
 - Unreported: none found. The plan's `press` becomes `try_press(..).expect(..)` (`PLAN.md:126`) and the code uses a panic with a message, which is the same behaviour (`common/src/lib.rs:85-88`).
 
@@ -61,10 +61,10 @@ category_part2: graph search
 ## Design decisions
 
 - `u128` with checked multiplication, so overflow cannot give a wrong sum (`PLAN.md:45-47`, `common/src/lib.rs:76`).
-- `try_press` returns `Option`, and `press_bounded` turns `None` or a result above `10^d - 1` into the unchanged value. One check covers all six buttons (`PLAN.md:123-131`, `common/src/lib.rs:125-131`, `T6`).
+- `try_press` returns `Option`, and `press_bounded` turns `None` or a result above `10^d - 1` into the unchanged value. One check covers all six buttons (`PLAN.md:[puzzle example removed]-131`, `common/src/lib.rs:125-131`, `T6`).
 - `max_digits` is a parameter, so tests can use a one-digit screen small enough to check by hand (`PLAN.md:130-131`, `T6`).
 - A seen set prunes revisits in both parts (`common/src/lib.rs:102`, `common/src/lib.rs:142`).
-- Part 2 replaces the level loop by a worklist, because no depth is left to track (`PLAN.md:118-119`).
+- Part 2 replaces the level loop by a worklist, because no depth is left to track (`PLAN.md:[puzzle example removed]-[puzzle example removed]`).
 
 ## Alternatives
 

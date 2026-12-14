@@ -34,7 +34,7 @@ The plan holds both parts: Part 1 in `PLAN.md:8-214` with its self-test at `PLAN
 - Part 2, test 5 `p2_lattice_spacing_three`, 6: found, passed (`PLAN.md:317-319`, `common/tests/day03_part2.rs:36`, `T76`).
 - Part 2, test 6 `p2_rotated_mix`, 6: found, passed (`PLAN.md:320-321`, `common/tests/day03_part2.rs:45`, `T76`).
 - Part 2, test 7 `p2_dense_5x5`, 5: found, passed (`PLAN.md:322`, `common/tests/day03_part2.rs:51`, `T76`).
-- Part 2, test 8 `p2_full_7x7`, 196: found, passed (`PLAN.md:323`, `common/tests/day03_part2.rs:58`, `T76`).
+- Part 2, test 8 `p2_full_7x7`, [puzzle example removed]: found, passed (`PLAN.md:323`, `common/tests/day03_part2.rs:58`, `T76`).
 - Part 2, test 9 `p2_degenerate`, empty, single row, single column, all ground, a right angle, a 4x5 rectangle and a rhombus all 0: found, passed (`PLAN.md:324-328`, `common/tests/day03_part2.rs:64-77`, `T76`).
 - Part 2, test 10 `p2_small_maps_exact_values`, the 3-lattice 6 and the 5x5 block 50: found, passed (`PLAN.md:329-335`, `common/tests/day03_part2.rs:79-86`, `T76`).
 - Part 2, test 11 `p2_matches_subset_brute_force_on_random_maps`: found, passed (`PLAN.md:336-341`, `common/tests/day03_part2.rs:199-212`, `T76`).
@@ -69,7 +69,7 @@ The plan holds both parts: Part 1 in `PLAN.md:8-214` with its self-test at `PLAN
 
 ## Cues
 
-- The 5x5 all-tree map counts 30, so every side length counts, and the 7x7 map counts 196, so tilted squares count in Part 2 (`PLAN.md:329-335`, `PLAN.md:323`).
+- The 5x5 all-tree map counts 30, so every side length counts, and the 7x7 map counts [puzzle example removed], so tilted squares count in Part 2 (`PLAN.md:329-335`, `PLAN.md:323`).
 - A tilted square has corners in three or four rows, so the row-pair bitset cannot see it (`PLAN.md:224-229`, `T16`).
 - The real map has 1,560 trees, so tree pairs number about 1.2 million (`PLAN.md:277-285`).
 

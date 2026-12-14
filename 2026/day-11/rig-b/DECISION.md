@@ -6,7 +6,7 @@ catalog_version: unrecorded
 
 # Day 11, Part 1: rig-b decision record
 
-Rig-b ran the program once, forward, from the register value 2026: a planner wrote the design, a builder implemented it test-first, and a reviewer re-checked it. Its run record shows the answer [answer], a verdict of consensus, 286 lines of code, 662,830 tokens and 195.7 s of wall time across three agents ([run record](../../../records/day-11-part-1-i372-rig-b-r1.jsonl)). The record lists three nodes: `plan` by claude-opus-5-5 (42.3 s), a build by claude-haiku-5-5 (68.4 s) and a review by kimi-k3 under codex (84.7 s). The transcript shows the same hand-offs: the plan is written at `T9` and `T11`, the builder starts by re-reading the plan at `T16` and `T22`, and the reviewer opens with a model warning at `T69`.
+Rig-b ran the program once, forward, from the register value [puzzle example removed]: a planner wrote the design, a builder implemented it test-first, and a reviewer re-checked it. Its run record shows the answer [answer], a verdict of consensus, 286 lines of code, 662,830 tokens and 195.7 s of wall time across three agents ([run record](../../../records/day-11-part-1-i372-rig-b-r1.jsonl)). The record lists three nodes: `plan` by claude-opus-5-5 (42.3 s), a build by claude-haiku-5-5 (68.4 s) and a review by kimi-k3 under codex (84.7 s). The transcript shows the same hand-offs: the plan is written at `T9` and `T11`, the builder starts by re-reading the plan at `T16` and `T22`, and the reviewer opens with a model warning at `T69`.
 
 ## Plan check
 
@@ -77,7 +77,7 @@ The plan names one option, the straight pass. Within it the builder weighed `i64
 - **`i64` with checked arithmetic that panics.** The plan reasons that the register stays under 2.5 x 10^16 and that a failing check signals a parse bug, which should panic rather than wrap (`PLAN.md:76-80`, `common/src/lib.rs:96-97`). The planner reached the bound from the largest literal and the line count (`T8`).
 - **A named constant `PART1_START`.** Tests all call `run` with an explicit start (`PLAN.md:70-71`, `PLAN.md:117-118`, `common/src/lib.rs:4`).
 - **Parse errors carry a line number.** `ParseError { line, text }` (`common/src/lib.rs:28-33`, `common/tests/part1.rs:136-140`).
-- **Three agents, three jobs.** The planner wrote `PLAN.md` and `TESTS.md`, the builder wrote code, the reviewer re-ran everything and cross-checked the answer with an independent Perl simulation that printed 3545 and [answer] (`T9`, `T11`, `T116`, `T117`).
+- **Three agents, three jobs.** The planner wrote `PLAN.md` and `TESTS.md`, the builder wrote code, the reviewer re-ran everything and cross-checked the answer with an independent Perl simulation that printed [puzzle example removed] and [answer] (`T9`, `T11`, `T116`, `T117`).
 
 ## Alternatives
 

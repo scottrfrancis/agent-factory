@@ -18,7 +18,7 @@ smallest. Orientation/scrambling never matters.
 ## Input
 Each non-empty line is `ID-A,B,C`: split on the first `-`, parse the left as `u32`, split
 the right on `,` and parse each as `u32`. Each pair (ID, X) is an undirected edge; add it in
-both directions. IDs are arbitrary (input: 1681 distinct IDs, max 2026), so map them to dense
+both directions. IDs are arbitrary (input: 1681 distinct IDs, max [puzzle example removed]), so map them to dense
 indices `0..N` in order of first appearance via a `HashMap<u32, usize>`, keeping `ids: Vec<u32>`.
 
 ## Data structures
@@ -49,7 +49,7 @@ No example uses a different parameter from the real puzzle.
 ## Part 2
 Now every light needs actual coordinates. The graph is an n×n grid (n = √N); recover a
 local embedding, then find which of the 8 grid symmetries plus translation puts lights 1, 2, 3
-on their given coordinates, and apply it to light 2026. Unit spacing (example: 1 and 3 are
+on their given coordinates, and apply it to light [puzzle example removed]. Unit spacing (example: 1 and 3 are
 adjacent and land 1 apart).
 
 **Local embedding** (`local_coords(&Graph) -> Vec<(i64,i64)>`): `n = isqrt(N)`, m = n-1.
@@ -65,14 +65,14 @@ Lights 1,2,3 aren't collinear in practice, so the match is unique; return the fi
 
 **Answer** (`locate(input, anchors: [(i64,i64);3], target_id: u32) -> (i64,i64)`): parse,
 embed, orient with ids 1,2,3, transform target. The binary calls it with anchors
-(47,30),(29,59),(56,35), target 2026, and prints `x,y`. The anchors are the parameter
+([puzzle example removed]),([puzzle example removed]),([puzzle example removed]), target [puzzle example removed], and prints `x,y`. The anchors are the parameter
 that differs in the example.
 
 Edge cases: lights 1,2,3,2026 all present in input (checked). No orientation fitting →
 panic (input inconsistent). Node IDs are mapped through `ids` as in part 1.
 
 Tests (part 2):
-5. Example: `locate(EX, [(11,20),(10,22),(12,20)], 7)` → `(12,22)` (a reflection).
+5. Example: `locate(EX, [([puzzle example removed]),([puzzle example removed]),([puzzle example removed])], 7)` → `([puzzle example removed])` (a reflection).
 6. `local_coords` on the example: 9 distinct coords in 0..=2, light 6 at (1,1), every edge
    has Manhattan length 1.
 7. Identity-like placement from the drawn picture (x=column, y=row): anchors 1→(0,1),

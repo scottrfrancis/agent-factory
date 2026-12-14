@@ -15,8 +15,8 @@ category_part2: graph search
 - Approach: followed. Part 1 expands whole layers `S0` to `S3` (`PLAN.md:12-21`); Part 2 turns the question into a closure on a graph of at most 10 000 nodes (`PLAN.md:120-141`). The code is `common/src/lib.rs:116-135` and `common/src/lib.rs:181-199`.
 - Input: followed. One regex pulls the labels out of the line (`PLAN.md:30-51`, `common/src/lib.rs:76-99`). See Unreported for the operand width.
 - Data structures: followed. The `Button` enum in a `Vec`, one `FxHashSet<u64>` per layer and one for all values seen (`PLAN.md:55-60`, `common/src/lib.rs:13-26`, `common/src/lib.rs:120-124`). Part 2 adds a `Vec` worklist (`PLAN.md:138-141`, `common/src/lib.rs:188-190`).
-- Algorithm: followed, cost included. `apply_capped` computes the ordinary effect and keeps the old value if it is above the limit (`PLAN.md:130-136`, `common/src/lib.rs:175-178`). The planned cost is 819 transitions for Part 1 and under 80 k capped applications for Part 2 (`PLAN.md:74-76`, `PLAN.md:222-223`); the binary took 0.004 s (`PLAN.md:221-222`).
-- Edge cases: followed. `Append` onto `0` replaces, `Oct` of `4096` is blocked, `Mul` and `Append` saturate (`PLAN.md:80-95`, `PLAN.md:143-146`, `common/src/lib.rs:33-35`, `common/src/lib.rs:38`).
+- Algorithm: followed, cost included. `apply_capped` computes the ordinary effect and keeps the old value if it is above the limit (`PLAN.md:130-136`, `common/src/lib.rs:175-178`). The planned cost is [puzzle example removed] transitions for Part 1 and under 80 k capped applications for Part 2 (`PLAN.md:74-76`, `PLAN.md:222-223`); the binary took 0.004 s (`PLAN.md:221-222`).
+- Edge cases: followed. `Append` onto `0` replaces, `Oct` of `[puzzle example removed]` is blocked, `Mul` and `Append` saturate (`PLAN.md:80-95`, `PLAN.md:[puzzle example removed]-146`, `common/src/lib.rs:33-35`, `common/src/lib.rs:38`).
 
 ### Planned tests
 
@@ -38,7 +38,7 @@ category_part2: graph search
 - `closure_is_closed_under_buttons`: found, passes (`PLAN.md:170`, `common/src/lib.rs:417`).
 - `unbounded_values_are_capped`: found, passes (`PLAN.md:171`, `common/src/lib.rs:432`).
 - `cross_check_unbounded_by_iteration`: found, passes (`PLAN.md:172`, `common/src/lib.rs:443`).
-- `part_one_values_still_reachable`: found, passes (`PLAN.md:173`, `common/src/lib.rs:467`).
+- `part_one_values_still_reachable`: found, passes (`PLAN.md:[puzzle example removed]`, `common/src/lib.rs:467`).
 
 ### Added tests
 
@@ -46,9 +46,9 @@ category_part2: graph search
 
 ### Departures
 
-- Reported: in Part 1 the expected set was first missing `999`, and was corrected to 22 values (`PLAN.md:183-186`).
+- Reported: in Part 1 the expected set was first missing [puzzle example removed], and was corrected to 22 values (`PLAN.md:183-186`).
 - Reported: two compile errors in the red phase were in test code, and the test `limit_for_digits` was renamed `display_limits` (`PLAN.md:210-214`, `T40`, `T41`).
-- Reported: `MAX_DISPLAY` is the literal `9_999`, pinned by a test (`PLAN.md:238-241`, `common/src/lib.rs:166`).
+- Reported: `MAX_DISPLAY` is the literal `9_[puzzle example removed]`, pinned by a test (`PLAN.md:238-241`, `common/src/lib.rs:166`).
 - Reported: `Append` saturates as well as `Mul` (`PLAN.md:241-242`, `common/src/lib.rs:34`, `T46`).
 - Reported: the stats test was removed (`PLAN.md:224-225`, `T77`).
 - Unreported: the regex takes multi-digit `A->B` operands (`common/src/lib.rs:80`), and `digit` then panics on them (`common/src/lib.rs:88`, `common/src/lib.rs:102-108`). The plan types them as `u64` (`PLAN.md:45`).
@@ -74,7 +74,7 @@ category_part2: graph search
 - One comparison, `pressed > limit`, covers all six buttons, so Part 1's `apply` is untouched (`PLAN.md:130-134`, `common/src/lib.rs:175-178`, `T16`).
 - Saturating arithmetic so that a huge factor fails the limit test instead of wrapping (`PLAN.md:134-136`, `T37`, `T46`).
 - The limit is a parameter, so one function serves the example, the two-digit screen and the real run (`PLAN.md:150-155`).
-- Part 1 stays in the library, so its answer [answer] still has a test (`PLAN.md:148`, `PLAN.md:173`).
+- Part 1 stays in the library, so its answer [answer] still has a test (`PLAN.md:148`, `PLAN.md:[puzzle example removed]`).
 - A worklist closure with no depth and no cycle detection beyond the visited set (`PLAN.md:138-141`, `common/src/lib.rs:187-199`).
 
 ## Alternatives

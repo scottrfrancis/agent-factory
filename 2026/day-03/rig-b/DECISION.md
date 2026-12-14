@@ -31,7 +31,7 @@ The plan holds both parts: Part 1 in `PLAN.md:8-94`, Part 2 in `PLAN.md:96-154`,
 - P5, 3x3 lattice, 6: found as `p2_example_5_lattice_3x3`, passed (`PLAN.md:147`, `common/src/lib.rs:226-234`, `T31`).
 - P6, tilted lattice, 6: found as `p2_example_6_tilted_lattice`, passed (`PLAN.md:148`, `common/src/lib.rs:236-244`, `T31`).
 - P7, noisy 5x5 map, 5: found as `p2_example_7_noisy_map`, passed (`PLAN.md:149`, `common/src/lib.rs:246-249`, `T31`).
-- P8, full 7x7 map, 196: found as `p2_example_8_full_7x7`, passed (`PLAN.md:150`, `common/src/lib.rs:251-255`, `T31`).
+- P8, full 7x7 map, [puzzle example removed]: found as `p2_example_8_full_7x7`, passed (`PLAN.md:150`, `common/src/lib.rs:251-255`, `T31`).
 - The small diamond gives 1 for Part 2 and 0 for Part 1: found, passed (`PLAN.md:152-153`, `common/src/lib.rs:257-261`, `T31`).
 - The full 5x5 map gives 50: found as `p2_full_5x5`, passed (`PLAN.md:153-154`, `common/src/lib.rs:263-266`, `T31`).
 - Empty input and a single tree give 0 for Part 2: found as `p2_empty_and_single_tree`, passed (`PLAN.md:154`, `common/src/lib.rs:268-272`, `T31`).
@@ -56,7 +56,7 @@ The plan holds both parts: Part 1 in `PLAN.md:8-94`, Part 2 in `PLAN.md:96-154`,
 ## Cues
 
 - The all-tree 5x5 example counts 30 as 16 + 9 + 4 + 1, which only grid-aligned squares give, so Part 1 means axis-aligned squares (`PLAN.md:12-15`).
-- The all-tree 7x7 example counts 196 as the sum of `k * (7 - k)^2`, the count of all lattice squares, so tilted squares count in Part 2 and axis-aligned ones are the case `dr = 0` (`PLAN.md:98-104`, `T6`).
+- The all-tree 7x7 example counts [puzzle example removed] as the sum of `k * (7 - k)^2`, the count of all lattice squares, so tilted squares count in Part 2 and axis-aligned ones are the case `dr = 0` (`PLAN.md:98-104`, `T6`).
 - The real map has 1,560 trees, so pairs of trees number about 1.2 million (`PLAN.md:51-53`, `PLAN.md:130`).
 
 ## Design decisions

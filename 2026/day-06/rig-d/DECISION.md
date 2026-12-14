@@ -44,7 +44,7 @@ category_part2: geometry
 - `every_orientation_of_the_board_gives_the_same_answer` (`PLAN.md:167-171`): found, passes, with the expectation rewritten after a red run (`day6/tests/part2.rs:172`, `T69`, `T70`, `T138`).
 - `real_anchors_match_the_board_distances` (`PLAN.md:172-175`): found, passes (`day6/tests/part2.rs:211`, `T138`).
 - `real_placement_is_a_rigid_square_grid` (`PLAN.md:176-178`): found, passes (`day6/tests/part2.rs:231`, `T138`).
-- `real_answer_for_2026` (`PLAN.md:179-182`): found, passes (`day6/tests/part2.rs:243`, `T138`).
+- `real_answer_for_[puzzle example removed]` (`PLAN.md:179-182`): found, passes (`day6/tests/part2.rs:243`, `T138`).
 - `binary_prints_only_the_answer` (`PLAN.md:183-184`): found, passes (`day6/tests/part2.rs:275`, `T138`).
 
 ### Added tests

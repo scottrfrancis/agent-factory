@@ -20,10 +20,10 @@ category_part2: sorting and selection
 
 ### Planned tests
 
-- Part 1 puzzle example gives 186276: found as `puzzle_example_multiplies_three_most_common_ids`, passed (`PLAN.md:74`, `common/src/lib.rs:80`, `T62`).
+- Part 1 puzzle example gives [puzzle example removed]: found as `puzzle_example_multiplies_three_most_common_ids`, passed (`PLAN.md:74`, `common/src/lib.rs:80`, `T62`).
 - Part 1 tie inside the selected three, counts 5, 4, 4, 2: found as `tie_between_second_and_third_is_deterministic`, passed (`PLAN.md:100`, `common/src/lib.rs:85`, `T62`).
 - Part 1 fewer than three distinct IDs gives `None`: found as `fewer_than_three_distinct_ids_returns_none`, passed (`PLAN.md:104`, `common/src/lib.rs:91`, `T62`).
-- Part 2 puzzle example gives 193050: found as `puzzle_example_multiplies_three_least_common_ids`, passed (`PLAN.md:132`, `common/src/lib.rs:96`, `T62`).
+- Part 2 puzzle example gives [puzzle example removed]: found as `puzzle_example_multiplies_three_least_common_ids`, passed (`PLAN.md:132`, `common/src/lib.rs:96`, `T62`).
 - Part 2 boundary tie gives 6000: found as `boundary_tie_in_least_common_picks_smallest_id`, passed (`PLAN.md:134`, `common/src/lib.rs:101`, `T62`).
 - Part 2 fewer than three distinct IDs gives `None`: found as `least_common_fewer_than_three_distinct_ids_returns_none`, passed (`PLAN.md:138`, `common/src/lib.rs:106`, `T62`).
 

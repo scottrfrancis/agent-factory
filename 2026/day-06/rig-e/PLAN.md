@@ -1,4 +1,4 @@
-# Plan — AoC 2026 Day 6, Part 1: Obscured Airfield
+# Plan — AoC [puzzle example removed] Day 6, Part 1: Obscured Airfield
 
 ```yaml
 principle: graph center of a square grid via multi-source BFS from the corners
@@ -27,7 +27,7 @@ maximum corner distance (for the real input that max is `N−1 = 40`).
   neighbours; connections are undirected but each edge is written on exactly one
   line, so edges must be added in both directions.
 - IDs are arbitrary `u32` (not contiguous, not bounded by node count — the real
-  input uses IDs up to 2026 for a 41² graph, and the example uses IDs 1–9 with
+  input uses IDs up to [puzzle example removed] for a 41² graph, and the example uses IDs 1–9 with
   some nodes, e.g. `2` and `4`, appearing only as neighbours, never as heads).
 - Parse with `str::split` / `split(',')` + `trim` + `parse::<u32>()`; no regex
   needed. Blank lines are skipped.

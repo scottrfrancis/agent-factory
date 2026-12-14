@@ -276,7 +276,7 @@ tunable parameter, the examples just use smaller maps.
 6. `p2_rotated_mix`: `..#..../....#../.#....#/...#.../#....#./..#..../....#..`
    → `6`.
 7. `p2_dense_5x5`: `#.###/.##.#/##.##/.#.#./.##.#` → `5` (part 1 counted 1).
-8. `p2_full_7x7`: seven rows of `#######` → `196`.
+8. `p2_full_7x7`: seven rows of `#######` → [puzzle example removed].
 9. `p2_degenerate`: empty input, `#.#`, a single column, an all-ground 3x3, and
    a three-tree right angle `#../.#./#..` → `0`; plus near-miss quadruples that
    must *not* be counted — the 4x5 rectangle `#...#/...../...../#...#` and the
@@ -287,7 +287,7 @@ tunable parameter, the examples just use smaller maps.
     `#####`×5 → `50`, i.e. 30 axis-aligned plus 20 tilted — the tilted count
     from the bounding-box formula `Σ_{a,b≥1, a+b≤4} m(a,b)·(5-a-b)²` with
     `m = 1` for `a = b` and `2` otherwise, the same formula that reproduces the
-    puzzle's `196` for the 7x7 block; both values are re-confirmed inside the
+    puzzle's [puzzle example removed] for the 7x7 block; both values are re-confirmed inside the
     test by the canonical-corner oracle of test 12.
 11. `p2_matches_subset_brute_force_on_random_maps`: small random maps
     (heights/widths 4–6, densities 25/50/75%) compared against an oracle that

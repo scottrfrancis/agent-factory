@@ -76,7 +76,7 @@ file contents) is used only by the binary.
      ```
 [puzzle example removed]
      ```
-   - Expected answer: `186276` (the three most common IDs are 76, 57, 43).
+   - Expected answer: [puzzle example removed] (the three most common IDs are 76, 57, 43).
 2. Tie / boundary robustness (`common::solve`): a list where the third and
    fourth counts differ but positions two and three tie, e.g. counts
    `5,4,4,2`; expected product of the tied-but-inside pair plus the top one.
@@ -110,7 +110,7 @@ entry point change.
 ### Part 2 tests
 
 1. Puzzle example (`common::solve_least_common`): the same example list as
-   part 1; expected `Some(193050)` (the three least common IDs are 45, 78, 55).
+   part 1; expected `Some([puzzle example removed])` (the three least common IDs are 45, 78, 55).
 2. Boundary tie at the third least-common slot (`common::solve_least_common`):
    input `10\n20\n30\n30\n40\n40\n` has counts 1, 1, 2, 2, so the least three
    are 10, 20 and the smaller of the count-2 IDs, 30; expected `Some(6000)`.
@@ -129,7 +129,7 @@ prepended to `PATH`; crates vendored into `/work/vendor`, with
 
 - `cargo test` — red run (stub returning `None`): 1 passed, 2 failed, as expected.
 - `cargo test` after implementation: 3 passed, 0 failed; the three tests are the
-  puzzle example (`Some(186276)`), the tie case (`Some(6000)`) and the
+  puzzle example (`Some([puzzle example removed])`), the tie case (`Some(6000)`) and the
   fewer-than-three-distinct-IDs case (`None`). Whole run finished in ~0.00s of
   test time (compilation dominated, well under a second).
 - `cargo run --release` with `input.txt` copied into the working directory:
@@ -150,7 +150,7 @@ Part 1 answer: **[answer]**.
   the fewer-than-three-distinct-IDs test passes against the stub, so only the
   two example/boundary tests are meaningful red.
 - `cargo test` after implementation: 6 passed, 0 failed — the three part 1 tests
-  plus the part 2 example (`Some(193050)`), the boundary-tie case (`Some(6000)`)
+  plus the part 2 example (`Some([puzzle example removed])`), the boundary-tie case (`Some(6000)`)
   and the fewer-than-three-distinct-IDs case (`None`). Test time ~0.00s.
 - `cargo run --release`: printed `[answer]` and nothing else. Compile+run
   measured 0.355s real.

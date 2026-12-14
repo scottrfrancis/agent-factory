@@ -29,7 +29,7 @@ What decides between them is the question. The task needs one output for one inp
 flowchart LR
   I["input.txt: about 170 lines"] --> P["parse each line into op and optional guard"]
   P --> V["Vec of instructions, in file order"]
-  S["start value 2026"] --> F["fold: guard true? apply op, else skip"]
+  S["start value [puzzle example removed]"] --> F["fold: guard true? apply op, else skip"]
   V --> F
   F --> A["print final register: [answer]"]
 ```
@@ -76,9 +76,9 @@ The same principle appears in other chapters under the same category. [Day 2](da
 
 ### How the puzzle poses it
 
-The puzzle gives the register a name, the accumulator, and a seed, the item number 2026. The program is the input. All five plans read it as a pure interpreter (`../rigs/rig-a/day-11/PLAN.md:11-17`, `../rigs/rig-b/day-11/PLAN.md:10-17`, `../rigs/rig-d/day-11/PLAN.md:3-7`, `../rigs/rig-e/day-11/PLAN.md:8-16`, `../rigs/rig-f/day-11/PLAN.md:10-18`).
+The puzzle gives the register a name, the accumulator, and a seed, the item number [puzzle example removed]. The program is the input. All five plans read it as a pure interpreter (`../rigs/rig-a/day-11/PLAN.md:11-17`, `../rigs/rig-b/day-11/PLAN.md:10-17`, `../rigs/rig-d/day-11/PLAN.md:3-7`, `../rigs/rig-e/day-11/PLAN.md:8-16`, `../rigs/rig-f/day-11/PLAN.md:10-18`).
 
-- The text's worked 12-line program has a known result, 3545, and every rig made it a test (`../rigs/rig-a/day-11/common/src/lib.rs:122`, `../rigs/rig-b/day-11/common/tests/part1.rs:23-25`, `../rigs/rig-d/day-11/tests/day11.rs:192-196`, `../rigs/rig-e/day-11/common/tests/common_tests.rs:19-24`, `../rigs/rig-f/day-11/common/tests/interpreter.rs:18-21`).
+- The text's worked 12-line program has a known result, [puzzle example removed], and every rig made it a test (`../rigs/rig-a/day-11/common/src/lib.rs:122`, `../rigs/rig-b/day-11/common/tests/part1.rs:23-25`, `../rigs/rig-d/day-11/tests/day11.rs:192-196`, `../rigs/rig-e/day-11/common/tests/common_tests.rs:19-24`, `../rigs/rig-f/day-11/common/tests/interpreter.rs:18-21`).
 - The example uses the same item number as the real run, so the binary itself can run the example. Three rigs still have a binary-level test for that (`../rigs/rig-b/day-11/day11/tests/cli.rs:32-37`, `../rigs/rig-e/day-11/day11/tests/binary_tests.rs:40-50`, `../rigs/rig-f/day-11/day11/tests/binary.rs:39-49`); rig-a had one, removed in Part 2 (`../rigs/rig-a/day-11/PLAN.md:104-106`).
 - The text's two small illustrations, 11 to 8 to 85 and a guarded add that fires once and is then blocked, became the single-instruction tests (`../rigs/rig-a/day-11/common/src/lib.rs:123-129`, `../rigs/rig-b/day-11/common/tests/part1.rs:29-58`, `../rigs/rig-d/day-11/PLAN.md:26-28`).
 - The real input has 170 lines in six shapes, counted 43, 43, 35, 23, 15 and 11 by rig-d (`../rigs/rig-d/day-11/PLAN.md:33-35`).
@@ -169,7 +169,7 @@ The five designs are the same algorithm. They split at five small decisions, and
 
 **3. How a line is read.** Rigs a, b and d split on the guard separator and then test a prefix and suffix. Rigs e and f split on whitespace and walk the tokens. Rig-e planned the first and built the second while implementing, because it judged the token form "clean and robust", and then reported no departure (`../rigs/rig-e/day-11/TRANSCRIPT.md` T15, T42, `../rigs/rig-e/day-11/PLAN.md:91-92`). Rig-d's parser is the strictest: it rejects a second `if acc`, an empty number and embedded spaces (`../rigs/rig-d/day-11/src/lib.rs:115-158`). All parse the real input, so correctness is the same; the difference shows only on malformed lines, and each rig has a test that a malformed line fails.
 
-**4. How the answer was checked.** The worked example, 3545, was the oracle for every rig. Three rigs added an independent second implementation of the real run: Perl in rig-b's review, Node in rig-d and in rig-f (`../rigs/rig-b/day-11/TRANSCRIPT.md` T117, `../rigs/rig-d/day-11/TRANSCRIPT.md` T37, `../rigs/rig-f/day-11/TRANSCRIPT.md` T47). Rigs a and e did not (`../rigs/rig-a/day-11/PLAN.md:99-100`, `../rigs/rig-e/day-11/PLAN.md:84-92`). All five agree on [answer]. The extra check bought confidence, not a different answer, and it cost tokens and time: rig-a's run, with none, used 54,841 tokens and 57.0 s, and rig-d's, with a hand trace, a Node script and a clippy hunt, used 298.1 s.
+**4. How the answer was checked.** The worked example, [puzzle example removed], was the oracle for every rig. Three rigs added an independent second implementation of the real run: Perl in rig-b's review, Node in rig-d and in rig-f (`../rigs/rig-b/day-11/TRANSCRIPT.md` T117, `../rigs/rig-d/day-11/TRANSCRIPT.md` T37, `../rigs/rig-f/day-11/TRANSCRIPT.md` T47). Rigs a and e did not (`../rigs/rig-a/day-11/PLAN.md:99-[puzzle example removed]`, `../rigs/rig-e/day-11/PLAN.md:84-92`). All five agree on [answer]. The extra check bought confidence, not a different answer, and it cost tokens and time: rig-a's run, with none, used 54,841 tokens and 57.0 s, and rig-d's, with a hand trace, a Node script and a clippy hunt, used 298.1 s.
 
 **5. Who did the work.** Rig-b alone split the run into a planner, a builder and a reviewer on different models (`../records/day-11-part-1-i372-rig-b-r1.jsonl`). The reviewer re-ran the build and wrote `verdict: pass` (`../rigs/rig-b/day-11/TRANSCRIPT.md` T136). That structure is a harness setting, not a model choice, and it is the main reason rig-b's total of 662,830 tokens is twelve times rig-a's, for the same algorithm and the same answer. Rig-b's added value is visible in its record: the most thorough departure list, with four items reported in its self-test (`../rigs/rig-b/day-11/DECISION.md`).
 

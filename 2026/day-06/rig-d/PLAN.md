@@ -5,20 +5,20 @@ principle_part2: "similarity fit from three anchors (rotation/reflection + unifo
 category_part2: "geometry"
 ---
 
-# PLAN - Advent of Code 2026 Day 6 (Obscured Airfield)
+# PLAN - Advent of Code [puzzle example removed] Day 6 (Obscured Airfield)
 
 Part 1: the id of the light exactly in the middle of the grid.
-Part 2: the coordinates of light 2026 after the grid is flipped/rotated so that lights
+Part 2: the coordinates of light [puzzle example removed] after the grid is flipped/rotated so that lights
 1, 2, 3 land on given plane coordinates.
 
 ## Approach
 
 The manual is a list of lines `ID-a,b,c`: light `ID` is wired to lights a,b,c. Wires are
-undirected (`1-2` == `2-1`), a light may only ever appear on the right-hand side of other
+undirected ([puzzle example removed] == [puzzle example removed]), a light may only ever appear on the right-hand side of other
 lines, and not every light heads a line. The lights are the cells of a **large square
 grid**, wired only to the orthogonally adjacent cells (no diagonals, no wrap), and the
 manual hides the geometry. Statement example (3x3, ids 1..9, middle shown as 6) -> 6.
-Real input: 1577 lines, 1681 distinct ids, ids up to 2026 -> 1681 = 41^2, so a 41x41 grid
+Real input: 1577 lines, 1681 distinct ids, ids up to [puzzle example removed] -> 1681 = 41^2, so a 41x41 grid
 with a unique middle cell. Wires must number 2*41*40 = 3280. Everything below is integer
 arithmetic; no floating point touches the answer.
 
@@ -49,7 +49,7 @@ arithmetic; no floating point touches the answer.
 ## Input
 
 `src`-free plain text, one line per heading light: `ID,n1,n2,...` with `ID` and every `n`
-a positive integer (real input: ids 1..2026, not contiguous, 1681 of them). Parsing:
+a positive integer (real input: ids 1..[puzzle example removed], not contiguous, 1681 of them). Parsing:
 trim each line, skip empty ones, split once on the first `-`, parse the head id, split the
 tail on `,` and parse each token; whitespace around tokens is tolerated.
 Types: `parse_input -> common::Graph { ids: Vec<usize>, lookup: HashMap<usize,usize>,
@@ -134,26 +134,26 @@ Part 1 (already built; kept green):
   and the answer is 40 steps from all four corners and unique with that property.
 
 Part 2:
-- `example_light_7_lands_on_12_22`: statement manual, anchors `1 -> (11,20)`,
-  `2 -> (10,22)`, `3 -> (12,20)`, target 7 -> `Point { x: 12, y: 22 }` (the example uses
+- `example_light_7_lands_on_12_22`: statement manual, anchors `1 -> ([puzzle example removed])`,
+  `2 -> ([puzzle example removed])`, `3 -> ([puzzle example removed])`, target 7 -> `Point { x: 12, y: 22 }` (the example uses
   much smaller coordinates than the real puzzle, so it goes through
   `solve_part2(input, anchors, target)`, which takes both parameters; the binary uses the
-  puzzle's own anchors and target 2026).
+  puzzle's own anchors and target [puzzle example removed]).
 - `example_placement_is_rigid_and_every_light_lands`: same manual and anchors -> the whole
   placement, which is `plane(row, col) = (row + 10, col + 20)` once the anchors are
-  applied: 1 (11,20), 2 (10,22), 3 (12,20), 4 (10,20), 9 (10,21), 6 (11,21), 5 (11,22),
-  8 (12,21), 7 (12,22), and squared wire length 1.
+  applied: 1 ([puzzle example removed]), 2 ([puzzle example removed]), 3 ([puzzle example removed]), 4 (10,20), 9 (10,21), 6 (11,21), 5 (11,22),
+  8 (12,21), 7 ([puzzle example removed]), and squared wire length 1.
 - `example_rejects_perturbed_anchor`: the same manual with `3 -> (12,21)` instead of
-  (12,20) has no flip/rotation/scaling solution (`try_solve_part2` -> None), because light
+  ([puzzle example removed]) has no flip/rotation/scaling solution (`try_solve_part2` -> None), because light
   1 would sit sqrt(2) from light 3 while the board puts them one wire apart, and sqrt(5)
   from light 2, which is right - so one anchor coordinate out of line is refused rather
-  than quietly shearing the grid; the untouched anchors still give 7 -> (12,22).
+  than quietly shearing the grid; the untouched anchors still give 7 -> ([puzzle example removed]).
 - `similarity_fit_recovers_scale_and_axes`: hand-computed exact fit for slots
-  (0,0), (1,0), (0,2) mapped to (11,20), (10,20), (11,22): `m == [-2, 0, 0, 2]`,
-  `den == 2`, `sq == 4`, spacing squared 1, and applying it gives (0,0) -> (11,20),
+  (0,0), (1,0), (0,2) mapped to ([puzzle example removed]), (10,20), (11,22): `m == [-2, 0, 0, 2]`,
+  `den == 2`, `sq == 4`, spacing squared 1, and applying it gives (0,0) -> ([puzzle example removed]),
   (1,0) -> (10,20), (0,1) -> (11,21), (3,1) -> (8,21).
 - `similarity_fit_rejects_non_similar_anchors`: slots (0,0), (1,0), (0,1) mapped to
-  (11,20), (10,20), (11,22) would need `e_row -> (-1,0)` and `e_col -> (0,2)` - a shear -
+  ([puzzle example removed]), (10,20), (11,22) would need `e_row -> (-1,0)` and `e_col -> (0,2)` - a shear -
   so `fit_similarity` returns None.
 - `collinear_anchors_are_rejected`: three anchors in one board row give `den == 0` and are
   refused.
@@ -169,14 +169,14 @@ Part 2:
   three anchors really do pin the orientation), and pre-turning the recovered board by any
   of the eight symmetries before re-fitting still yields the very same plane point for the
   target light.
-- `real_anchors_match_the_board_distances`: with the puzzle's anchors (1 -> 47,30;
-  2 -> 29,59; 3 -> 56,35) the squared board distances from light 1 to lights 2 and 3 are
+- `real_anchors_match_the_board_distances`: with the puzzle's anchors (1 -> [puzzle example removed];
+  2 -> [puzzle example removed]; 3 -> [puzzle example removed]) the squared board distances from light 1 to lights 2 and 3 are
   1165 and 106, equal to the squared plane distances, so the wire spacing is exactly one
   coordinate unit; exactly one orientation agrees.
 - `real_placement_is_a_rigid_square_grid`: the real placement puts 1, 2, 3 exactly on the
   puzzle's coordinates, keeps all 1681 points distinct, gives all 3280 wires the same
   non-zero squared length 1, and has perpendicular wires at every light.
-- `real_answer_for_2026`: `solve_part2` equals the `placement` lookup of light 2026, equals
+- `real_answer_for_[puzzle example removed]`: `solve_part2` equals the `placement` lookup of light [puzzle example removed], equals
   the answer reached by an independent route with no matrix solve (the single agreeing
   orientation plus unit spacing from light 1's known point), and lies inside the placed
   board, whose span is 40 in both axes.
@@ -188,8 +188,8 @@ Part 2:
 What changes in the design. Part 1's `embed` recovers a (row, col) slot for every light,
 but only up to the **eight symmetries of the square**: which corner it starts from, which
 axis becomes rows, and whether the board is mirrored are all arbitrary. The puzzle removes
-that freedom by demanding that light 1 sit at `47,30`, light 2 at `29,59` and light 3 at
-`56,35` after "flipping and rotating the grid appropriately", which is exactly a plane
+that freedom by demanding that light 1 sit at [puzzle example removed], light 2 at [puzzle example removed] and light 3 at
+[puzzle example removed] after "flipping and rotating the grid appropriately", which is exactly a plane
 **similarity**: `p = L * a + t` with `L = s * O`, `s > 0` the wire spacing, `O` one of the
 eight signed permutation matrices (the dihedral group D4) and `t` a translation. Nothing
 new has to be discovered about the graph - the same slots are reused, and part 2 is a
@@ -245,7 +245,7 @@ closed-form solve plus verification.
 Coordinate convention: the anchors arrive as ordered pairs and the answer is printed as an
 ordered pair in the same order, so the fit absorbs whatever the pair means (row/column
 versus x/y) - the D4 freedom of the embedding is a superset of that ambiguity, and in the
-statement's example both readings print `12,22`.
+statement's example both readings print [puzzle example removed].
 
 New API: `Point`, `Anchors` (with `Anchors::build`), `Similarity` (with `apply`,
 `try_apply`, `wire_length_sq`), `fit_similarity`, `place_all`, `verify_placement`,
@@ -261,7 +261,7 @@ one binary plus the integration tests and `input.txt`).
 
 ## Self-test
 
-Ran on the real manual (1577 lines, 1681 lights, ids up to 2026).
+Ran on the real manual (1577 lines, 1681 lights, ids up to [puzzle example removed]).
 
 * `cargo build --release` (after `touch`-ing both crates): rebuilt `common` and `day6`,
   **no warnings, no errors**.
@@ -269,7 +269,7 @@ Ran on the real manual (1577 lines, 1681 lights, ids up to 2026).
   -> 6, example embedding, synthetic 3/5/7/11 grids, shifted ids, non-square rejection,
   real manual 41x41 with both methods agreeing, part 1 answer equidistant from the corners),
   `part1_units` 6 (parsing, whitespace, BFS metric, corner signature, `grid_side` round
-  trip, plain-integer printing), `part2` 12 (example -> `12,22`, full example placement,
+  trip, plain-integer printing), `part2` 12 (example -> [puzzle example removed], full example placement,
   perturbed anchor rejected, hand-computed fit, shear rejected, collinear anchors rejected,
   5x5/7x7 x scales {1,2,3} x 8 orientations round trip, orientation independence, real
   anchor distances 1165/106 with one agreeing orientation, real rigid placement, real answer
@@ -287,7 +287,7 @@ Ran on the real manual (1577 lines, 1681 lights, ids up to 2026).
   statement manual run against the puzzle's real anchors fits no orientation and exits 1
   with `error: part 2 is not solvable ...` instead of a panic trace.
 
-**Part 2 answer: `[answer]`** (light 2026), printed alone by `cargo run --release`.
+**Part 2 answer: `[answer]`** (light [puzzle example removed]), printed alone by `cargo run --release`.
 
 Departures from the plan:
 
@@ -319,4 +319,4 @@ Departures from the plan:
 7. The example's expected plane points in the plan's test list were guesses; they are now
    the derived ones for `plane(row, col) = (row + 10, col + 20)`: light 4 (10,20),
    light 9 (10,21), light 5 (11,22), light 8 (12,21) - consistent with the puzzle's own
-   statement that light 7 lands on (12,22).
+   statement that light 7 lands on ([puzzle example removed]).

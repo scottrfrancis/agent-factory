@@ -39,7 +39,7 @@ flowchart LR
 
 ### How the puzzle poses it
 
-The input is a flat list of container IDs, one integer per line. The question asks for the three IDs that occur most often, multiplied together. There is no order, no adjacency and no window: only frequency matters. The puzzle's own example has 21 lines whose top three, in order of count, are 57, 43 and 76, and the product is 186276 (`rigs/rig-a/day-01/PLAN.md:30`).
+The input is a flat list of container IDs, one integer per line. The question asks for the three IDs that occur most often, multiplied together. There is no order, no adjacency and no window: only frequency matters. The puzzle's own example has 21 lines whose top three, in order of count, are 57, 43 and 76, and the product is [puzzle example removed] (`rigs/rig-a/day-01/PLAN.md:30`).
 
 The real input has 1990 lines and 500 distinct IDs, all of three digits (`rigs/rig-b/day-01/PLAN.md:19`). The top counts are 7, 6, 6 and then 5 (`rigs/rig-a/day-01/PLAN.md:26`). The third place strictly beats the fourth, so the set of three IDs is forced, whichever tie rule is used. Every rig checked this in the shell and found 908 × 812 × 447 = [answer].
 
@@ -207,7 +207,7 @@ flowchart LR
 
 ### How the puzzle poses it
 
-The second part asks for the same product of three IDs, but of the three that occur least often. The input is unchanged: 1990 lines and 500 distinct IDs (`rigs/rig-b/day-01/PLAN.md:21`). On the worked example, the three rarest are 55 (once), 45 (twice) and 78 (three times), and their product is 193050 (`rigs/rig-a/day-01/PLAN.md:43`).
+The second part asks for the same product of three IDs, but of the three that occur least often. The input is unchanged: 1990 lines and 500 distinct IDs (`rigs/rig-b/day-01/PLAN.md:21`). On the worked example, the three rarest are 55 (once), 45 (twice) and 78 (three times), and their product is [puzzle example removed] (`rigs/rig-a/day-01/PLAN.md:43`).
 
 On the real input the histogram of counts is 1:2 IDs, 2:1 ID, 3:166, 4:171, 5:157, 6:2 and 7:1 (`rigs/rig-c/day-01/PLAN.md:133`). The two IDs seen once are 640 and 741, and the one seen twice is 335. The third place has count 2, which is unique, and the next count is 3, so the set of three IDs is forced and every tie rule gives 640 × 741 × 335 = [answer] (`rigs/rig-a/day-01/PLAN.md:41`, `rigs/rig-d/day-01/PLAN.md:185`). The tie that does occur, 640 against 741 at count 1, lies inside the selection and changes only the order in which they are listed.
 

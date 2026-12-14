@@ -70,7 +70,7 @@ example and the real run use the same code path); the binary calls it with
 
 1. **Puzzle example** (primary): the 21-line list from the puzzle
    (`57,57,55,57,76,78,57,45,43,78,43,76,43,78,57,45,57,76,43,43,76`)
-   gives top-three IDs 76 (×4), 57 (×6), 43 (×5) and product **186276**.
+   gives top-three IDs 76 (×4), 57 (×6), 43 (×5) and product **[puzzle example removed]**.
    Tested via `top_k_product(&ids, 3)`.
 2. **Tie-break determinism**: `[10, 10, 20, 20, 30]` with `k = 2` — IDs 10
    and 20 tie at the top-2 boundary with count 2 each; the deterministic
@@ -82,7 +82,7 @@ example and the real run use the same code path); the binary calls it with
 4. **Parsing**: input string with blank lines, trailing newline and leading
    spaces parses to exactly the intended `Vec<u64>`.
 5. **End-to-end** on the assembled list from case 1 via `parse_ids` +
-   `top_k_product`, again expecting **186276**.
+   `top_k_product`, again expecting **[puzzle example removed]**.
 
 ## Self-test
 
@@ -120,7 +120,7 @@ example and the real run use the same code path); the binary calls it with
 ## Part 2
 
 Part 2 asks for the product of the **three least common** IDs in the same
-list (example: IDs 45 ×2, 78 ×3, 55 ×1 → 45×78×55 = **193050**). The design
+list (example: IDs 45 ×2, 78 ×3, 55 ×1 → 45×78×55 = **[puzzle example removed]**). The design
 changes only in ranking direction: the same frequency map is sorted by
 count **ascending** (ties broken by ascending ID for determinism) and the
 first `k = 3` IDs are multiplied. Parsing, data structures and complexity
@@ -137,7 +137,7 @@ fewer than `k` distinct IDs multiplies all distinct IDs; empty input gives
 Tests (written red-first, before the implementation):
 
 1. **Puzzle example**: the same 21-line list — least-three IDs 55 (×1),
-   45 (×2), 78 (×3) — gives **193050** via `bottom_k_product(&ids, 3)`.
+   45 (×2), 78 (×3) — gives **[puzzle example removed]** via `bottom_k_product(&ids, 3)`.
 2. **Tie-break determinism**: `[10, 20, 30]` all at count 1 with `k = 2`
    → lowest IDs win → product **200**; and an ascending-version of part
    1's case: `bottom_k_product(&[10, 20, 20, 30, 30], 2)` → 10 (×1) then

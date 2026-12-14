@@ -8,10 +8,10 @@ category_part2: graph search
 # Day 5 part 1: Rhythmic Factory
 
 ## Approach
-Each screen value is a state, and each button is an edge from one state to another. Starting from `{0}`, expand the frontier level by level, three times. Each level applies every button to every value in the current frontier. Keep a set of every value seen at depth 0 to 3, and the answer is the sum of that set. There are only 9 buttons and 3 presses, so at most 1 + 9 + 81 + 729 states exist and brute force is trivial.
+Each screen value is a state, and each button is an edge from one state to another. Starting from `{0}`, expand the frontier level by level, three times. Each level applies every button to every value in the current frontier. Keep a set of every value seen at depth 0 to 3, and the answer is the sum of that set. There are only 9 buttons and 3 presses, so at most 1 + 9 + 81 + [puzzle example removed] states exist and brute force is trivial.
 
 ## Input
-One line of whitespace-separated tokens like `[3]`, `[*8]`, `[/2]`, `[1->9]`, `[oct]` and `[bksp]`. Strip the brackets, then parse each token into `enum Button { Append(String), Mul(u128), Div(u128), Replace(String, String), Oct, Bksp }`. The digits of `Append` and `Replace` stay as strings, because they act on the decimal text.
+One line of whitespace-separated tokens like [puzzle example removed], `[*8]`, `[/2]`, `[1->9]`, `[oct]` and `[bksp]`. Strip the brackets, then parse each token into `enum Button { Append(String), Mul(u128), Div(u128), Replace(String, String), Oct, Bksp }`. The digits of `Append` and `Replace` stay as strings, because they act on the decimal text.
 
 ## Data structures
 - `Vec<Button>` holds the buttons.
@@ -35,7 +35,7 @@ Cost: about 820 applications, so it runs instantly.
 
 ## Edge cases
 - `Append` on 0 replaces the value instead of appending.
-- `Replace` on 0 works on the text `"0"`, so `[0->8]` turns 0 into 8.
+- `Replace` on 0 works on the text `"0"`, so [puzzle example removed] turns 0 into 8.
 - `Replace` can create leading zeros (for example, `10` with `[1->0]` gives `00`); parsing the result as a number handles this.
 - `Bksp` on 0 or on one digit gives 0.
 - `Mul` on 0 stays 0.
@@ -44,13 +44,13 @@ Cost: about 820 applications, so it runs instantly.
 ## Tests
 `reachable_sum(buttons, presses)` takes the number of presses as a parameter. The real puzzle and the example both use 3.
 
-1. Example: `[9] [*9] [/2] [1->9] [oct] [bksp]` with 3 presses gives **4268**.
+1. Example: [puzzle example removed] with 3 presses gives **[puzzle example removed]**.
 2. Unit examples for `apply`:
-   - `[3]` on 0 gives 3, and on 3 gives 33.
-   - `[*11]` on 0 gives 0, and on 123 gives 1353.
-   - `[/7]` on 118 gives 16, and on 16 gives 2.
-   - `[1->8]` on 101 gives 808, and `[0->8]` on 0 gives 8.
-   - `[oct]` on 123 gives 173, and on 173 gives 255.
+   - [puzzle example removed] on 0 gives 3, and on 3 gives 33.
+   - [puzzle example removed] on 0 gives 0, and on [puzzle example removed] gives [puzzle example removed].
+   - [puzzle example removed] on [puzzle example removed] gives 16, and on 16 gives 2.
+   - [puzzle example removed] on [puzzle example removed] gives [puzzle example removed], and [puzzle example removed] on 0 gives 8.
+   - `[oct]` on [puzzle example removed] gives [puzzle example removed], and on [puzzle example removed] gives [puzzle example removed].
    - `[bksp]` on 26 gives 2, on 2 gives 0, and on 0 gives 0.
 3. With 0 presses, `reachable_sum` gives 0.
 
@@ -61,14 +61,14 @@ The press limit goes away, and the screen is capped at four digits: a press whos
 - New function `reachable_sum_capped(buttons, max) -> u128`: a `Vec<bool>` of size `max + 1` marks the seen values, with a stack seeded with 0. Pop a value, apply every button with the cap, and push any unseen result. Return the sum of the seen indices. Cost: at most 10,000 states x 9 buttons, which is instant.
 - The binary calls `reachable_sum_capped(&buttons, 9999)`.
 - Edge cases: a no-op press maps a value to itself, which is harmless. Results with leading zeros from `Replace` parse as smaller numbers, and the cap applies to the numeric value.
-- Tests: the example `[9] [*9] [/2] [1->9] [oct] [bksp]` with max 9999 gives **35332647**. `apply_capped` on `[*2]` with max 9999: 4096 gives 8192, and 8192 gives 8192.
+- Tests: the example [puzzle example removed] with max 9999 gives **[puzzle example removed]**. `apply_capped` on [puzzle example removed] with max 9999: [puzzle example removed] gives [puzzle example removed], and [puzzle example removed] gives [puzzle example removed].
 
 ## Self-test (part 1)
-- `cargo test --offline`: 3 tests in `common` passed (the example gives 4268, the `apply` button examples, and 0 presses). The tests failed first against `todo!()` stubs, then passed.
+- `cargo test --offline`: 3 tests in `common` passed (the example gives [puzzle example removed], the `apply` button examples, and 0 presses). The tests failed first against `todo!()` stubs, then passed.
 - `cargo run --release --offline -q` run in `/work`, where `input.txt` is a copy of `/puzzle/input.txt`: it printed `[answer]` and nothing else, in about 0.36 s wall time including cargo's startup.
 - Departures from the plan: none. Only `std` was needed, and no vendored crates are used.
 
 ## Self-test (part 2)
-- `cargo test --offline`: 5 tests in `common` passed, including the new `part2_example` (35332647) and `capped_mul`. Both new tests failed first against `todo!()` stubs, then passed.
+- `cargo test --offline`: 5 tests in `common` passed, including the new `part2_example` ([puzzle example removed]) and `capped_mul`. Both new tests failed first against `todo!()` stubs, then passed.
 - `cargo run --release --offline -q` in `/work` with `input.txt` copied from `/puzzle/input.txt` printed `[answer]` and nothing else, in about 0.37 s wall time including the build check.
 - Departures from the plan: none. The flood fill uses a DFS stack instead of a BFS queue, which gives the same reachable set.

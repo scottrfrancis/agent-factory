@@ -20,7 +20,7 @@ category_part2: sorting and selection
 
 ### Planned tests
 
-- Part 1 puzzle example gives 186276: found as `puzzle_example_product_is_186276`, passed (`PLAN.md:88`, `common/src/lib.rs:93`, `T47`).
+- Part 1 puzzle example gives [puzzle example removed]: found as `puzzle_example_product_is_[puzzle example removed]`, passed (`PLAN.md:88`, `common/src/lib.rs:93`, `T47`).
 - Counting on the example, six entries: found as `counts_every_id_in_the_example`, passed (`PLAN.md:95`, `common/src/lib.rs:98`, `T47`).
 - Ordering `[57, 43, 76]`: found as `top_ids_sorted_by_count_descending`, passed (`PLAN.md:98`, `common/src/lib.rs:107`, `T47`).
 - Tie-break `[9, 5, 7]`: found as `ties_are_broken_by_larger_id_first`, passed (`PLAN.md:99`, `common/src/lib.rs:112`, `T47`).
@@ -29,7 +29,7 @@ category_part2: sorting and selection
 - Single repeated ID: found as `single_repeated_id`, passed (`PLAN.md:103`, `common/src/lib.rs:130`, `T47`).
 - Parsing with a blank line and a trailing newline: found as `parses_one_id_per_line_tolerating_blank_and_trailing_newlines`, passed (`PLAN.md:104`, `common/src/lib.rs:135`, `T47`).
 - Real input through the binary: found as `prints_only_the_answer_for_the_puzzle_input`, which now pins the Part 2 value, passed (`PLAN.md:106`, `PLAN.md:109`, `day01/tests/cli.rs:7`, `T44`).
-- Part 2 puzzle example gives 193050: found as `puzzle_example_product_of_rarest_is_193050`, passed (`PLAN.md:142`, `common/src/lib.rs:149`, `T47`).
+- Part 2 puzzle example gives [puzzle example removed]: found as `puzzle_example_product_of_rarest_is_[puzzle example removed]`, passed (`PLAN.md:142`, `common/src/lib.rs:149`, `T47`).
 - Selection order `[55, 45, 78]`: found as `bottom_ids_sorted_by_count_ascending`, passed (`PLAN.md:149`, `common/src/lib.rs:154`, `T47`).
 - Tie-break `[7, 9, 5]`: found as `bottom_ties_are_broken_by_larger_id_first`, passed (`PLAN.md:151`, `common/src/lib.rs:159`, `T47`).
 - Smaller `k`, 55 and 2475: found as `bottom_smaller_k_uses_the_rarest_k_ids`, passed (`PLAN.md:153`, `common/src/lib.rs:165`, `T47`).

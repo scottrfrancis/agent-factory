@@ -12,10 +12,10 @@ category_part2: graph search
 
 ### Sections
 
-- Approach: followed. Values are nodes and presses are edges, expanded level by level against a global visited set (`PLAN.md:12-24`); Part 2 replaces the depth bound with a worklist fixpoint (`PLAN.md:147-157`). The code is `common/src/lib.rs:90-111` and `common/src/lib.rs:119-137`.
+- Approach: followed. Values are nodes and presses are edges, expanded level by level against a global visited set (`PLAN.md:12-24`); Part 2 replaces the depth bound with a worklist fixpoint (`PLAN.md:147-157`). The code is `common/src/lib.rs:90-111` and `common/src/lib.rs:[puzzle example removed]-137`.
 - Input: followed. The plan scans every `[...]` group and classifies the inside (`PLAN.md:34-52`); the code is `common/src/lib.rs:145-198`. The plan says "balanced" groups, but the scanner does not nest: a new `[` resets the token (`common/src/lib.rs:149-150`). See Unreported.
 - Data structures: followed. `Vec<Button>`, a `Vec<u64>` frontier, a `HashSet<u64>` seen and a sorted result (`PLAN.md:56-61`, `common/src/lib.rs:31`, `common/src/lib.rs:91-93`, `common/src/lib.rs:108-110`). Part 2 uses a `pending` stack beside `seen` (`PLAN.md:150-151`, `common/src/lib.rs:122-124`).
-- Algorithm: followed, cost included. `display_after` builds the digit string, `press` reads it back and `press_capped` compares its length with the cap (`PLAN.md:164-171`, `common/src/lib.rs:46-87`). The planned cost is 819 presses for Part 1 and 9·10^4 for Part 2 (`PLAN.md:85-86`, `PLAN.md:186-189`); the binary took about 7 ms (`PLAN.md:285`, `T60`).
+- Algorithm: followed, cost included. `display_after` builds the digit string, `press` reads it back and `press_capped` compares its length with the cap (`PLAN.md:164-171`, `common/src/lib.rs:46-87`). The planned cost is [puzzle example removed] presses for Part 1 and 9·10^4 for Part 2 (`PLAN.md:85-86`, `PLAN.md:186-189`); the binary took about 7 ms (`PLAN.md:285`, `T60`).
 - Edge cases: followed. A no-op press is absorbed by `seen`, and `oct` on `9999` is blocked while `1024` is not (`PLAN.md:193-197`, `common/src/lib.rs:127-131`, `common/tests/microwave.rs:153-156`).
 
 ### Planned tests
@@ -24,7 +24,7 @@ category_part2: graph search
 - P1 test 2 `puzzle_example_set`: found, passes (`PLAN.md:114-115`, `common/tests/microwave.rs:13`).
 - P1 test 3 `append_only`: found, passes (`PLAN.md:116`, `common/tests/microwave.rs:24`).
 - P1 test 4 `at_most_n_not_exactly_n`: found, passes, with the row `[9] [2]` (`PLAN.md:117-118`, `common/tests/microwave.rs:29`).
-- P1 test 5 per-button semantics: found as `per_button_semantics`, passes (`PLAN.md:119-121`, `common/tests/microwave.rs:36`).
+- P1 test 5 per-button semantics: found as `per_button_semantics`, passes (`PLAN.md:[puzzle example removed]-[puzzle example removed]`, `common/tests/microwave.rs:36`).
 - P1 test 6 `parses_real_input`: found, passes (`PLAN.md:122-123`, `common/tests/microwave.rs:67`).
 - P1 test 7 `real_input_smoke`: found, passes (`PLAN.md:124-125`, `common/tests/microwave.rs:92`).
 - P1 test 8 `brute_force_sequences_agree`: found, passes (`PLAN.md:126-128`, `common/tests/microwave.rs:106`).
@@ -68,7 +68,7 @@ category_part2: graph search
 
 - The screen is one integer and each button is a pure function of it, so the reachable set is a graph ball (`PLAN.md:12-16`).
 - Part 2 caps the screen at four digits, so the graph has at most `10^4` nodes and the depth bound is replaced by a closure (`PLAN.md:139-143`, `T6`).
-- The example's 35332647 is the check on how the cap is read (`T9`, `T24`).
+- The example's [puzzle example removed] is the check on how the cap is read (`T9`, `T24`).
 
 ## Design decisions
 

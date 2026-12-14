@@ -62,10 +62,10 @@ puzzle; the start is always red, so there is no extra parameter to thread).
 
 Puzzle examples first, via `solve`:
 
-1. `obbvb` → `16`
-2. `roygbv` → `11`
-3. `vbgyor` → `30`
-4. `vvvvvv` → `35`
+1. [puzzle example removed] → `16`
+2. [puzzle example removed] → `11`
+3. [puzzle example removed] → `30`
+4. [puzzle example removed] → `35`
 
 Then supporting tests:
 
@@ -104,13 +104,13 @@ the program is rearranged greedily so that each move is as long as possible.
 - **Tests** (in `common`, puzzle examples first, via `solve_part2`; no example
   uses a different parameter):
   1. `rybryb` → `32`
-  2. `vrvbvg` → `33`
-  3. `groovyyoyo` → `55`
-  4. `roygbvroygbvroygbv` → `103`
-  5. `rearrange` of `rybryb` is `rrbbyy`, and of `vrvbvg` is `rvvvbg` (the
+  2. [puzzle example removed] → `33`
+  3. [puzzle example removed] → `55`
+  4. [puzzle example removed] → [puzzle example removed]
+  5. `rearrange` of `rybryb` is `rrbbyy`, and of [puzzle example removed] is [puzzle example removed] (the
      orders the puzzle shows).
   6. `rearrange` keeps the multiset (sorted output equals sorted input) on
-     `groovyyoyo`.
+     [puzzle example removed].
   7. `solve_part2("")` → `0`; `solve_part2("rybryb\n")` → `32`;
      `solve_part2("rxb")` is `Err`.
 
@@ -127,7 +127,7 @@ the program is rearranged greedily so that each move is as long as possible.
 - Cross-check: an independent awk one-liner using the same formula on
   `input.txt` also gives `[answer]`.
 - Departures from the plan:
-  - Red/green: test 1 (`obbvb` → 16) failed against `todo!()` stubs, and making
+  - Red/green: test 1 ([puzzle example removed] → 16) failed against `todo!()` stubs, and making
     it pass required the whole (general) implementation, so tests 2–8 passed on
     their first run. To show they can fail, I briefly planted a bug (same-color
     step costs 0, not 6): 5 of the 8 tests failed, then I reverted it.

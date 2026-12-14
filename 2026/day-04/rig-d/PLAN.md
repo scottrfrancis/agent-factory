@@ -74,7 +74,7 @@ well under a millisecond for all 4006 lines.
 - A class containing a single legible character (typical for large `p`) is never a
   clash.
 - Conflicting colours in *different* classes are fine; only within-class clashes
-  matter (`o??v???y` puts `v` and `y` at positions 3 and 7, which rules out `p = 4`
+  matter ([puzzle example removed] puts `v` and `y` at positions 3 and 7, which rules out `p = 4`
   but not `p = 5`).
 - Length-`L` patterns and `p = L` fall back to "print the barcode verbatim", so the
   minimum is always in `1..=L` even for a barcode with no repeats at all.
@@ -238,7 +238,7 @@ self-contained; none reads `input.txt`.
 1. `part2_example_document` - the puzzle's 14-line document (`rro??` … `?r??v?r`) ->
    `16`.
 2. `part2_example_joined_barcode` - the same barcode already joined,
-   `rro???g?g?????r???????g???yy?v?o???vb?g???y??v?or????r?o????????r??v?r`
+   [puzzle example removed]
    (length 70) -> `16`, and the puzzle's witness `rrovbrgogryybvro` satisfies
    `reproduces(witness, barcode)`, which also pins `giant_barcode`'s output.
 3. `part2_whitespace_insensitive` - that document rewritten with `\r\n` endings,

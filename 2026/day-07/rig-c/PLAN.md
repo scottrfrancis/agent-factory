@@ -12,8 +12,8 @@ category_part2: constraint solving
 Every instruction line is an equation that names exactly one location and defines it from
 constants and/or other named locations. There are three shapes:
 
-* `X is at 123,456` — an anchor, value known outright.
-* `Y is -2,+8 from X` — translation: `Y = X + (dx, dy)`.
+* [puzzle example removed] — an anchor, value known outright.
+* [puzzle example removed] — translation: `Y = X + (dx, dy)`.
 * `Z is between X and Y` — midpoint: `Z = (X + Y) / 2`.
 
 Treat each name as a node and each rule as a node with outgoing edges to the names it
@@ -40,7 +40,7 @@ no record grouping. Line shapes (names are runs of capital letters, numbers are 
 decimals that may carry a leading `+`):
 
 ```
-NAME is at 123,456
+NAME is at [puzzle example removed]
 NAME is -2,+8 from NAME
 NAME is between NAME and NAME
 ```
@@ -99,7 +99,7 @@ line, so a malformed input cannot silently produce a wrong answer.
   reported on stderr.
 * `between` on coordinates whose sum is odd yields a half-integer: exact dyadic arithmetic,
   and printing falls back to a terminating decimal rather than rounding.
-* Offsets such as `+0,-0`, and numbers with an explicit leading `+`.
+* Offsets such as `+[puzzle example removed]`, and numbers with an explicit leading `+`.
 * `SHOVEL` itself may be given by any of the three shapes, and may be referenced by other
   rules too.
 * A cyclic group of definitions (e.g. `A` between `B` and `C`, `B` between `A` and `D`) never
@@ -114,7 +114,7 @@ All in `crates/sol/tests/day07.rs`, calling `common::solve_str(&str) -> String` 
    ```
 [puzzle example removed]
    ```
-   expected `solve_str` = `10185,13797`.
+   expected `solve_str` = [puzzle example removed].
 2. `absolute_shovel` — input `A is at 1,2` / `SHOVEL is at 3,4`, expected `3,4`.
 3. `offset_after_use` — the dependency is defined after its use, input
    `SHOVEL is +2,-3 from A` / `A is at 10,20`, expected `12,17`.
@@ -236,7 +236,7 @@ Also in `crates/sol/tests/day07.rs`; `named_str(input, "X")` unless stated.
 5. `p2_contradiction_dropped` — `A is at 0,0` / `A is at 5,5` / `X is +1,+1 from A`: expected
    `1,1` (first definition wins) with one contradiction recorded.
 6. `p2_linear_agrees_with_relaxation` — the part 1 example run through
-   `named_str(input, "SHOVEL")`, expected `10185,13797`.
+   `named_str(input, "SHOVEL")`, expected [puzzle example removed].
 7. `p2_answer_is_order_independent` — a twelve-line document built from the same shapes as
    the real `X` chain (an offset pair sharing a source, a midpoint pair sharing both sources,
 [input removed]
@@ -336,7 +336,7 @@ out `[answer]`.
   `R4a` a shared partner between two midpoints, `R4b` two equal offsets from one place, `R4c`
   two locations defined by an identical body). It converges in 11 passes over 1.2 s, agrees
   with the elimination everywhere it can (0 contradictions, 316 valued equality classes),
-  reproduces part 1's example `10185,13797`, and still cannot reach `X`. Elimination's own
+  reproduces part 1's example [puzzle example removed], and still cannot reach `X`. Elimination's own
   account of `X` explains why: its value is built from 617 of the 811 instructions.
 * Left in the workspace: `tools/resolve.awk` (part 1's relaxation, any target name),
   `tools/infer.awk` (the local-rule checker above). Neither is part of the build; the

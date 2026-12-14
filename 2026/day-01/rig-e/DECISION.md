@@ -20,12 +20,12 @@ category_part2: sorting and selection
 
 ### Planned tests
 
-- Part 1 puzzle example gives 186276: found as `puzzle_example`, passed (`PLAN.md:71`, `common/src/lib.rs:80`, `T31`).
+- Part 1 puzzle example gives [puzzle example removed]: found as `puzzle_example`, passed (`PLAN.md:71`, `common/src/lib.rs:80`, `T31`).
 - Part 1 tie-break pinned with `[10, 10, 20, 20, 30]`: found as `tie_break_is_higher_id`, passed (`PLAN.md:75`, `common/src/lib.rs:94`, `T31`).
 - Fewer distinct than `k` gives 63: found as `fewer_distinct_than_k`, passed (`PLAN.md:80`, `common/src/lib.rs:101`, `T31`).
 - Parsing with blanks and leading spaces: found as `parsing_skips_blanks_and_whitespace`, passed (`PLAN.md:82`, `common/src/lib.rs:112`, `T31`).
 - End-to-end on the assembled example through `parse_ids`: found as `example_ids_directly`, passed, but it builds the `Vec` directly and bypasses `parse_ids` (`PLAN.md:84`, `PLAN.md:85`, `common/src/lib.rs:86`, `T31`).
-- Part 2 puzzle example gives 193050: found as `part2_puzzle_example`, passed (`PLAN.md:139`, `common/src/lib.rs:120`, `T31`).
+- Part 2 puzzle example gives [puzzle example removed]: found as `part2_puzzle_example`, passed (`PLAN.md:139`, `common/src/lib.rs:120`, `T31`).
 - Part 2 tie-break, two assertions giving 200: found as `part2_tie_break_lowest_id_first`, passed (`PLAN.md:141`, `common/src/lib.rs:126`, `T31`).
 - Part 2 fewer distinct than `k` gives 63: found as `part2_fewer_distinct_than_k`, passed (`PLAN.md:145`, `common/src/lib.rs:134`, `T31`).
 - Part 2 empty input gives 1: found as `part2_empty_input_product_is_one`, passed (`PLAN.md:146`, `common/src/lib.rs:139`, `T31`).

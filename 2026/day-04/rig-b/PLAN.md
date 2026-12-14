@@ -66,7 +66,7 @@ The puzzle's examples come first. All tests use the same function as the real pu
 [input removed]
 | 9 | `min_instructions` | `rg` | 2 |
 | 10 | `min_instructions` | `r` | 1 |
-| 11 | `fits_period` | `o??v???y`, p = 4 → false (class 3 has `v`,`y`); p = 5 → true | false / true |
+| 11 | `fits_period` | [puzzle example removed], p = 4 → false (class 3 has `v`,`y`); p = 5 → true | false / true |
 | 12 | `solve` | `rgb\r\n\r\n???\r\n\n` (CRLF + blank lines) | `Ok(4)` |
 | 13 | `parse` | `rgx` | `Err(_)` |
 

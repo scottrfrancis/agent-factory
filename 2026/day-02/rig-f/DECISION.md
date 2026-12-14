@@ -23,9 +23,9 @@ The run record is [day-02-part-2-i39-rig-f-r1.jsonl](../../../records/day-02-par
 ### Planned tests
 
 - `rybryb` gives 32: found as `worked_rearrangement`, passed (`PLAN.md:98`, `common/tests/rearranged_travel_distance.rs:4`, `T34`).
-- `vrvbvg` gives 33: found as `violet_rearrangement`, passed (`PLAN.md:99`, `common/tests/rearranged_travel_distance.rs:9`, `T34`).
-- `groovyyoyo` gives 55: found as `uneven_color_counts`, passed (`PLAN.md:100`, `common/tests/rearranged_travel_distance.rs:14`, `T34`).
-- `roygbvroygbvroygbv` gives 103: found as `repeated_color_cycle`, passed (`PLAN.md:101`, `common/tests/rearranged_travel_distance.rs:19`, `T34`).
+- [puzzle example removed] gives 33: found as `violet_rearrangement`, passed (`PLAN.md:99`, `common/tests/rearranged_travel_distance.rs:9`, `T34`).
+- [puzzle example removed] gives 55: found as `uneven_color_counts`, passed (`PLAN.md:100`, `common/tests/rearranged_travel_distance.rs:14`, `T34`).
+- [puzzle example removed] gives [puzzle example removed]: found as `repeated_color_cycle`, passed (`PLAN.md:101`, `common/tests/rearranged_travel_distance.rs:19`, `T34`).
 - Empty program gives 0: found as `empty_program`, passed (`PLAN.md:102`, `common/tests/rearranged_travel_distance.rs:24`, `T34`).
 
 ### Added tests
@@ -49,7 +49,7 @@ The run record is [day-02-part-2-i39-rig-f-r1.jsonl](../../../records/day-02-par
 
 - The program no longer sets the order, so the remaining colour counts and the current position set it (`PLAN.md:63`).
 - Distances to six different colours are distinct, so no tie rule is needed (`PLAN.md:79`, `T14`).
-- The thinking checked `rybryb` (32) and `vrvbvg` by hand and counted the colours of `groovyyoyo` before writing the plan (`T14`).
+- The thinking checked `rybryb` (32) and [puzzle example removed] by hand and counted the colours of [puzzle example removed] before writing the plan (`T14`).
 - The task asked for a plan before code, so the rig took care not to write solution code until the plan was done (`T14`, `T16`).
 
 ## Design decisions
@@ -65,7 +65,7 @@ The run record is [day-02-part-2-i39-rig-f-r1.jsonl](../../../records/day-02-par
 - Enumerating rearrangements: the plan sets it aside, because the rule is a local policy (`PLAN.md:63`, `T14`).
 - A shared `color_index` and `forward_distance` helper: weighed, then dropped for a small diff (`T31`).
 - A proof of optimality: considered, then left out, because the puzzle states the local rule (`T14`).
-- A same-colour regression test such as `vvvvvv`: considered and not added, so the suite stays at five (`T14`).
+- A same-colour regression test such as [puzzle example removed]: considered and not added, so the suite stays at five (`T14`).
 
 ## Departures
 

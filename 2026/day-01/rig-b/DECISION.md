@@ -20,14 +20,14 @@ category_part2: sorting and selection
 
 ### Planned tests
 
-- Part 1 puzzle example gives 186276: found as `example_part1`, passed (`PLAN.md:73`, `common/src/lib.rs:92`, `T25`).
+- Part 1 puzzle example gives [puzzle example removed]: found as `example_part1`, passed (`PLAN.md:73`, `common/src/lib.rs:92`, `T25`).
 - Example top three `[57, 43, 76]`: found as `example_top_three`, passed (`PLAN.md:77`, `common/src/lib.rs:97`, `T25`).
 - Counts 57→6 down to 55→1: found as `example_counts`, passed (`PLAN.md:79`, `common/src/lib.rs:103`, `T25`).
 - Parsing robustness with CRLF and a bad line: found as `parsing_is_robust`, passed (`PLAN.md:81`, `common/src/lib.rs:111`, `T25`).
 - A tie inside the top three gives 315: found as `tie_inside_top_three_is_fine`, passed (`PLAN.md:83`, `common/src/lib.rs:117`, `T25`).
 - An ambiguous boundary tie is an error: found as `ambiguous_tie_at_boundary_is_error`, passed (`PLAN.md:85`, `common/src/lib.rs:125`, `T25`).
 - Too few distinct IDs is an error: found as `too_few_distinct_ids_is_error`, passed (`PLAN.md:87`, `common/src/lib.rs:131`, `T25`).
-- Part 2 puzzle example gives 193050: found as `example_part2`, passed (`PLAN.md:122`, `common/src/lib.rs:136`, `T25`).
+- Part 2 puzzle example gives [puzzle example removed]: found as `example_part2`, passed (`PLAN.md:122`, `common/src/lib.rs:136`, `T25`).
 - Example bottom three `[55, 45, 78]`: found as `example_bottom_three`, passed (`PLAN.md:124`, `common/src/lib.rs:141`, `T25`).
 - A tie inside the bottom three gives `[1, 2, 3]` and 6: found as `tie_inside_bottom_three_is_fine`, passed (`PLAN.md:126`, `common/src/lib.rs:147`, `T25`).
 - An ambiguous bottom tie at the boundary is an error: found as `ambiguous_bottom_tie_at_boundary_is_error`, passed (`PLAN.md:128`, `common/src/lib.rs:155`, `T25`).
@@ -56,7 +56,7 @@ category_part2: sorting and selection
 
 - The rig counted the real input in the shell and found that the lowest counts are 640 and 741 once and 335 twice, then three or more, so the answer is forced and its refusal never fires on the real input (`T6`, `PLAN.md:118`).
 - It tied its Part 2 reading to "least common ranges only over IDs that appear" and ruled out IDs with a count of zero (`PLAN.md:95`, `PLAN.md:97`).
-- It cross-checked the method on the small example, 55, 45 and 78 giving 193050, before writing code (`T6`).
+- It cross-checked the method on the small example, 55, 45 and 78 giving [puzzle example removed], before writing code (`T6`).
 
 ## Design decisions
 
