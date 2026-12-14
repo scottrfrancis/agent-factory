@@ -17,7 +17,9 @@
 //!   [`Redactor::find`], or the publication fails as a leak; on a day with an
 //!   accepted answer of under three characters no markdown is published;
 //!   since B-98, a line's `README.md` has its link to the day's chapter
-//!   pointed at `../book.md` before it is redacted;
+//!   pointed at `../book.md` before it is redacted; since B-104, the puzzle
+//!   values quoted inline are replaced too, and the scoreboard counts them
+//!   on a line of their own;
 //! * a record row is published without its `answer` field and, since B-97,
 //!   with the answers in its strings replaced by the [`RecordRedactor`]; a
 //!   row that still holds an accepted answer, in a key or a number say,
@@ -127,6 +129,7 @@ impl Publication {
         }
         out.files.insert(format!("{dir}/records.jsonl"), records.into_bytes());
         let mut board = scoreboard(runs, &out.withheld, counts, markdown);
+        board.push_str(&inline_redactions(counts.inline()));
         board.push_str(&records_redactions(replaced));
         if summaries.is_none() {
             board.push_str(&format!("\n## Scorecard\n\n{SCORECARD_WITHHELD}\n"));
@@ -277,6 +280,14 @@ fn records(data_dir: &Path, day: u8, accepted: &[String]) -> Result<(String, Vec
     Ok((out, answers, replaced))
 }
 
+/// The scoreboard's line, after the markers' counts in its `## Redactions`
+/// section, with the number of puzzle values quoted inline that the day's
+/// markdown had `replaced` (B-104). The `[puzzle example removed]` line
+/// above it does not count them.
+fn inline_redactions(replaced: u32) -> String {
+    format!("- {} inline: {replaced}\n", Marker::Example.text())
+}
+
 /// The scoreboard's line, at the end of its `## Redactions` section, with
 /// the number of answers `replaced` in `records.jsonl`.
 fn records_redactions(replaced: u32) -> String {
@@ -375,6 +386,12 @@ mod tests {
         assert_eq!(text, "{\"n\":5,\"notes\":[\"x[answer] or [answer]\"]}\n{\"verdict\":\"printed [answer]\"}\n");
         assert_eq!(answers, ["111222", "9003003"]);
         assert_eq!(replaced, 3);
+    }
+
+    #[test]
+    fn the_scoreboards_line_for_inline_values_counts_them_zero_included() {
+        assert_eq!(inline_redactions(0), "- [puzzle example removed] inline: 0\n");
+        assert_eq!(inline_redactions(3), "- [puzzle example removed] inline: 3\n");
     }
 
     #[test]

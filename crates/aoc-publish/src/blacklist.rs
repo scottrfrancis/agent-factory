@@ -185,7 +185,7 @@ pub(crate) fn example_blocks(html: &str) -> Vec<Vec<String>> {
     while let Some(open) = rest.find(BLOCK_OPEN) {
         let body = &rest[open + BLOCK_OPEN.len()..];
         let end = body.find(BLOCK_CLOSE).unwrap_or(body.len());
-        let text = decode(&untag(&body[..end]));
+        let text = decode(&strip_tags(&body[..end]));
         let mut lines: Vec<String> = text.lines().map(|l| l.trim().to_string()).collect();
         while lines.last().is_some_and(String::is_empty) {
             lines.pop();
@@ -201,7 +201,7 @@ pub(crate) fn example_blocks(html: &str) -> Vec<Vec<String>> {
 }
 
 /// `html` without its tags. AoC marks parts of an example with `<em>`.
-fn untag(html: &str) -> String {
+pub(crate) fn strip_tags(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
     while let Some(lt) = rest.find('<') {

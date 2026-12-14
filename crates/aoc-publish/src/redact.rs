@@ -48,12 +48,26 @@
 //! touches. The scrub and the gate read every line through the same rules,
 //! and the black list's check of code reads it through [`escaped_run`] too.
 //! A line with no `\n` is one piece, and the pieces add nothing to it.
+//!
+//! Since B-104, a puzzle value quoted inline is replaced too. The values are
+//! read from the pages by [`puzzle_values`]: inside each `<article>`, the
+//! text of every `<code>` and `<em>` element, and within it each number of
+//! three digits or more, each run of numbers joined by commas, and the whole
+//! text when it holds a digit or is made only of [`SYMBOLS`], two different
+//! ones at least, and is three characters or longer. In each line the line
+//! rules leave, after its answers, each value that stands with no ASCII
+//! digit on either side, inside a word too, becomes
+//! `[puzzle example removed]`, the longest first, and a code span whose whole
+//! text is a value becomes the marker without its backticks. The marker
+//! itself holds no digit and no symbol but `v`, so no value can match it.
+//! These markers are counted apart, as [`Counts::inline`], and the gate finds
+//! a value left as [`Marker::Example`]. No line is added or removed.
 
 use std::collections::HashSet;
 
 use serde_json::Value;
 
-use crate::blacklist::{decode, example_blocks};
+use crate::blacklist::{decode, example_blocks, strip_tags};
 
 /// What redaction writes in place of what it removes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -79,18 +93,29 @@ impl Marker {
     }
 }
 
-/// How many of each marker a redaction wrote.
+/// How many of each marker a redaction wrote, and apart from them how many
+/// puzzle values quoted inline it replaced (B-104).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Counts([u32; 4]);
+pub struct Counts {
+    markers: [u32; 4],
+    inline: u32,
+}
 
 impl Counts {
-    /// The number of `marker`s written.
+    /// The number of `marker`s written by the line and answer rules. The
+    /// markers written for inline values are not among them.
     pub fn get(&self, marker: Marker) -> u32 {
-        self.0[marker as usize]
+        self.markers[marker as usize]
+    }
+
+    /// The number of puzzle values quoted inline that were replaced by
+    /// `[puzzle example removed]`.
+    pub fn inline(&self) -> u32 {
+        self.inline
     }
 
     fn add(&mut self, marker: Marker, n: u32) {
-        self.0[marker as usize] += n;
+        self.markers[marker as usize] += n;
     }
 }
 
@@ -99,6 +124,7 @@ impl std::ops::AddAssign for Counts {
         for m in Marker::ALL {
             self.add(m, other.get(m));
         }
+        self.inline += other.inline;
     }
 }
 
@@ -118,6 +144,11 @@ const INPUT_CHARS: usize = 24;
 const INPUT_RUN: usize = 3;
 /// The consecutive words of prose that make a line prose.
 const PROSE_WORDS: usize = 12;
+/// The characters a value without a digit is made of (B-104).
+const SYMBOLS: &str = "#.,|<>^v@-";
+/// The fewest digits of a number that is a value, and the fewest
+/// characters of an element's whole text that is one.
+const VALUE_CHARS: usize = 3;
 
 /// The day's rules, built once from the answers and the cached puzzle.
 #[derive(Debug, Clone, Default)]
@@ -131,6 +162,8 @@ pub struct Redactor {
     input_spans: HashSet<String>,
     /// Every [`PROSE_WORDS`] consecutive words of the prose, joined by spaces.
     prose: HashSet<String>,
+    /// The puzzle values quoted inline, longest first (B-104).
+    values: Vec<String>,
 }
 
 impl Redactor {
@@ -144,12 +177,14 @@ impl Redactor {
             .flat_map(|p| articles(p))
             .flat_map(|text| words(&text).windows(PROSE_WORDS).map(|w| w.join(" ")).collect::<Vec<_>>())
             .collect();
+        let values: Vec<String> = pages.iter().flat_map(|p| puzzle_values(p)).collect();
         Redactor {
             answers,
             examples: pages.iter().flat_map(|p| example_blocks(p)).collect(),
             input,
             input_spans,
             prose,
+            values: longest_first(&values, |v| !v.is_empty()),
         }
     }
 
@@ -178,8 +213,10 @@ impl Redactor {
                 }
                 None => {
                     let (line, n) = replace_answers(bodies[i], &self.answers, Bound::Word);
+                    let (line, inline) = replace_values(&line, &self.values);
                     out.push_str(&line);
                     counts.add(Marker::Answer, n);
+                    counts.inline += inline;
                 }
             }
             let last = lines[next - 1];
@@ -189,14 +226,16 @@ impl Redactor {
         (out, counts)
     }
 
-    /// The first rule that finds anything in `text`, answers first: the
-    /// gate a redacted text must pass.
+    /// The first rule that finds anything in `text`, answers first and
+    /// inline values last, as [`Marker::Example`]: the gate a redacted text
+    /// must pass.
     pub fn find(&self, text: &str) -> Option<Marker> {
         let lines: Vec<&str> = text.lines().collect();
         if lines.iter().any(|l| replace_answers(l, &self.answers, Bound::Word).1 > 0) {
             return Some(Marker::Answer);
         }
-        self.line_marks(&lines).into_iter().flatten().next()
+        let inline = || lines.iter().any(|l| replace_values_once(l, &self.values).1 > 0);
+        self.line_marks(&lines).into_iter().flatten().next().or_else(|| inline().then_some(Marker::Example))
     }
 
     /// The marker each line takes from the line rules, if any: the first
@@ -333,6 +372,145 @@ fn replace_answers(line: &str, answers: &[String], bound: Bound) -> (String, u32
     (out, n)
 }
 
+/// `line` with each of `values` that stands with no ASCII digit on either
+/// side replaced by `[puzzle example removed]`, and the number replaced.
+/// Replacing one value can free another, as `#.|` in `#.|123` once `123` is
+/// gone, so the line is read again until no value is left free. Each pass
+/// takes away a digit or a symbol other than `v` that no marker puts back,
+/// so the passes end. `values` is sorted longest first.
+fn replace_values(line: &str, values: &[String]) -> (String, u32) {
+    let mut line = line.to_string();
+    let mut total = 0;
+    loop {
+        let (next, n) = replace_values_once(&line, values);
+        if n == 0 {
+            return (line, total);
+        }
+        line = next;
+        total += n;
+    }
+}
+
+/// One pass of [`replace_values`] from the left: at each place, the longest
+/// of `values` with no ASCII digit before it, in the text written so far,
+/// and none after it. A value that is the whole text of a code span, between
+/// an opening backtick and the next, takes the backticks with it.
+fn replace_values_once(line: &str, values: &[String]) -> (String, u32) {
+    let mut out = String::with_capacity(line.len());
+    let mut n = 0;
+    let mut rest = line;
+    while let Some(c) = rest.chars().next() {
+        let after = |v: &String| rest[v.len()..].chars().next();
+        let free = |v: &&String| {
+            rest.starts_with(v.as_str())
+                && !out.chars().next_back().is_some_and(|p| p.is_ascii_digit())
+                && !after(v).is_some_and(|a| a.is_ascii_digit())
+        };
+        match values.iter().find(free) {
+            Some(v) => {
+                rest = &rest[v.len()..];
+                let opened = out.ends_with('`') && out.matches('`').count() % 2 == 1;
+                if opened && rest.starts_with('`') {
+                    out.pop();
+                    rest = &rest[1..];
+                }
+                out.push_str(Marker::Example.text());
+                n += 1;
+            }
+            None => {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    (out, n)
+}
+
+/// The puzzle values of a page (B-104): inside each `<article>`, the text of
+/// every `<code>` and `<em>` element, its tags removed and its entities
+/// decoded, and within it each number of [`VALUE_CHARS`] digits or more, a
+/// leading minus with it, and each run of numbers joined by commas; and the
+/// whole text, trimmed, when it is [`VALUE_CHARS`] characters or longer on
+/// one line and holds a digit or is made only of [`SYMBOLS`], two different
+/// ones at least. A word in emphasis and an ellipsis are not values. A value
+/// may appear more than once.
+fn puzzle_values(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for article in article_bodies(html) {
+        for inner in ["code", "em"].iter().flat_map(|name| elements(article, name)) {
+            let text = decode(&strip_tags(inner));
+            let text = text.trim();
+            out.extend(numbers(text).into_iter().map(String::from));
+            let symbols = text.chars().all(|c| SYMBOLS.contains(c))
+                && text.chars().collect::<HashSet<_>>().len() >= 2;
+            let whole = text.chars().count() >= VALUE_CHARS && !text.contains(['\n', '\r']);
+            if whole && (text.contains(|c: char| c.is_ascii_digit()) || symbols) {
+                out.push(text.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The numbers of `text` that are values: each of [`VALUE_CHARS`] digits or
+/// more, with the minus before it, and each run of two or more numbers,
+/// minus signs included, joined by commas.
+fn numbers(text: &str) -> Vec<&str> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let Some(mut end) = number_end(b, i) else {
+            i += 1;
+            continue;
+        };
+        let mut count = 0;
+        let mut start = i;
+        loop {
+            count += 1;
+            if b[start..end].iter().filter(|c| c.is_ascii_digit()).count() >= VALUE_CHARS {
+                out.push(&text[start..end]);
+            }
+            match b.get(end).filter(|&&c| c == b',').and_then(|_| number_end(b, end + 1)) {
+                Some(next) => (start, end) = (end + 1, next),
+                None => break,
+            }
+        }
+        if count >= 2 {
+            out.push(&text[i..end]);
+        }
+        i = end;
+    }
+    out
+}
+
+/// The end of the number that starts at `i` in `b`: a minus or not, then
+/// one or more ASCII digits.
+fn number_end(b: &[u8], i: usize) -> Option<usize> {
+    let from = if b.get(i) == Some(&b'-') { i + 1 } else { i };
+    let digits = b.get(from..)?.iter().take_while(|c| c.is_ascii_digit()).count();
+    (digits > 0).then_some(from + digits)
+}
+
+/// The inner HTML of each `name` element of `html`, from its opening tag,
+/// `<name>` or `<name ...>`, to the next `</name>`.
+fn elements<'a>(html: &'a str, name: &str) -> Vec<&'a str> {
+    let (open, close) = (format!("<{name}"), format!("</{name}>"));
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(at) = rest.find(&open) {
+        rest = &rest[at + open.len()..];
+        if !rest.starts_with(|c: char| c == '>' || c.is_ascii_whitespace()) {
+            continue;
+        }
+        let Some((_, body)) = rest.split_once('>') else { break };
+        let (inner, tail) = body.split_once(close.as_str()).unwrap_or((body, ""));
+        out.push(inner);
+        rest = tail;
+    }
+    out
+}
+
 /// True when `line` holds `wanted`: contains it, or, for a blank `wanted`,
 /// is blank too. Both are trimmed.
 fn holds(line: &str, wanted: &str) -> bool {
@@ -417,12 +595,17 @@ fn words(text: &str) -> Vec<String> {
 /// The text of each `<article>` element of a page, outside `<pre>`, with
 /// each tag read as a space and the entities decoded.
 fn articles(html: &str) -> Vec<String> {
+    article_bodies(html).into_iter().map(|article| decode(&untag(&without_pre(article)))).collect()
+}
+
+/// The inner HTML of each `<article>` element of a page.
+fn article_bodies(html: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut rest = html;
     while let Some((_, after)) = rest.split_once("<article") {
         let body = after.split_once('>').map_or("", |(_, body)| body);
         let (article, tail) = body.split_once("</article>").unwrap_or((body, ""));
-        out.push(decode(&untag(&without_pre(article))));
+        out.push(article);
         rest = tail;
     }
     out
@@ -797,5 +980,106 @@ mod tests {
         let mut a = r().redact("7001234\nqzx 4401\nwvu 7720\nrtp 1183\n").1;
         a += r().redact("8002345\nex-one 11\nex-two 22\n").1;
         assert_eq!(Marker::ALL.map(|m| a.get(m)), [2, 1, 3, 0]);
+    }
+
+    // B-104: puzzle values quoted inline.
+
+    /// Values in `<code>` and `<em>`, one nested and one with an entity, words and an ellipsis
+    /// that are not values, a block of two lines, and a value outside the article.
+    const VALUES_PAGE: &str = "<p><code>outside 777</code></p><article class=\"day-desc\">\n\
+        <p>Start at <code>light 7 at 12,-3</code>, add <em>42</em> to <code><em>4361</em></code>.</p>\n\
+        <p>Walk <code class=\"x\">^v^&gt;</code>, then <em class=\"star\">-905</em> and <em>every</em> \
+        <code>...</code> <code>vv</code> <code>v.v</code> <code>x=1</code> <code>a,b</code>.</p>\n\
+        <pre><code>2,5,1 x\n<em>300</em> 1,2,-30\n</code></pre><emphasis>888</emphasis>\n\
+        </article>\n";
+
+    /// The marker of an inline value.
+    const M: &str = "[puzzle example removed]";
+
+    fn vr() -> Redactor {
+        Redactor::new(&["7001234".into()], &[VALUES_PAGE], "")
+    }
+
+    #[test]
+    fn a_pages_values_are_its_code_and_em_texts_their_long_numbers_and_comma_runs() {
+        let mut got = puzzle_values(VALUES_PAGE);
+        got.sort();
+        got.dedup();
+        let mut want = [
+            "light 7 at 12,-3", "12,-3", "4361", "^v^>", "-905", "v.v", "x=1", "2,5,1", "300", "1,2,-30",
+        ]
+        .map(String::from)
+        .to_vec();
+        want.sort();
+        assert_eq!(got, want);
+        assert!(puzzle_values("<code>4361</code><em>905</em>").is_empty());
+        // A long number inside a run is a value on its own, without the comma before it.
+        assert_eq!(puzzle_values("<article><code>a 7,905</code></article>"), ["905", "7,905", "a 7,905"]);
+    }
+
+    #[test]
+    fn a_value_is_replaced_where_no_digit_stands_beside_it_inside_a_word_too() {
+        let (out, counts) = vr().redact("a 4361, x4361y 14361 43611 light 7 at 12,-3 and 12,-3!\n");
+        assert_eq!(out, format!("a {M}, x{M}y 14361 43611 {M} and {M}!\n"));
+        assert_eq!((counts.inline(), counts.get(Marker::Example)), (4, 0));
+        assert_eq!(vr().redact("42 every ... vv 1,2 7001234\n").0, "42 every ... vv 1,2 [answer]\n");
+    }
+
+    #[test]
+    fn a_code_span_whose_whole_text_is_a_value_becomes_the_marker() {
+        assert_eq!(
+            vr().redact("`4361` `f(4361)` `a`4361`b` `^v^>`\n").0,
+            format!("{M} `f({M})` `a`{M}`b` {M}\n")
+        );
+    }
+
+    #[test]
+    fn a_value_that_another_replacement_frees_is_replaced_too_and_lines_stay() {
+        let (out, counts) = vr().redact("^v^>300\n\nv.v4361x\r\n");
+        assert_eq!(out, format!("{M}{M}\n\n{M}{M}x\r\n"));
+        assert_eq!(counts.inline(), 4);
+        assert_eq!(vr().find(&out), None);
+    }
+
+    #[test]
+    fn the_gate_finds_a_free_value_as_an_example_and_nothing_once_redacted() {
+        for text in ["got 4361\n", "x\n^v^>\n", "`1,2,-30`\n", "-905\n"] {
+            assert_eq!(vr().find(text), Some(Marker::Example), "{text:?}");
+            assert_eq!(vr().find(&vr().redact(text).0), None, "{text:?}");
+        }
+        assert_eq!(vr().find("14361 3000 42 every ... vv\n"), None);
+        assert_eq!(vr().find("got 7001234 and 4361\n"), Some(Marker::Answer));
+    }
+
+    /// `c` as a page writes it.
+    fn entity(c: char) -> String {
+        match c {
+            '<' => "&lt;".into(),
+            '>' => "&gt;".into(),
+            c => c.into(),
+        }
+    }
+
+    #[test]
+    fn no_marker_holds_a_value_however_the_symbols_pair_up() {
+        let pairs: Vec<String> = SYMBOLS
+            .chars()
+            .flat_map(|a| SYMBOLS.chars().filter(move |&b| b != a).map(move |b| [a, b, b]))
+            .map(|v| format!("<code>{}</code>", v.iter().map(|&c| entity(c)).collect::<String>()))
+            .collect();
+        let r = Redactor::new(&[], &[&format!("<article>{}</article>", pairs.concat())], "");
+        assert_eq!(r.find("a #.. and v-- b\n"), Some(Marker::Example), "the page holds values");
+        for m in Marker::ALL {
+            assert_eq!(r.find(m.text()), None, "{m:?}");
+            assert_eq!(r.redact(m.text()), (m.text().to_string(), Counts::default()), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn inline_values_add_up_apart_from_the_example_marker() {
+        let mut a = vr().redact("4361\n").1;
+        a += vr().redact("905 and -905\n").1;
+        assert_eq!(a.inline(), 2);
+        assert_eq!(Marker::ALL.map(|m| a.get(m)), [0, 0, 0, 0]);
     }
 }
