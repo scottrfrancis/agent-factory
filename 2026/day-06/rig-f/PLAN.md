@@ -98,7 +98,7 @@ real `input.txt`.
    ```
    Expected: 9 lights, 12 unique wires, degree histogram 4 lights of degree 2,
    4 of degree 3, 1 of degree 4.
-2. `parse_is_undirected_and_deduplicated` — input `1-2,2` then [puzzle example removed] (and a
+2. `parse_is_undirected_and_deduplicated` — input `[puzzle example removed],2` then [puzzle example removed] (and a
    trailing blank line). Expected: 2 lights, 1 wire, both degree 1.
 3. `center_example` — `center_light(parse(<example manual>))` returns `6`.
 4. `center_synthetic_5x5` — build a `5 x 5` grid manual with permuted IDs
@@ -108,7 +108,7 @@ real `input.txt`.
 5. `center_real_input` — parse `input.txt` (the real puzzle input, 1681 lights,
    3280 wires). Expected middle light `[answer]` (grid position `(20, 20)`).
 
-Build/test sequence (red then green): write tests 1-2 with `parse` stubbed, run
+Build/test sequence (red then green): write tests [puzzle example removed] with `parse` stubbed, run
 `cargo test` to see them fail, implement `parse`, re-run to green; then write
 tests 3-5 with `center_light` stubbed, run `cargo test` to see them fail,
 implement the corner BFS maximin, re-run to green.

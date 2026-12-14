@@ -111,10 +111,10 @@ its parameter, so the puzzle's small example goes through the same code path as 
    ```
 [puzzle example removed]
    ```
-   expected `Point { x: 10185, y: 13797 }`, and `format!("{point}")` == `"[puzzle example removed]"`.
+   expected `Point { x: [puzzle example removed], y: [puzzle example removed] }`, and `format!("{point}")` == `"[puzzle example removed]"`.
 2. `parses_three_instruction_forms` — one line of each grammar, checked through
    `parse_line`: `A is at 1,2` → `At(Point{x:1,y:2})`;
-   `B is +[puzzle example removed] from A` → `From(Point{x:17,y:-161}, "A")`;
+   `B is +[puzzle example removed] from A` → `From(Point{x:17,y:-[puzzle example removed]}, "A")`;
    `C is between A and B` → `Between("A","B")`. Plus `B is [puzzle example removed] from A`
    (plus sign omitted) → the same `From`, and a blank line → `Ok(None)`.
 3. `nested_midpoints` — hand-built chain `P is at 0,0` / `Q is +4,+8 from P` /

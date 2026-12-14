@@ -138,7 +138,7 @@ integration test in `day07/tests/cli.rs`.
    ```
 [puzzle example removed]
    ```
-   Expected `Some(Point { x: 10185, y: 13797 })` from `solve(&input)`.
+   Expected `Some(Point { x: [puzzle example removed], y: [puzzle example removed] })` from `solve(&input)`.
 2. Parsing: `A is at 1,2` → `At`; `B is -3,+4 from A` → `Offset`;
    `C is between A and B` → `Midpoint`; a malformed line → `Err(ParseError)`
    with the right line number.

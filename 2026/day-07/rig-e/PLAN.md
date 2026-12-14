@@ -74,7 +74,7 @@ is tiny relative to n.
 ## Tests
 
 1. **Puzzle example** (from puzzle.md): the 8-line example resolves `SHOVEL`
-   to `(10185, 13797)`. Test: feed the example block to the library's solver,
+   to `([puzzle example removed], [puzzle example removed])`. Test: feed the example block to the library's solver,
    expect `"[puzzle example removed]"`.
 2. **Direct absolute**: single line `SHOVEL is at 1,2` → `(1, 2)`.
 3. **Offset chain**: `A is at 10,10`; `B is -3,+5 from A`; `SHOVEL is +1,+1 from B`

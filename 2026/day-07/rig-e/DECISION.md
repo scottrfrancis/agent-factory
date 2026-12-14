@@ -105,7 +105,7 @@ The code follows the rewritten section in all five aspects. The self-test report
 - Green but one: 13 of 14, the placeholder failing with the computed value in its message (`T139`, `T140`). After the value was written in: 14 passed, 0 failed, in debug and release (`T145`, `T147`, `PLAN.md:221`).
 - Release binary on the real input: exactly `[answer]` and a newline, checked byte by byte (`T150`, `PLAN.md:226`).
 - Cross-check: the system solver gives Part 1's answer for the shovel on the real input (`common/src/lib.rs:497`, `PLAN.md:222`).
-- Run record: 460 lines of code, 1,702,821 tokens (44,781 output), 338.2 s wall time, 13 test runs, verdict consensus, answer [answer], model kimi-k3 on the pi harness; plan coverage marked not ok for missing front matter ([run record](../../../records/day-07-part-2-i140-rig-e-r1.jsonl)).
+- Run record: [puzzle example removed] lines of code, 1,702,821 tokens (44,781 output), 338.2 s wall time, 13 test runs, verdict consensus, answer [answer], model kimi-k3 on the pi harness; plan coverage marked not ok for missing front matter ([run record](../../../records/day-07-part-2-i140-rig-e-r1.jsonl)).
 
 ## Limits
 

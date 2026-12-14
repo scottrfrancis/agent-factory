@@ -43,7 +43,7 @@ Cost: N BFS of O(N+E) with N=1681, E≈3280 → ~8M steps, well under a second.
 1. Puzzle example (the 7-line manual from the statement) → `middle_light` = `6`.
 2. `parse` of the example: 9 nodes, node 6 has degree 4, node 4 has degree 2 (a corner).
 3. `eccentricity` on the example: center 6 → 2, corner 4 → 4.
-4. Edge listed from both ends (`1-2\n2-1`) gives degree 1 for each (dedup).
+4. Edge listed from both ends (`[puzzle example removed]\n[puzzle example removed]`) gives degree 1 for each (dedup).
 No example uses a different parameter from the real puzzle.
 
 ## Part 2
@@ -68,7 +68,7 @@ embed, orient with ids 1,2,3, transform target. The binary calls it with anchors
 ([puzzle example removed]),([puzzle example removed]),([puzzle example removed]), target [puzzle example removed], and prints `x,y`. The anchors are the parameter
 that differs in the example.
 
-Edge cases: lights 1,2,3,2026 all present in input (checked). No orientation fitting →
+Edge cases: lights 1,2,3,[puzzle example removed] all present in input (checked). No orientation fitting →
 panic (input inconsistent). Node IDs are mapped through `ids` as in part 1.
 
 Tests (part 2):

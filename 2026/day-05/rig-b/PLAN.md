@@ -55,7 +55,7 @@ operands, or `/0`. Blank lines and surrounding whitespace are ignored.
    - `Mul(a)`: `value * a` (checked).
    - `Div(a)`: `value / a` (integer, rounds down).
    - `Replace(a, b)`: `value.to_string().replace(a, b)`, parsed as `u128`
-     (so `0` with `[0->8]` gives `8`; any leading zeros are dropped as the
+     (so `0` with [puzzle example removed] gives `8`; any leading zeros are dropped as the
      display shows a number).
    - `Oct`: the octal digits of `value` read as a decimal number
      (`format!("{value:o}")` parsed base 10); `0 -> 0`.
@@ -92,7 +92,7 @@ The puzzle's example uses the same press count (3) as the real puzzle, but
 tests also exercise other counts through `solve(input, presses)` /
 `reachable(buttons, presses)`.
 
-1. Example (puzzle): `solve("[9] [*9] [/2] [1->9] [oct] [bksp]", 3) == [puzzle example removed]`,
+1. Example (puzzle): `solve("[puzzle example removed]", 3) == [puzzle example removed]`,
    and `solve_part1` of the same input `== [puzzle example removed]`.
 2. Example reachable set: `reachable(.., 3)` sorted equals
    `0 1 2 4 5 8 9 11 13 36 40 49 81 89 99 [puzzle example removed] [puzzle example removed] [puzzle example removed] [puzzle example removed] [puzzle example removed] [puzzle example removed] [puzzle example removed]`.
@@ -157,7 +157,7 @@ Part 2 edge cases:
 
 Part 2 tests (examples first):
 
-6. Example (puzzle): `solve_part2("[9] [*9] [/2] [1->9] [oct] [bksp]") ==
+6. Example (puzzle): `solve_part2("[puzzle example removed]") ==
    [puzzle example removed]`, also `solve_bounded(.., 4)`.
 7. Screen limit example from the text, via `press_bounded(.., 4)`:
    [puzzle example removed]: `[puzzle example removed] → [puzzle example removed]`, `[puzzle example removed] → [puzzle example removed]`. Also `[oct]` on `9999` stays `9999`,

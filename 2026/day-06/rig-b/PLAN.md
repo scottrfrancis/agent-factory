@@ -138,7 +138,7 @@ All in `common` (unit tests in `common/src/lib.rs`), example first:
    10-93
    93-62
    ```
-5. **Even grid** (2×2, `1-2,3` / `4-2,3`) → `middle_light` returns `Err`.
+5. **Even grid** (2×2, `[puzzle example removed],3` / `4-2,3`) → `middle_light` returns `Err`.
 6. **Single light** `7-` → `7`.
 7. **Malformed line** `5:7` → `parse` returns `Err`.
 8. **Real input** (binary, manual check): `cargo run --release` prints one
@@ -271,7 +271,7 @@ In `common/src/lib.rs`, the example first. Example anchors are
    `x` = column, `y` = row), rotated 90° by `(x, y) → (100 − y, 200 + x)`:
    anchors `40→(100,200)`, `58→(100,204)`, `27→(96,200)`; then
    `33→(98,202)`, `62→(96,204)`, `19→(99,203)`.
-5. **Even grid** 2×2 `1-2,3` / `4-2,3`, anchors `1→(0,0)`, `2→(1,0)`,
+5. **Even grid** 2×2 `[puzzle example removed],3` / `4-2,3`, anchors `1→(0,0)`, `2→(1,0)`,
    `3→(0,1)` → light `4` at `(1, 1)`.
 6. **Single light** `7-` with anchor `7→(5,5)` → `7` at `(5, 5)`.
 7. **Inconsistent anchors**: example with `3→(13,20)` → `Err`.

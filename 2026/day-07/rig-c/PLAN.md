@@ -41,7 +41,7 @@ decimals that may carry a leading `+`):
 
 ```
 NAME is at [puzzle example removed]
-NAME is -2,+8 from NAME
+NAME is [puzzle example removed] from NAME
 NAME is between NAME and NAME
 ```
 

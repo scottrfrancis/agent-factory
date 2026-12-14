@@ -106,7 +106,7 @@ time and memory, i.e. microseconds, and no clever pruning is needed.
 
 - `max_presses = 0`: only the initial screen `0` is reachable, sum `0`.
 - Screen `"0"`: `[*A]`, `[/A]`, `[oct]` and `[bksp]` all leave `0`; `[A]`
-  replaces the lone `0` instead of appending (`[3]` on `0` gives `3`), and
+  replaces the lone `0` instead of appending ([puzzle example removed] on `0` gives `3`), and
   `[0->B]` rewrites it ([puzzle example removed] on `0` gives `8`).
 - `[bksp]` on a one-digit screen gives `0`; repeated presses stay `0`.
 - Division rounds down (`9 / 2 = 4`, `[puzzle example removed] / 7 = 16` then `2`); `[/0]` is
@@ -168,7 +168,7 @@ a millisecond, and the sum is at most `10^4 * 9999 < 10^8`, comfortably inside
 
 Part-2 edge cases:
 
-- Multiply at the cap: `[puzzle example removed] [*2] -> [puzzle example removed]`, but `[puzzle example removed] [*2]` would be `16384`
+- Multiply at the cap: `[puzzle example removed] [puzzle example removed] -> [puzzle example removed]`, but `[puzzle example removed] [puzzle example removed]` would be `16384`
   (five digits) and does nothing.
 - Octal at the cap: `4095 [oct] -> 7777` (four digits), but `[puzzle example removed] [oct]` would
   be `10000` (five digits) and does nothing, as does `[oct]` on any value
@@ -238,7 +238,7 @@ Part-2 tests (in `common/tests/part2.rs`):
     `Some("4999")` and `press_capped("9999", Backspace, 4)` is `Some("[puzzle example removed]")`;
     neither can ever be blocked.
 [input removed]
-    [bksp] [3] [2]", 4)` is `Ok([answer])` and
+    [bksp] [puzzle example removed] [2]", 4)` is `Ok([answer])` and
     `reachable_values_capped(.., 4)` has `8814` values; the expected number is
     the independent Node reference's result, cross-checked against the
     published example answer in test 13.
