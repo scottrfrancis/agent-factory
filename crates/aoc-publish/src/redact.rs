@@ -59,10 +59,14 @@
 //! line the line rules leave, after its answers, each value that stands with
 //! no ASCII digit on either side, inside a word too, becomes
 //! `[puzzle example removed]`, the longest first, and a code span whose whole
-//! text is a value becomes the marker without its backticks. The marker
-//! itself holds no digit and no symbol but `v`, so no value can match it.
-//! These markers are counted apart, as [`Counts::inline`], and the gate finds
-//! a value left as [`Marker::Example`]. No line is added or removed.
+//! text is a value becomes the marker without its backticks. A number or a
+//! run of numbers that a chapter cites a source by is left: a line or the
+//! end of a range after `<name>.<ext>:`, as in `PLAN.md:120-125`, and a
+//! transcript turn standing alone, as in `T123`. The marker itself holds no
+//! digit and no symbol but `v`, so no value can match it. These markers are
+//! counted apart, as [`Counts::inline`], and the gate reads each line the
+//! same way and finds a value left as [`Marker::Example`]. No line is added
+//! or removed.
 
 use std::collections::HashSet;
 
@@ -150,6 +154,8 @@ const SYMBOLS: &str = "#.,|<>^v@-";
 /// The fewest digits of a number that is a value, and the fewest
 /// characters of an element's whole text that is one.
 const VALUE_CHARS: usize = 3;
+/// The most characters of a file's extension in a line reference.
+const EXT_CHARS: usize = 5;
 
 /// The day's rules, built once from the answers and the cached puzzle.
 #[derive(Debug, Clone, Default)]
@@ -394,8 +400,9 @@ fn replace_values(line: &str, values: &[String]) -> (String, u32) {
 
 /// One pass of [`replace_values`] from the left: at each place, the longest
 /// of `values` with no ASCII digit before it, in the text written so far,
-/// and none after it. A value that is the whole text of a code span, between
-/// an opening backtick and the next, takes the backticks with it.
+/// and none after it, that is not a number [`cited`] there. A value that is
+/// the whole text of a code span, between an opening backtick and the next,
+/// takes the backticks with it.
 fn replace_values_once(line: &str, values: &[String]) -> (String, u32) {
     let mut out = String::with_capacity(line.len());
     let mut n = 0;
@@ -406,6 +413,7 @@ fn replace_values_once(line: &str, values: &[String]) -> (String, u32) {
             rest.starts_with(v.as_str())
                 && !out.chars().next_back().is_some_and(|p| p.is_ascii_digit())
                 && !after(v).is_some_and(|a| a.is_ascii_digit())
+                && !cited(&out, v, after(v))
         };
         match values.iter().find(free) {
             Some(v) => {
@@ -425,6 +433,47 @@ fn replace_values_once(line: &str, values: &[String]) -> (String, u32) {
         }
     }
     (out, n)
+}
+
+/// True when `value`, standing after the text `before` and before the
+/// character `after`, is a number the chapters cite a source by: a line, or
+/// the end of a range, after a file name with an extension and a colon, as
+/// in `PLAN.md:120-125` or `lib.rs:88` ([`line_reference`]); or a transcript
+/// turn, a `T` and its digits standing alone as a word or a code span, as in
+/// `T123`. Only a number or a run of numbers can be cited, so an element's
+/// whole text, such as `light 7 at 12,-3`, never is.
+fn cited(before: &str, value: &str, after: Option<char>) -> bool {
+    let number = value.split(',').enumerate().all(|(i, n)| {
+        let digits = if i == 0 { n } else { n.strip_prefix('-').unwrap_or(n) };
+        !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit())
+    });
+    let turn = || {
+        let starts = |c: char| c.is_whitespace() || "`([,".contains(c);
+        let ends = |c: char| c.is_whitespace() || "`)],.;".contains(c);
+        value.bytes().all(|c| c.is_ascii_digit())
+            && before.strip_suffix('T').is_some_and(|t| t.chars().next_back().is_none_or(starts))
+            && after.is_none_or(ends)
+    };
+    number && (line_reference(before) || turn())
+}
+
+/// True when `before` ends as a file's line reference does before its line,
+/// `<name>.<ext>:`, or before the end of its range, `<name>.<ext>:<digits>-`:
+/// the extension one to [`EXT_CHARS`] ASCII letters or digits after a dot,
+/// and the name ending in a letter, a digit, `_` or `-`.
+fn line_reference(before: &str) -> bool {
+    let before = match before.strip_suffix('-') {
+        Some(range) => match range.trim_end_matches(|c: char| c.is_ascii_digit()) {
+            start if start.len() < range.len() => start,
+            _ => return false,
+        },
+        None => before,
+    };
+    let Some(file) = before.strip_suffix(':') else { return false };
+    let stem = file.trim_end_matches(|c: char| c.is_ascii_alphanumeric());
+    let ext = file.len() - stem.len();
+    let name = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    (1..=EXT_CHARS).contains(&ext) && stem.strip_suffix('.').is_some_and(|n| n.ends_with(name))
 }
 
 /// The puzzle values of a page (B-104): inside each `<article>`, the text of
@@ -1095,5 +1144,30 @@ mod tests {
     fn a_run_keeps_the_signs_inside_it_but_not_one_before_its_first_number() {
         let page = "<article><code>-1,2,-305 ex-alpha-121</code></article>";
         assert_eq!(puzzle_values(page), ["305", "1,2,-305", "121", "-1,2,-305 ex-alpha-121"]);
+    }
+
+    #[test]
+    fn a_number_or_run_cited_as_a_files_line_or_range_end_is_left() {
+        let refs = "See PLAN.md:4361, lib.rs:120-4361, src/a_b.rs:300, a_.md:4361, a-.md:4361 and x.yz123:1,2,-30.\n";
+        assert_eq!(vr().redact(refs), (refs.to_string(), Counts::default()));
+        assert_eq!(vr().find(refs), None);
+        // No extension, no name, an extension of six, a minus with no line before it, and
+        // values that are no number: each replaced.
+        let (out, counts) = vr().redact("x:4361 y:-4361 .md:4361 a.:4361 PLAN.mdxyza:4361 a.md:-4361\n");
+        assert_eq!(out, format!("x:{M} y:-{M} .md:{M} a.:{M} PLAN.mdxyza:{M} a.md:-{M}\n"));
+        assert_eq!(counts.inline(), 6);
+        assert_eq!(vr().redact("a.md:^v^> a.md:-905 a.md:x=1\n").0, format!("a.md:{M} a.md:{M} a.md:{M}\n"));
+        assert_eq!(vr().find("x:4361\n"), Some(Marker::Example));
+    }
+
+    #[test]
+    fn a_transcript_turn_standing_alone_is_left() {
+        let turns = "T4361 (T4361) [T4361] ,T4361, `T4361`; T300.\n";
+        assert_eq!(vr().redact(turns), (turns.to_string(), Counts::default()));
+        assert_eq!(vr().find(turns), None);
+        let (out, counts) = vr().redact("xT4361 T4361x T4361: T-4361 T^v^> T1,2,-30 T300\n");
+        assert_eq!(out, format!("xT{M} T{M}x T{M}: T-{M} T{M} T{M} T300\n"));
+        assert_eq!(counts.inline(), 6);
+        assert_eq!(vr().find("T4361x\n"), Some(Marker::Example));
     }
 }
