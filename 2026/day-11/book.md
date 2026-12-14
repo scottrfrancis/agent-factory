@@ -330,7 +330,7 @@ All five final programs pull an interval set back from the target. They differ i
 | Lines of code | 197 | 512 | 1,453 | 479 | 544 |
 | Tokens, total | 162,069 | 1,213,031 | not recorded | 3,896,975 | 1,625,037 |
 | Tokens, output | 9,790 | 47,572 | not recorded | 69,033 | 33,147 |
-| Wall time (s) | 93.8 | 359.1 | 1,624.0 | 1,136.0 | 216.2 |
+| Wall time (s) | 93.8 | [puzzle example removed].1 | 1,624.0 | 1,136.0 | 216.2 |
 | Tool calls | 12 | 66 | 58 | 72 | 39 |
 | Binary time | 0.376 s through cargo | 19 ms | 0.039 s bare | 0.048 s | 0.391 s through cargo |
 | Tests in the suite | 11 | 30 | 55 in the crate | 27 | 17 |
@@ -338,7 +338,7 @@ All five final programs pull an interval set back from the target. They differ i
 | Verdict | consensus | consensus | consensus | consensus | consensus |
 | Model, harness | claude-opus-5-5, claude-code | planner opus, builder haiku, reviewer kimi-k3; omp, then codex | coder, claude-code | kimi-k3, pi | glm-5.4, codex |
 
-Lines of code, tokens, wall time, tool calls, verdict, model and harness come from the run records [rig-a](../records/day-11-part-2-i374-rig-a-r1.jsonl), [rig-b](../records/day-11-part-2-i374-rig-b-r1.jsonl), [rig-d](../records/day-11-part-2-i374-rig-d-r1.jsonl), [rig-e](../records/day-11-part-2-i374-rig-e-r1.jsonl) and [rig-f](../records/day-11-part-2-i374-rig-f-r1.jsonl). Binary times and suite sizes come from the transcripts and plans cited in each decision record. Rig-b's tokens add up its three nodes, 232,186 for the planner, 438,688 for the builder and 542,157 for the reviewer (`../rigs/rig-b/day-11/DECISION.md`, `Tests and self-test`). Each harness counts tokens its own way, so totals are not comparable across harnesses. Rig-e's total holds 3,729,846 cached tokens and rig-f's holds 1,514,880.
+Lines of code, tokens, wall time, tool calls, verdict, model and harness come from the run records [rig-a](../records/day-11-part-2-i374-rig-a-r1.jsonl), [rig-b](../records/day-11-part-2-i374-rig-b-r1.jsonl), [rig-d](../records/day-11-part-2-i374-rig-d-r1.jsonl), [rig-e](../records/day-11-part-2-i374-rig-e-r1.jsonl) and [rig-f](../records/day-11-part-2-i374-rig-f-r1.jsonl). Binary times and suite sizes come from the transcripts and plans cited in each decision record. Rig-b's tokens add up its three nodes, 232,186 for the planner, [puzzle example removed],688 for the builder and 542,157 for the reviewer (`../rigs/rig-b/day-11/DECISION.md`, `Tests and self-test`). Each harness counts tokens its own way, so totals are not comparable across harnesses. Rig-e's total holds 3,729,846 cached tokens and rig-f's holds 1,514,880.
 
 ### How the second part extended the principle
 
@@ -406,7 +406,7 @@ flowchart TD
 **What the split cost and bought.**
 
 - *Correctness.* All five answers agree and every verdict is consensus. The split on first design did not change the answer. It changed what the plan says: rig-d's plan describes a design that does not solve the problem, and its self-test makes two claims the code does not support (`../rigs/rig-d/day-11/PLAN.md:202-204`).
-- *Time and tokens.* The rigs that went backward from the start finished in 94 seconds (rig-a) and 216 seconds (rig-f). Rig-b, with three nodes and a prototype, took 359 seconds. The two that went forward first took 1,136 seconds (rig-e) and 1,624 seconds (rig-d), 12 and 17 times rig-a. Rig-e used 3.9 million tokens against rig-a's 162 thousand, 24 times. Rig-d recorded no tokens but made 115 turns, against 27 for rig-a (`../rigs/rig-d/day-11/DECISION.md`, `Tests and self-test`).
+- *Time and tokens.* The rigs that went backward from the start finished in 94 seconds (rig-a) and 216 seconds (rig-f). Rig-b, with three nodes and a prototype, took [puzzle example removed] seconds. The two that went forward first took 1,136 seconds (rig-e) and 1,624 seconds (rig-d), 12 and 17 times rig-a. Rig-e used 3.9 million tokens against rig-a's 162 thousand, 24 times. Rig-d recorded no tokens but made 115 turns, against 27 for rig-a (`../rigs/rig-d/day-11/DECISION.md`, `Tests and self-test`).
 - *Lines of code.* Rig-a has 197 lines, rig-e 479, rig-b 512, rig-f 544 and rig-d 1,453. Rig-d's count carries the forward solver kept as a second algorithm and the largest test file. Rig-f's carries a typed set with errors and a hand-written parser.
 - *Running time.* Every binary finishes in under half a second, and the fastest measured bare run is 19 milliseconds (`../rigs/rig-b/day-11/TRANSCRIPT.md` T102). The choice of clamp or sentinel bought nothing visible.
 - *Assurance.* Every rig checked the real count beyond the example. Rig-d kept a second algorithm in the suite and sampled interval ends in its tests, rig-e ran 1.3 million boundary probes and 200,000 random starts in a throwaway file, rig-b made the end-and-neighbour property a test and added a reviewer, rig-f wrote a BigInt program, and rig-a checked every interval end once with a script it deleted (`../rigs/rig-d/day-11/day11/tests/part2.rs:355-376`, `../rigs/rig-e/day-11/TRANSCRIPT.md` T135, T139, `../rigs/rig-b/day-11/common/tests/part2.rs:132-148`, `../rigs/rig-f/day-11/TRANSCRIPT.md` T102, `../rigs/rig-a/day-11/TRANSCRIPT.md` T30).

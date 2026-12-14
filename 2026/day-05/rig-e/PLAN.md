@@ -20,7 +20,7 @@ with a hash set is the whole algorithm; no pruning or cleverness is needed.
 ## Input
 
 [input removed]
-[1->9] [bksp] [3] [2]`. The binary reads `input.txt` from its working
+[1->9] [bksp] [puzzle example removed] [2]`. The binary reads `input.txt` from its working
 directory.
 
 Parsing: split on ASCII whitespace; for each token strip the surrounding `[` /
@@ -73,7 +73,7 @@ start ⇒ ≤ ~10⁴). Runs in microseconds; `u64` cannot overflow.
 ## Edge cases
 
 - Zero presses counts: `0` is always reachable (start state is in the union).
-- `Append` onto `0` replaces, not concatenates (`0` + `[3]` ⇒ `3`, not `03`).
+- `Append` onto `0` replaces, not concatenates (`0` + [puzzle example removed] ⇒ `3`, not `03`).
 - `Append` of multi-digit `A` (concatenation via strings handles it).
 - `Mul`/`Div`/`Bksp`/`Oct`/`Append` on `0` behave as the text states
   (`0*A = 0`, `0/A = 0`, `bksp` on `0` ⇒ `0`, `oct` on `0` ⇒ `0`).
@@ -95,10 +95,10 @@ All in the `common` crate.
 2. **Puzzle example (exact reachable set)**: `reachable(&buttons, 3)` equals
    the 23 listed values `{0, 1, 2, 4, 5, 8, 9, 11, 13, 36, 40, 49, 81, 89,
    99, [puzzle example removed], [puzzle example removed], [puzzle example removed], [puzzle example removed], [puzzle example removed], [puzzle example removed], [puzzle example removed]}` — plus assert `sum == [puzzle example removed]`.
-3. **Append**: `0 -[3]-> 3 -[3]-> 33` (apply twice).
-4. **Mul**: `0 -[*11]-> 0`; `[puzzle example removed] -[*11]-> [puzzle example removed]`.
-5. **Div**: `[puzzle example removed] -[/7]-> 16 -[/7]-> 2`.
-6. **Replace**: `[puzzle example removed] -[1->8]-> [puzzle example removed]`; `0 -[0->8]-> 8`.
+3. **Append**: `0 -[puzzle example removed]-> 3 -[puzzle example removed]-> 33` (apply twice).
+4. **Mul**: `0 -[puzzle example removed]-> 0`; `[puzzle example removed] -[puzzle example removed]-> [puzzle example removed]`.
+5. **Div**: `[puzzle example removed] -[puzzle example removed]-> 16 -[puzzle example removed]-> 2`.
+6. **Replace**: `[puzzle example removed] -[puzzle example removed]-> [puzzle example removed]`; `0 -[puzzle example removed]-> 8`.
 7. **Oct**: `[puzzle example removed] -[oct]-> [puzzle example removed] -[oct]-> [puzzle example removed]`.
 8. **Bksp**: `26 -[bksp]-> 2 -[bksp]-> 0 -[bksp]-> 0`.
 9. **Parse**: the example token line [puzzle example removed] parses

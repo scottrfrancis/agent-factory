@@ -77,7 +77,7 @@ Types: `Microwave { buttons: Vec<Button> }`, `Button` as above, screen values ar
 - `Mul(a)`: `v.checked_mul(a)`.
 - `Div(d)`: `v / d` (floor, integer division; `d > 0` guaranteed at parse time).
 - `Replace { from, to }`: `format!("{v}").replace(from, to).parse()`. Empty result → `0`. Note
-  `v == 0` with `from == "0"` naturally becomes `to`, matching the `[0->8]` example.
+  `v == 0` with `from == "0"` naturally becomes `to`, matching the [puzzle example removed] example.
 - `Oct`: `format!("{v:o}").parse::<u64>()` — the octal digit string re-read as a decimal display
   (`[puzzle example removed] → [puzzle example removed] → [puzzle example removed]`).
 - `Backspace`: `v / 10` (covers "single digit becomes 0" and "0 stays 0").
@@ -112,7 +112,7 @@ All in `common/tests/microwave.rs` plus parser/press unit tests in `common/src/l
 1. `puzzle_example_sum` — input [puzzle example removed], `reachable(3)`,
    sum == [puzzle example removed].
 2. `puzzle_example_set` — same input, `reachable(3)` == exactly
-   `{0,1,2,4,5,8,9,11,13,36,40,49,81,89,99,119,121,143,729,819,891,999}` (22 values incl. `0`).
+   `{0,1,2,4,5,8,9,11,13,36,40,49,81,89,99,[puzzle example removed],[puzzle example removed],[puzzle example removed],[puzzle example removed],[puzzle example removed],[puzzle example removed],[puzzle example removed]}` (22 values incl. `0`).
 3. `append_only` — input `[9]`, `reachable(3)` == `[0, 9, 99, [puzzle example removed]]`.
 4. `at_most_n_not_exactly_n` — input `[9] [2]`, `reachable(1)` == `[0, 2, 9]` and `reachable(2)`
    == `[0, 2, 9, 22, 29, 92, 99]` (values from fewer presses stay in the set).
@@ -212,7 +212,7 @@ fixpoint is shallow and no pruning trick is needed.
 All in `common/tests/microwave.rs`, against `reachable_within` / `sum_reachable_within` / the new
 `press_capped`.
 
-1. `puzzle_example_closure` — input `[9] [*9] [/2] [1->9] [oct] [bksp]],
+1. `puzzle_example_closure` — input `[puzzle example removed]],
    `sum_reachable_within(4) == [puzzle example removed]`; the set has 8040 values, contains `0` and `9999`.
 2. `cap_makes_an_overflowing_press_a_no_op` — `press_capped(·, ·, 4)` on the puzzle's own numbers:
    [puzzle example removed]: `[puzzle example removed] → [puzzle example removed]` and `[puzzle example removed] → [puzzle example removed]`; `[9]`: `[puzzle example removed] → 1239`, `9999 → 9999`;
@@ -220,7 +220,7 @@ All in `common/tests/microwave.rs`, against `reachable_within` / `sum_reachable_
    `[1->9]`: `1111 → 9999`; `[*9]` on `0 → 0`.
 3. `closure_smaller_capacity` — row `[9]`: `reachable_within(1) == [0, 9]`,
    `reachable_within(2) == [0, 9, 99]`, `reachable_within(4) == [0, 9, 99, [puzzle example removed], 9999]`.
-4. `closure_smaller_capacity_growth` — row `[3] [*2]`, capacity 2:
+4. `closure_smaller_capacity_growth` — row `[puzzle example removed] [puzzle example removed]`, capacity 2:
    `reachable_within(2) == [0, 3, 6, 12, 24, 33, 48, 63, 66, 96]` (doubling `96` would need three
    digits, so `96` is a fixed point).
 5. `closure_is_closed_under_every_button` — for both rows, applying every capped button to every
