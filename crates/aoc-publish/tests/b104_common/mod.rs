@@ -177,11 +177,12 @@ pub fn ledger(p1: &str, p2: &str) -> String {
 }
 
 
-/// Part 1's page: a given, an example string and its result, and a two-digit number.
+/// Part 1's page: a given, an example string and its result, a two-digit number, an emphasised word and an ellipsis.
 pub const PAGE1: &str = "<html><body><article><h2>--- Day 5: Lantern Grid ---</h2>\n\
 <p>The grid starts with <code>light 7 at 12,-3</code> and no other light.</p>\n\
 <p>The first row reads <code>#.##..|</code> and the sum comes to <em>4361</em> in all.</p>\n\
 <p>Only <em>42</em> lanterns hang by the gate.</p>\n\
+<p>Check <em>every</em> lamp, then go on <code>...</code> until dawn.</p>\n\
 </article></body></html>\n";
 
 /// Part 2's page: a worked example's values, one with an entity.

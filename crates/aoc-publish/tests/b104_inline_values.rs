@@ -146,6 +146,19 @@ fn a_two_digit_number_is_left_while_a_value_beside_it_is_replaced() {
     );
 }
 
+#[test]
+fn an_emphasised_word_and_an_ellipsis_are_left_while_a_value_beside_them_is_replaced() {
+    // The part 1 page holds `<em>every</em>` and `<code>...</code>`: neither is a value.
+    let w = publish(
+        "words",
+        &[book("# Day 5\n\nLook at every lamp, and everything else...\nThen wait... and 4361 shows.\n")],
+    );
+    assert_eq!(
+        w.pr_raw("2026/day-05/book.md"),
+        format!("# Day 5\n\nLook at every lamp, and everything else...\nThen wait... and {M} shows.\n")
+    );
+}
+
 // ---- lines stay ----
 
 /// `text` with each value of the fixture pages replaced by the marker.
