@@ -4,12 +4,13 @@
 [codex]
 [omp]
 lsp = true
-tools = ["read", "edit", "write", "bash", "grep", "glob", "find", "eval", "task", "wait", "todo", "lsp", "ast_edit", "debug"]
+tools = ["read", "edit", "write", "bash", "grep", "glob", "eval", "task", "wait", "todo", "lsp", "ast_edit", "debug"]
 
 # The laptop test's full-featured arm (Scott, 2026-12-13): line G's settings with omp's default tools
-# but web_search and ask (B-102), and its language server on with rust-analyzer (B-101). Read
-# summaries and task-list reminders are on by default, as on line G. The server's settings are
-# line G's.
+# but web_search and ask (B-102), and its language server on with rust-analyzer (B-101). omp offers
+# find only with a native judge model, which a local llama server lacks, and refuses to start when
+# it is named, so the list leaves it out. Read summaries and task-list reminders are on by default,
+# as on line G. The server's settings are line G's.
 [server]
 kind = "llama"
 args = [
