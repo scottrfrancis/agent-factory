@@ -4,7 +4,14 @@ Open items for building and running the factory. Each id is stable and is the `i
 
 ## Open / Active
 
-_None._
+#### AI-020 · open · since 2026-12-27
+Owner: Scott.
+Push the three runs that never reached the data repo, and decide on one controller commit. The factory stopped on 2026-12-27 until further notice. Dev's scratch folders were cleared that day, so the git bundles in `~/af/archive/scratch-keepsake-2026-12-27/bundles/` on dev are the only copy of these commits. GitHub has none of them:
+- `work__day-03-part-2-i55-1796539665__data.bundle`: `feat(day-03): part 2 from rig-e`, branch `solve/day-03-part-2-rig-e-i55-r1`.
+- `work__day-06-part-2-i102-1796547355__data.bundle`: `feat(day-06): part 2 from rig-e`, branch `solve/day-06-part-2-rig-e-i102-r1`.
+- `work__day-12-part-1-i464-1797068832__data.bundle`: `feat(day-12): part 1 from rig-h`, branch `solve/day-12-part-1-rig-h-i464-r2`.
+
+Each holds the run's record row, `PLAN.md`, `TRANSCRIPT.md`, run files and crate. To restore one, fetch it into a clone of the data repo (`git fetch BUNDLE 'refs/heads/*:refs/remotes/keep/*'`) and replay the commit onto `main`. The fourth bundle, `orch__sessions__cc-opus-1__work.bundle`, holds `test: kill the mutants left by B-25, B-34, B-35 and B-44` (branch `orch/cc-opus-1`), which `main` lacks; push it as a pull request or drop it.
 
 ## Done
 
