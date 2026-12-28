@@ -6,7 +6,7 @@ Open items for building and running the factory. Each id is stable and is the `i
 
 #### AI-020 · open · since 2026-12-27
 Owner: Scott.
-Push the three runs that never reached the data repo, and decide on one controller commit. The factory stopped on 2026-12-27 until further notice. So that dev's scratch folders can be cleared, a keepsake holds these commits as git bundles in `~/af/archive/scratch-keepsake-2026-12-27/bundles/` on dev. GitHub has none of them:
+Push the three runs that never reached the data repo, and decide on one controller commit. The factory stopped on 2026-12-27 until further notice. Dev's scratch folders were cleared that day, so the git bundles in `~/af/archive/scratch-keepsake-2026-12-27/bundles/` on dev are the only copy of these commits. GitHub has none of them:
 - `work__day-03-part-2-i55-1796539665__data.bundle`: `feat(day-03): part 2 from rig-e`, branch `solve/day-03-part-2-rig-e-i55-r1`.
 - `work__day-06-part-2-i102-1796547355__data.bundle`: `feat(day-06): part 2 from rig-e`, branch `solve/day-06-part-2-rig-e-i102-r1`.
 - `work__day-12-part-1-i464-1797068832__data.bundle`: `feat(day-12): part 1 from rig-h`, branch `solve/day-12-part-1-rig-h-i464-r2`.
