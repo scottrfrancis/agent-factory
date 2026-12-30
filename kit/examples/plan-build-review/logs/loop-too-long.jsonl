@@ -1,0 +1,7 @@
+{"step": "plan", "status": "finished", "model_calls": 4, "files_written": ["PLAN.md"], "next": "build"}
+{"step": "build", "status": "finished", "model_calls": 19, "files_written": ["export.py", "test_export.py"], "next": "review"}
+{"step": "review", "status": "finished", "model_calls": 5, "files_written": ["REVIEW.md"], "next": "build"}
+{"step": "build", "status": "finished", "model_calls": 7, "files_written": ["export.py"], "next": "review"}
+{"step": "review", "status": "finished", "model_calls": 5, "files_written": ["REVIEW.md"], "next": "build"}
+{"step": "build", "status": "finished", "model_calls": 7, "files_written": ["export.py"], "next": "review"}
+{"step": "review", "status": "finished", "model_calls": 4, "files_written": ["REVIEW.md"], "next": "accept"}

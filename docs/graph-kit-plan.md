@@ -1,6 +1,6 @@
 # Graph kit plan
 
-Status: accepted by Scott, 2026-12-29. Steps 1 (B-105, the checker) and 2 (B-106, the factory runs) are built.
+Status: accepted by Scott, 2026-12-29. Steps 1 (B-105, the checker), 2 (B-106, the factory runs) and 3 (B-107, the example and README) are built.
 
 ## Purpose
 

@@ -1,0 +1,40 @@
+{
+  "name": "plan-build-review",
+  "start": "plan",
+  "steps": {
+    "plan": {
+      "next": ["build"],
+      "required": true,
+      "max_visits": 1,
+      "min_model_calls": 1,
+      "writes": ["PLAN.md"]
+    },
+    "build": {
+      "next": ["review"],
+      "required": true,
+      "max_visits": 2,
+      "min_model_calls": 1
+    },
+    "review": {
+      "next": ["build", "accept"],
+      "required": true,
+      "max_visits": 2,
+      "min_model_calls": 1,
+      "writes": ["REVIEW.md"],
+      "on_failure": ["alert"]
+    },
+    "alert": {
+      "next": ["stopped"],
+      "required": false,
+      "max_visits": 1,
+      "min_model_calls": 0
+    }
+  },
+  "ends": {
+    "accept": {"accepted": true},
+    "stopped": {"accepted": false}
+  },
+  "restarts": {
+    "build": {"assumes": ["plan"]}
+  }
+}
