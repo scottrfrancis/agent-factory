@@ -1,6 +1,6 @@
 # Graph kit plan
 
-Status: accepted by Scott, 2026-12-29. The checker (step 1, B-105) is on branch `feat/b105-graph-kit-checker`.
+Status: accepted by Scott, 2026-12-29. Steps 1 (B-105, the checker) and 2 (B-106, the factory runs) are built.
 
 ## Purpose
 
@@ -44,6 +44,7 @@ kit/
     scripts/check_run.py
   examples/plan-build-review/
   tests/
+  dev/            (stays in this repo)
   README.md
 ```
 
@@ -54,7 +55,7 @@ The script sits inside the skill because [claude.ai and Cowork don't install a p
 Each step is a small PR, tests first. The next free build number is B-105.
 
 1. **Checker.** Write a failing test for each violation above, then the script. Each rule gets a mutation check: remove the rule and its test must fail.
-2. **Factory adapter.** Convert the 108 graph-run records in `agent-factory-data` to the log format and run the checker over them. The adapter is a test tool and does not ship.
+2. **Factory adapter.** Convert the 108 graph-run records in `agent-factory-data` to the log format and run the checker over them. The adapter, `kit/dev/factory_runs.py`, is a test tool and does not ship. It flags ten runs, all true alarms: the seven missing reviews and three wall-clock stops.
 3. **Example and README.** Every command in the README runs in a test.
 4. **Skill.** Try it on a workflow with six planted faults and on a sound one, with and without the skill.
 5. **Fresh install.** Install on a machine with no factory files and follow only the README.
@@ -82,9 +83,9 @@ The records hold token counts, tool calls, status and route, but no list of file
 2. **Home.** Build in `kit/` here, then copy it to its own small repo at release, so a reader's download is free of the factory.
 3. **Name.** `graph-kit`.
 
-## Open question for step 2
+## Runs that restart partway
 
-A factory rework run starts at the builder on purpose, with the plan kept from the run before. The checker reads one log and one start step, so it reports such a run (line B, day 2 part 2) as an illegal route with a missing plan. Either the graph declares a second start and the steps it may assume, or the adapter joins the two runs' logs.
+A factory rework run starts at the builder on purpose, with the plan kept from the run before. A graph lists such a step under `restarts`, with the earlier steps it assumes were done, and the caller names it with `--from`. Without `--from` the run fails, because a run that skipped its planner by accident produces the same log. The checker takes the caller's word that the assumed steps were done.
 
 ## Release
 

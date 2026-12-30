@@ -4,6 +4,10 @@
     check_run.py check GRAPH.json RUN.jsonl      fail if the run broke a rule
     check_run.py unused GRAPH.json RUN.jsonl...  list steps and routes no run used
 
+A run that begins partway through on purpose needs "--from STEP", and the graph has
+to list that step under "restarts" with the earlier steps it assumes were done.
+The checker can't confirm that they were: the caller vouches for them.
+
 Exit status: 0 the run is clean, 1 it broke a rule, 2 the input can't be used.
 Needs Python 3.9 and nothing else. Makes no model or network calls.
 """
@@ -68,7 +72,7 @@ def load_graph(path):
     except Unusable as error:
         raise Unusable("%s: %s" % (path, error))
 
-    check_keys("the graph", graph, {"name", "start", "steps", "ends"})
+    check_keys("the graph", graph, {"name", "start", "steps", "ends"}, {"restarts"})
     steps, ends = graph["steps"], graph["ends"]
     if not isinstance(steps, dict) or not isinstance(ends, dict):
         raise Unusable("the graph's steps and ends must be objects")
@@ -105,7 +109,29 @@ def load_graph(path):
             if file in writers:
                 raise Unusable("%s and step %r both declare %s" % (where, writers[file], file))
             writers[file] = name
+
+    restarts = graph.setdefault("restarts", {})
+    if not isinstance(restarts, dict):
+        raise Unusable("the graph's restarts must be an object")
+    for name, restart in restarts.items():
+        where = "restart %r" % name
+        check_keys(where, restart, {"assumes"})
+        if not is_names(restart["assumes"]):
+            raise Unusable("%s: assumes must be a list of names" % where)
+        for step in [name] + restart["assumes"]:
+            if step not in steps:
+                raise Unusable("%s names %r, which is not a step" % (where, step))
     return graph
+
+
+def restarted(graph, step):
+    """The graph as it applies to a run that begins at STEP on purpose."""
+    if step not in graph["restarts"]:
+        raise Unusable("the graph has no restart at %r" % step)
+    assumed = graph["restarts"][step]["assumes"]
+    steps = {name: dict(rules, required=rules["required"] and name not in assumed)
+             for name, rules in graph["steps"].items()}
+    return dict(graph, start=step, steps=steps)
 
 
 # Reading the log
@@ -278,6 +304,8 @@ def main(argv=None):
     check = commands.add_parser("check", help="fail if a run broke a rule")
     check.add_argument("graph")
     check.add_argument("log")
+    check.add_argument("--from", dest="restart", metavar="STEP",
+                       help="the run began at this step on purpose")
     unused = commands.add_parser("unused", help="list steps and routes no run used")
     unused.add_argument("graph")
     unused.add_argument("logs", nargs="+")
@@ -285,6 +313,8 @@ def main(argv=None):
     try:
         graph = load_graph(args.graph)
         if args.command == "check":
+            if args.restart is not None:
+                graph = restarted(graph, args.restart)
             return run_check(graph, args.log)
         return run_unused(graph, args.logs)
     except Unusable as error:

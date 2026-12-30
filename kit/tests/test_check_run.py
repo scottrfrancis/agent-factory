@@ -62,9 +62,9 @@ class Case(unittest.TestCase):
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               universal_newlines=True)
 
-    def check(self, entries):
+    def check(self, entries, *options):
         return self.cli("check", self.write("graph.json", json.dumps(self.graph)),
-                        self.write_log(entries))
+                        self.write_log(entries), *options)
 
     def rules(self, result):
         return [line.split(":")[0] for line in result.stdout.splitlines()
@@ -146,6 +146,43 @@ class MissingSteps(Case):
         self.graph["steps"]["build"]["next"].append("accept")
         self.graph["steps"]["review"]["required"] = False
         self.assert_passes(good_log()[:1] + [entry("build", "accept")])
+
+
+class Restarts(Case):
+    def setUp(self):
+        super().setUp()
+        self.graph["restarts"] = {"build": {"assumes": ["plan"]}}
+
+    def test_declared_restart_passes_when_the_caller_names_it(self):
+        result = self.check(good_log()[1:], "--from", "build")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_same_log_fails_when_the_caller_does_not_name_it(self):
+        self.assert_violates(good_log()[1:], "illegal-route", "missing-step")
+
+    def test_restart_excuses_only_the_steps_it_assumes(self):
+        self.graph["steps"]["build"]["next"].append("accept")
+        result = self.check([entry("build", "accept")], "--from", "build")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.rules(result), ["missing-step"])
+        self.assertIn("review", result.stdout)
+
+    def test_named_restart_must_be_where_the_run_began(self):
+        result = self.check(good_log(), "--from", "build")
+        self.assertEqual(self.rules(result), ["illegal-route"], result.stderr)
+
+    def test_undeclared_restart_is_refused(self):
+        self.assert_unusable(self.check(good_log()[2:], "--from", "review"), "review")
+
+    def test_restart_declaration_is_checked(self):
+        for words, restarts in ((["restarts"], ["build"]),
+                                (["biuld"], {"biuld": {"assumes": []}}),
+                                (["paln"], {"build": {"assumes": ["paln"]}}),
+                                (["assumes"], {"build": {}}),
+                                (["assumes"], {"build": {"assumes": "plan"}})):
+            with self.subTest(words=words):
+                self.graph["restarts"] = restarts
+                self.assert_unusable(self.check(good_log()), *words)
 
 
 class WorkAndEvidence(Case):
