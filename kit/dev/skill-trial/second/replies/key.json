@@ -1,0 +1,102 @@
+{
+  "reply-01": {
+    "arm": "plain",
+    "workflow": "faulty",
+    "finish_reason": "stop"
+  },
+  "reply-02": {
+    "arm": "skill",
+    "workflow": "faulty",
+    "finish_reason": "stop"
+  },
+  "reply-03": {
+    "arm": "plain",
+    "workflow": "sound",
+    "finish_reason": "stop"
+  },
+  "reply-04": {
+    "arm": "plain",
+    "workflow": "faulty",
+    "finish_reason": "stop"
+  },
+  "reply-05": {
+    "arm": "plain",
+    "workflow": "sound",
+    "finish_reason": "stop"
+  },
+  "reply-06": {
+    "arm": "skill",
+    "workflow": "sound",
+    "finish_reason": "stop"
+  },
+  "reply-07": {
+    "arm": "plain",
+    "workflow": "sound",
+    "finish_reason": "stop"
+  },
+  "reply-08": {
+    "arm": "skill",
+    "workflow": "faulty",
+    "finish_reason": "stop"
+  },
+  "reply-09": {
+    "arm": "skill",
+    "workflow": "sound",
+    "finish_reason": "stop"
+  },
+  "reply-10": {
+    "arm": "plain",
+    "workflow": "faulty",
+    "finish_reason": "stop"
+  },
+  "reply-11": {
+    "arm": "plain",
+    "workflow": "sound",
+    "finish_reason": "stop"
+  },
+  "reply-12": {
+    "arm": "skill",
+    "workflow": "faulty",
+    "finish_reason": "stop"
+  },
+  "reply-13": {
+    "arm": "plain",
+    "workflow": "sound",
+    "finish_reason": "stop"
+  },
+  "reply-14": {
+    "arm": "skill",
+    "workflow": "sound",
+    "finish_reason": "stop"
+  },
+  "reply-15": {
+    "arm": "skill",
+    "workflow": "sound",
+    "finish_reason": "stop"
+  },
+  "reply-16": {
+    "arm": "skill",
+    "workflow": "faulty",
+    "finish_reason": "stop"
+  },
+  "reply-17": {
+    "arm": "plain",
+    "workflow": "faulty",
+    "finish_reason": "stop"
+  },
+  "reply-18": {
+    "arm": "plain",
+    "workflow": "faulty",
+    "finish_reason": "stop"
+  },
+  "reply-19": {
+    "arm": "skill",
+    "workflow": "faulty",
+    "finish_reason": "stop"
+  },
+  "reply-20": {
+    "arm": "skill",
+    "workflow": "sound",
+    "finish_reason": "stop"
+  }
+}

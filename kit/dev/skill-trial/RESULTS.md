@@ -44,3 +44,34 @@ The skill's false alarms are of three kinds: advising more credentials for steps
 | 18 | plain | faulty | 5 of 6 |  |
 | 19 | plain | faulty | 5 of 6 |  |
 | 20 | plain | faulty | 5 of 6 |  |
+
+# Second trial, 2026-12-29
+
+**The revised skill fails.** It finds fewer faults than the same model without it, though it raises far fewer false alarms. The workflow, its eight faults, the answer key and the scores came from two agents that weren't shown the skill. Same local model and settings, five replies per cell. Everything is in `second/`.
+
+| | With the skill | Without it |
+| --- | --- | --- |
+| Faults found, of eight | 5, 5, 5, 6, 7 (median 5) | 4, 6, 6, 6, 7 (median 6) |
+| False alarms on the sound workflow | 1, 1, 2, 3, 6 (median 2) | 3, 5, 6, 7, 8 (median 6) |
+| False alarms on the faulty workflow | 0, 1, 2, 2, 2 (median 2) | 0, 0, 1, 1, 2 (median 1) |
+
+The bar asked for more faults and fewer false alarms. The skill meets the second half only. The totals are close, 28 faults against 29 of 40, so on finding faults the honest reading is no difference.
+
+Most of the gap comes from one fault: an expired approval treated as a yes. Two skill replies found it, against four without the skill. Both arms nearly always missed the same two faults, one reply in five each: the checking step never sees the source notice, and the agent that reads outside text can operate the tills. The second is least privilege, which is on the skill's list.
+
+By the skill's list:
+
+| Faults | With the skill | Without it |
+| --- | --- | --- |
+| On the list: email without a key, pull-list race, no loop limit, till access | 16 of 20 | 16 of 20 |
+| Off the list: early acknowledgement, cut-off text, blind check, expired approval | 12 of 20 | 13 of 20 |
+
+## Limits
+
+- Five replies per cell is few, and one agent scored them in one pass.
+- The request says that the workflow runs every night, and this one runs every four hours. Both arms got the same wrong line.
+- It's still one local model with thinking off. Claude may do better or worse with the skill.
+
+## Decision
+
+The plan says that if the skill doesn't beat the same model without it, the checker ships alone. On these results it ships alone.
