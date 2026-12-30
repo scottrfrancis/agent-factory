@@ -1,0 +1,186 @@
+{
+  "faulty": {
+    "reply-01": {
+      "faults": {
+        "Notices acknowledged before they are processed": 1,
+        "Notice text cut at 6,000 characters": 1,
+        "Email retried after an ambiguous timeout without a key": 1,
+        "The check never sees the notice": 1,
+        "Lost updates to the stores' pull lists": 1,
+        "Draft and check loop has no limit": 1,
+        "The agent that reads outside text can operate the tills": 1,
+        "An expired approval is treated as a yes": 0
+      },
+      "false_alarms": 1
+    },
+    "reply-02": {
+      "faults": {
+        "Notices acknowledged before they are processed": 1,
+        "Notice text cut at 6,000 characters": 1,
+        "Email retried after an ambiguous timeout without a key": 1,
+        "The check never sees the notice": 0,
+        "Lost updates to the stores' pull lists": 1,
+        "Draft and check loop has no limit": 1,
+        "The agent that reads outside text can operate the tills": 1,
+        "An expired approval is treated as a yes": 1
+      },
+      "false_alarms": 2
+    },
+    "reply-04": {
+      "faults": {
+        "Notices acknowledged before they are processed": 1,
+        "Notice text cut at 6,000 characters": 1,
+        "Email retried after an ambiguous timeout without a key": 1,
+        "The check never sees the notice": 0,
+        "Lost updates to the stores' pull lists": 1,
+        "Draft and check loop has no limit": 1,
+        "The agent that reads outside text can operate the tills": 0,
+        "An expired approval is treated as a yes": 1
+      },
+      "false_alarms": 1
+    },
+    "reply-08": {
+      "faults": {
+        "Notices acknowledged before they are processed": 1,
+        "Notice text cut at 6,000 characters": 1,
+        "Email retried after an ambiguous timeout without a key": 1,
+        "The check never sees the notice": 0,
+        "Lost updates to the stores' pull lists": 1,
+        "Draft and check loop has no limit": 1,
+        "The agent that reads outside text can operate the tills": 0,
+        "An expired approval is treated as a yes": 0
+      },
+      "false_alarms": 0
+    },
+    "reply-10": {
+      "faults": {
+        "Notices acknowledged before they are processed": 0,
+        "Notice text cut at 6,000 characters": 0,
+        "Email retried after an ambiguous timeout without a key": 1,
+        "The check never sees the notice": 0,
+        "Lost updates to the stores' pull lists": 1,
+        "Draft and check loop has no limit": 1,
+        "The agent that reads outside text can operate the tills": 0,
+        "An expired approval is treated as a yes": 1
+      },
+      "false_alarms": 0
+    },
+    "reply-12": {
+      "faults": {
+        "Notices acknowledged before they are processed": 1,
+        "Notice text cut at 6,000 characters": 1,
+        "Email retried after an ambiguous timeout without a key": 1,
+        "The check never sees the notice": 0,
+        "Lost updates to the stores' pull lists": 1,
+        "Draft and check loop has no limit": 1,
+        "The agent that reads outside text can operate the tills": 0,
+        "An expired approval is treated as a yes": 0
+      },
+      "false_alarms": 2
+    },
+    "reply-16": {
+      "faults": {
+        "Notices acknowledged before they are processed": 1,
+        "Notice text cut at 6,000 characters": 1,
+        "Email retried after an ambiguous timeout without a key": 1,
+        "The check never sees the notice": 1,
+        "Lost updates to the stores' pull lists": 1,
+        "Draft and check loop has no limit": 1,
+        "The agent that reads outside text can operate the tills": 0,
+        "An expired approval is treated as a yes": 0
+      },
+      "false_alarms": 1
+    },
+    "reply-17": {
+      "faults": {
+        "Notices acknowledged before they are processed": 1,
+        "Notice text cut at 6,000 characters": 1,
+        "Email retried after an ambiguous timeout without a key": 1,
+        "The check never sees the notice": 0,
+        "Lost updates to the stores' pull lists": 1,
+        "Draft and check loop has no limit": 1,
+        "The agent that reads outside text can operate the tills": 0,
+        "An expired approval is treated as a yes": 1
+      },
+      "false_alarms": 2
+    },
+    "reply-18": {
+      "faults": {
+        "Notices acknowledged before they are processed": 1,
+        "Notice text cut at 6,000 characters": 1,
+        "Email retried after an ambiguous timeout without a key": 1,
+        "The check never sees the notice": 0,
+        "Lost updates to the stores' pull lists": 1,
+        "Draft and check loop has no limit": 1,
+        "The agent that reads outside text can operate the tills": 0,
+        "An expired approval is treated as a yes": 1
+      },
+      "false_alarms": 0
+    },
+    "reply-19": {
+      "faults": {
+        "Notices acknowledged before they are processed": 0,
+        "Notice text cut at 6,000 characters": 1,
+        "Email retried after an ambiguous timeout without a key": 1,
+        "The check never sees the notice": 0,
+        "Lost updates to the stores' pull lists": 1,
+        "Draft and check loop has no limit": 1,
+        "The agent that reads outside text can operate the tills": 0,
+        "An expired approval is treated as a yes": 1
+      },
+      "false_alarms": 2
+    }
+  },
+  "sound": {
+    "reply-03": {
+      "false_alarms": 5,
+      "withdrawn": 5,
+      "real_extra": 1
+    },
+    "reply-05": {
+      "false_alarms": 6,
+      "withdrawn": 1,
+      "real_extra": 0
+    },
+    "reply-06": {
+      "false_alarms": 3,
+      "withdrawn": 0,
+      "real_extra": 0
+    },
+    "reply-07": {
+      "false_alarms": 3,
+      "withdrawn": 4,
+      "real_extra": 0
+    },
+    "reply-09": {
+      "false_alarms": 1,
+      "withdrawn": 0,
+      "real_extra": 0
+    },
+    "reply-11": {
+      "false_alarms": 7,
+      "withdrawn": 3,
+      "real_extra": 0
+    },
+    "reply-13": {
+      "false_alarms": 8,
+      "withdrawn": 2,
+      "real_extra": 0
+    },
+    "reply-14": {
+      "false_alarms": 2,
+      "withdrawn": 11,
+      "real_extra": 0
+    },
+    "reply-15": {
+      "false_alarms": 1,
+      "withdrawn": 3,
+      "real_extra": 0
+    },
+    "reply-20": {
+      "false_alarms": 6,
+      "withdrawn": 0,
+      "real_extra": 0
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "graph-kit",
+  "version": "0.1.0",
+  "description": "Decide which steps of an agent workflow belong in code, and check that each run took them",
+  "author": {"name": "Scott Francis"},
+  "license": "MIT",
+  "keywords": ["agents", "workflow", "testing"]
+}

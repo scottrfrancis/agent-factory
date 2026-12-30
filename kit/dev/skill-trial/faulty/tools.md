@@ -1,0 +1,3 @@
+- `agent.run(name, cwd, env, **limits)` starts an agent with the prompt of that name. The agent gets the variables in `env` and none of ours. `max_usd`, `timeout_s` and `max_subagents` are enforced when given, and there are no default limits. It returns a result with `ok` and `model_calls`. It doesn't raise when the agent fails.
+- `mailer.send(to, body, key, idempotency_key=None)` returns once the mail service has accepted the message and raises otherwise. The service drops a message whose `idempotency_key` it has already accepted.
+- `ledger.overdue(days)` and the `crm` functions only read.
