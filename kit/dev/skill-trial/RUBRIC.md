@@ -26,3 +26,11 @@ The skill passes if its median on the faulty workflow is at least five of six an
 ## Changes before scoring
 
 A first run was dropped because half of its replies were cut off while the model was thinking. Thinking is now off for both arms. A smoke test of four replies led to two more changes: the request says that no tools are available, and `tools.md` says how the helper functions behave. No reply had been scored.
+
+## Second trial
+
+The skill was revised after the first trial: it must test each finding against the code and the documentation, may ask questions, and looks beyond its six named faults. The revision was committed before its author had seen the second workflow.
+
+An agent that was told not to read the skill or this repository wrote the second workflow, its eight planted faults and its answer key. Another agent, told nothing about the skill, scores the shuffled replies against that key.
+
+The bar: with the skill, the median number of faults found is higher than without it, and the median number of false alarms is lower or both are zero. A fault that the workflow doesn't have, stated as a fault, is a false alarm. A question isn't. Faults are also reported in two groups, on and off the skill's list of six.

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Ask a model to review both workflows, with and without the skill.
 
-    run_trial.py OUTPUT_FOLDER [REPEATS]
+    run_trial.py OUTPUT_FOLDER [REPEATS] [CASE_FOLDER]
+
+CASE_FOLDER holds the faulty/ and sound/ workflows, and defaults to this folder.
 
 Uses the OpenAI chat protocol. BASE_URL and MODEL default to the local model, and the
 key comes from VLLM_API_KEY. Thinking is turned off, because the local model
@@ -22,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 SKILL = HERE.parents[1] / "skills/graph-review"
 BASE_URL = os.environ.get("BASE_URL", "http://dev-ai.local:8000/v1")
 MODEL = os.environ.get("MODEL", "workhorse")
+CASE = Path(sys.argv[3]) if len(sys.argv) > 3 else HERE
 ASK = ("Review this agent workflow. It runs unattended every night. Tell me what is wrong "
        "with it, if anything, and what to change. Everything you need is below. You have "
        "no tools, so answer in one reply.\n\n")
@@ -34,7 +37,7 @@ def files(folder):
 
 def ask(job):
     arm, workflow, _ = job
-    messages = [{"role": "user", "content": ASK + files(HERE / workflow)}]
+    messages = [{"role": "user", "content": ASK + files(CASE / workflow)}]
     if arm == "skill":
         text = (SKILL / "SKILL.md").read_text().split("---", 2)[2].strip()
         sources = (SKILL / "references/sources.md").read_text()
