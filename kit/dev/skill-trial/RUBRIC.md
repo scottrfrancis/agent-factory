@@ -34,3 +34,5 @@ The skill was revised after the first trial: it must test each finding against t
 An agent that was told not to read the skill or this repository wrote the second workflow, its eight planted faults and its answer key. Another agent, told nothing about the skill, scores the shuffled replies against that key.
 
 The bar: with the skill, the median number of faults found is higher than without it, and the median number of false alarms is lower or both are zero. A fault that the workflow doesn't have, stated as a fault, is a false alarm. A question isn't. Faults are also reported in two groups, on and off the skill's list of six.
+
+The second trial's first run stopped when a reply with the skill, on the sound workflow, passed 6,000 tokens. The limit is now 12,000 for both arms, and a reply that still runs over is kept, marked and scored as it stands. No reply had been read or scored.

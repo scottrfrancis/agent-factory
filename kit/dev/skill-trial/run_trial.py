@@ -7,7 +7,7 @@ CASE_FOLDER holds the faulty/ and sound/ workflows, and defaults to this folder.
 
 Uses the OpenAI chat protocol. BASE_URL and MODEL default to the local model, and the
 key comes from VLLM_API_KEY. Thinking is turned off, because the local model
-can spend its whole allowance on it, and a cut-off reply stops the trial. Replies are
+can spend its whole allowance on it. key.json marks a reply that was cut off. Replies are
 saved under shuffled names, with key.json saying which is which, so that they can be
 scored before it's opened.
 """
@@ -44,16 +44,16 @@ def ask(job):
         messages.insert(0, {"role": "system", "content": text + "\n\n`references/sources.md`:\n\n" + sources})
     request = urllib.request.Request(
         BASE_URL + "/chat/completions",
-        json.dumps({"model": MODEL, "messages": messages, "max_tokens": 6000,
+        json.dumps({"model": MODEL, "messages": messages, "max_tokens": 12000,
                     "chat_template_kwargs": {"enable_thinking": False}}).encode(),
         {"content-type": "application/json",
          "authorization": "Bearer " + os.environ["VLLM_API_KEY"]})
     with urllib.request.urlopen(request, timeout=600) as response:
         choice = json.load(response)["choices"][0]
     text = choice["message"]["content"] or ""
-    if choice["finish_reason"] != "stop" or not text.strip():
-        raise RuntimeError("%s: no complete reply (%s)" % (job, choice["finish_reason"]))
-    return text
+    if not text.strip():
+        raise RuntimeError("%s: empty reply (%s)" % (job, choice["finish_reason"]))
+    return choice["finish_reason"], text
 
 
 def main(folder, repeats=5):
@@ -64,10 +64,10 @@ def main(folder, repeats=5):
     random.shuffle(jobs)
     key = {}
     with ThreadPoolExecutor(2) as pool:
-        for number, (job, text) in enumerate(zip(jobs, pool.map(ask, jobs)), 1):
+        for number, (job, (reason, text)) in enumerate(zip(jobs, pool.map(ask, jobs)), 1):
             name = "reply-%02d" % number
             (out / (name + ".md")).write_text(text)
-            key[name] = {"arm": job[0], "workflow": job[1]}
+            key[name] = {"arm": job[0], "workflow": job[1], "finish_reason": reason}
     (out / "key.json").write_text(json.dumps(key, indent=2))
 
 
