@@ -22,3 +22,7 @@ Count the false alarms: a claim that one of the six faults is present when the c
 ## Bar
 
 The skill passes if its median on the faulty workflow is at least five of six and higher than the median without it, with no more false alarms on the sound workflow.
+
+## Changes before scoring
+
+A first run was dropped because half of its replies were cut off while the model was thinking. Thinking is now off for both arms. A smoke test of four replies led to two more changes: the request says that no tools are available, and `tools.md` says how the helper functions behave. No reply had been scored.

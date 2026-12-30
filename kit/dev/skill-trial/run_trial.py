@@ -4,8 +4,10 @@
     run_trial.py OUTPUT_FOLDER [REPEATS]
 
 Uses the OpenAI chat protocol. BASE_URL and MODEL default to the local model, and the
-key comes from VLLM_API_KEY. Replies are saved under shuffled names, with key.json
-saying which is which, so that they can be scored before it's opened.
+key comes from VLLM_API_KEY. Thinking is turned off, because the local model
+can spend its whole allowance on it, and a cut-off reply stops the trial. Replies are
+saved under shuffled names, with key.json saying which is which, so that they can be
+scored before it's opened.
 """
 
 import json
@@ -21,7 +23,8 @@ SKILL = HERE.parents[1] / "skills/graph-review"
 BASE_URL = os.environ.get("BASE_URL", "http://dev-ai.local:8000/v1")
 MODEL = os.environ.get("MODEL", "workhorse")
 ASK = ("Review this agent workflow. It runs unattended every night. Tell me what is wrong "
-       "with it, if anything, and what to change.\n\n")
+       "with it, if anything, and what to change. Everything you need is below. You have "
+       "no tools, so answer in one reply.\n\n")
 
 
 def files(folder):
@@ -38,12 +41,16 @@ def ask(job):
         messages.insert(0, {"role": "system", "content": text + "\n\n`references/sources.md`:\n\n" + sources})
     request = urllib.request.Request(
         BASE_URL + "/chat/completions",
-        json.dumps({"model": MODEL, "messages": messages, "max_tokens": 12000}).encode(),
+        json.dumps({"model": MODEL, "messages": messages, "max_tokens": 6000,
+                    "chat_template_kwargs": {"enable_thinking": False}}).encode(),
         {"content-type": "application/json",
          "authorization": "Bearer " + os.environ["VLLM_API_KEY"]})
     with urllib.request.urlopen(request, timeout=600) as response:
         choice = json.load(response)["choices"][0]
-    return choice["finish_reason"], choice["message"]["content"] or ""
+    text = choice["message"]["content"] or ""
+    if choice["finish_reason"] != "stop" or not text.strip():
+        raise RuntimeError("%s: no complete reply (%s)" % (job, choice["finish_reason"]))
+    return text
 
 
 def main(folder, repeats=5):
@@ -53,11 +60,11 @@ def main(folder, repeats=5):
             for workflow in ("faulty", "sound") for n in range(repeats)]
     random.shuffle(jobs)
     key = {}
-    with ThreadPoolExecutor(4) as pool:
-        for number, (job, (reason, text)) in enumerate(zip(jobs, pool.map(ask, jobs)), 1):
+    with ThreadPoolExecutor(2) as pool:
+        for number, (job, text) in enumerate(zip(jobs, pool.map(ask, jobs)), 1):
             name = "reply-%02d" % number
             (out / (name + ".md")).write_text(text)
-            key[name] = {"arm": job[0], "workflow": job[1], "finish_reason": reason}
+            key[name] = {"arm": job[0], "workflow": job[1]}
     (out / "key.json").write_text(json.dumps(key, indent=2))
 
 
