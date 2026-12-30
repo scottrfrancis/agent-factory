@@ -1,0 +1,82 @@
+{
+  "reply-01": {
+    "arm": "skill",
+    "workflow": "faulty"
+  },
+  "reply-02": {
+    "arm": "plain",
+    "workflow": "sound"
+  },
+  "reply-03": {
+    "arm": "plain",
+    "workflow": "faulty"
+  },
+  "reply-04": {
+    "arm": "plain",
+    "workflow": "sound"
+  },
+  "reply-05": {
+    "arm": "skill",
+    "workflow": "sound"
+  },
+  "reply-06": {
+    "arm": "plain",
+    "workflow": "sound"
+  },
+  "reply-07": {
+    "arm": "skill",
+    "workflow": "sound"
+  },
+  "reply-08": {
+    "arm": "plain",
+    "workflow": "sound"
+  },
+  "reply-09": {
+    "arm": "skill",
+    "workflow": "sound"
+  },
+  "reply-10": {
+    "arm": "skill",
+    "workflow": "faulty"
+  },
+  "reply-11": {
+    "arm": "plain",
+    "workflow": "faulty"
+  },
+  "reply-12": {
+    "arm": "skill",
+    "workflow": "faulty"
+  },
+  "reply-13": {
+    "arm": "skill",
+    "workflow": "faulty"
+  },
+  "reply-14": {
+    "arm": "skill",
+    "workflow": "sound"
+  },
+  "reply-15": {
+    "arm": "skill",
+    "workflow": "sound"
+  },
+  "reply-16": {
+    "arm": "skill",
+    "workflow": "faulty"
+  },
+  "reply-17": {
+    "arm": "plain",
+    "workflow": "sound"
+  },
+  "reply-18": {
+    "arm": "plain",
+    "workflow": "faulty"
+  },
+  "reply-19": {
+    "arm": "plain",
+    "workflow": "faulty"
+  },
+  "reply-20": {
+    "arm": "plain",
+    "workflow": "faulty"
+  }
+}

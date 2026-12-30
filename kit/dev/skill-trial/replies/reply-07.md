@@ -1,0 +1,36 @@
+## Verdict
+
+The workflow is structurally sound for an unattended nightly job: the three model steps are declared in code with hard limits, each step’s output is checked, the mail send is idempotent, and concurrency is safe because of a single writer and one shared, non-overlapping run. The one real fault is that the **review step receives no credentials at all**, so it cannot read the invoice or customer history it is instructed to check against.
+
+## Leave to the agent / declare in code
+
+| Leave to the agent | Declare in code |
+| --- | --- |
+| How `research` uses subagents, what it reads, how it splits the work | `agent.run(**LIMITS)` caps spend, time and subagents per call |
+| How `draft` and `review` structure their prose | `step()` raises if a step is not `ok`, made zero model calls, or left an empty/missing `NOTES.md`/`DRAFT.md`/`REVIEW.md` |
+| Which path the agent takes internally | `remind()` checks `REVIEW.md` starts with "approve" before sending |
+| — | `mailer.send(..., idempotency_key=...)` makes a duplicate run a no-op at the service |
+| — | `flock` (outside Python) + `summary.json` written once by `main()` keeps two runs from overlapping or clobbering state |
+
+## Faults, worst first
+
+1. **Broken postcondition — the review step is blind.** *Evidence:* `step("review", work, "REVIEW.md", {})` passes an empty `env`, while `tools.md` says "The agent gets the variables in `env` and none of ours," and `REMINDER` has no ledger/CRM access to begin with. `prompt.md` tells it to "Check DRAFT.md against NOTES.md," but `NOTES.md` is itself the research agent’s memory, not ground truth. *What goes wrong:* the review cannot verify that the draft’s balance, due date or customer name are correct; it can only judge the prose. A draft that repeats a hallucinated amount passes, because nothing downstream reads the ledger again. *Smallest fix:* pass `READ_ONLY` into `step("review", ...)` so the reviewer can re-query `ledger`/`crm` and cross-check the draft’s figures against the source, not against another model’s notes. This is a missing postcondition: the code checks that the review step *ran* and *wrote*, but not that it actually verified anything. [Meyer, Applying Design by Contract (1992)](references/sources.md)
+
+2. **Idempotency key is not stable across retries of the same run.** *Evidence:* `idempotency_key="reminder-%s-%s" % (invoice.id, invoice.due_date)` is keyed by data, not by the run, which is good, but combined with `work = Path("work")/invoice.id` and no run-scoped work dir, a partial failure (e.g. `DRAFT.md` written, `REVIEW.md` missing) leaves a half-built `work/<id>/` that the next nightly run silently reuses because `out.unlink(missing_ok=True)` only clears the *current* step’s file, not the whole tree. *What goes wrong:* if a run dies between `draft` and `review`, the next night’s `research` and `draft` re-run into a directory that still contains the stale `REVIEW.md`-less state; because `step()` unlinks only its own target file, a leftover `NOTES.md` from a previous night can be read by `draft` before `research` finishes writing, producing a draft built on yesterday’s notes. *Smallest fix:* either scope the work dir to the run (`Path("work")/invoice.id / run_id`) or wipe the whole `work/<id>/` at the top of `remind()` before any step runs, so a retry always starts from an empty tree. [Idempotency key, IETF draft](references/sources.md)
+
+3. **Least-privilege mismatch on `research`.** *Evidence:* `READ_ONLY` exposes only `LEDGER_READ_TOKEN` and `CRM_READ_TOKEN`, which is correct, but `agent.run` is documented to enforce limits "when given" and the agent also inherits no other credentials — this part is fine. The mismatch is the reverse: `draft` and `review` get *zero* env vars, so they have no tool access at all, yet the prompts imply they should reason about invoice facts. If `draft` is meant to only *compose* from `NOTES.md`, that is fine; if it is meant to be a faithful reminder, it should at least read the invoice number from the ledger. *What goes wrong:* a model that needs to confirm an exact figure has no way to do so in `draft` or `review`, so the "polite reminder" is a paraphrase of `NOTES.md` with no independent check. *Smallest fix:* if the draft step needs any fact beyond what research wrote, grant it `READ_ONLY` too. If not, document that `NOTES.md` is the single source of truth for downstream steps, and make sure `research` is told to record every figure the draft will use. [Saltzer and Schroeder (1975)](references/sources.md)
+
+4. **Race condition on `summary.json` — low severity, but present.** *Evidence:* `main()` writes `summary.json` after the pool completes. Because `flock` prevents overlapping runs, two runs never write simultaneously, so this is *not* a live race today. It is still a dead invariant: nothing in the code enforces "one writer," the guarantee lives only in the cron wrapper. *What goes wrong:* if someone runs the script manually without `flock`, or the flock is dropped mid-run, two `main()` calls can interleave their `write_text` calls and corrupt `summary.json`. *Smallest fix:* add an `fcntl.flock` on `summary.json` (or a lock file) inside `main()` so the guarantee holds in Python, not only in the scheduler. [Netzer and Miller, "What Are Race Conditions?" (1992)](references/sources.md)
+
+## Checked and found sound
+
+- **Idempotency of the mail send.** The key `reminder-<invoice.id>-<invoice.due_date>` is derived from the invoice, not the run, so a rerun of the same invoice on the same due date hits the service’s drop-on-key behaviour. Correct.
+- **Postconditions on each model step.** `step()` raises `StepFailed` when `result.ok` is false, when `result.model_calls == 0`, or when the target file is missing or empty. A no-op or crash is caught and reported, not passed as success.
+- **Limits.** `LIMITS = {"max_usd": 0.50, "timeout_s": 600, "max_subagents": 2}` is enforced by `agent.run` per `tools.md`; `max_workers=8` bounds parallelism. No cap is left to the prompt.
+- **Least privilege on `research`.** Only read tokens are exposed; the agent cannot write to the ledger or CRM, and the `remind` path never calls them with write credentials.
+- **No dead steps in history.** `history.md` shows all three steps ran 4112 times over 90 days, matching the three declared steps in `pipeline.py`. Nothing is declared but never fired.
+- **Approval gate.** `if not review.startswith("approve"): return "rejected"` is a hard code check, not a prompt-level instruction, so a run in which the model skipped the review verdict is still blocked before `mailer.send`.
+
+## Offer the checker
+
+The steps that *must* happen on every run — three model calls with non-empty outputs, an approval gate, and an idempotent mail send — are currently enforced inside `pipeline.py`, which the agent can edit. If you want the guarantee to hold even if someone "refactors" `remind`, I can declare them in a graph file and run `scripts/check_run.py` (usage via `--help`) against each night’s log. The runner or CI has to call the checker, because a check that the agent runs is one the agent can skip.
