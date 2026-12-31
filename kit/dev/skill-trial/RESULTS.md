@@ -1,5 +1,7 @@
 # Skill trial results, 2026-12-29
 
+The skill failed its second trial, so it doesn't ship (Scott, 2026-12-30). The revised version is kept in `skill/` as it was tested. The checker it mentions is `kit/check_run.py`.
+
 Local model `workhorse` on dev-ai, thinking off, five replies per cell. One Claude session wrote the skill, the workflows and the rubric, and scored the replies before opening the key. The skill's replies have a recognizable format, so the scoring wasn't blind.
 
 | | With the skill | Without it |

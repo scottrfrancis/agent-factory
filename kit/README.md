@@ -9,14 +9,14 @@ It needs Python 3.9 or later and nothing else. It makes no model or network call
 The example is a small job, adding a CSV export, done by a planner, a builder and a reviewer. From this folder, check a good run:
 
 ```console
-$ python3 skills/graph-review/scripts/check_run.py check examples/plan-build-review/graph.json examples/plan-build-review/logs/good.jsonl
+$ python3 check_run.py check examples/plan-build-review/graph.json examples/plan-build-review/logs/good.jsonl
 ok examples/plan-build-review/logs/good.jsonl
 ```
 
 In the next run the reviewer never reached its model, and the runner marked it finished anyway:
 
 ```console
-$ python3 skills/graph-review/scripts/check_run.py check examples/plan-build-review/graph.json examples/plan-build-review/logs/reviewer-did-nothing.jsonl; echo "exit $?"
+$ python3 check_run.py check examples/plan-build-review/graph.json examples/plan-build-review/logs/reviewer-did-nothing.jsonl; echo "exit $?"
 no-work: review is marked finished with 0 model calls, and needs 1
 postcondition: review finished without writing REVIEW.md
 FAILED examples/plan-build-review/logs/reviewer-did-nothing.jsonl: 2 violations
@@ -26,7 +26,7 @@ exit 1
 In this one the builder wrote its own review:
 
 ```console
-$ python3 skills/graph-review/scripts/check_run.py check examples/plan-build-review/graph.json examples/plan-build-review/logs/builder-wrote-the-review.jsonl
+$ python3 check_run.py check examples/plan-build-review/graph.json examples/plan-build-review/logs/builder-wrote-the-review.jsonl
 postcondition: review finished without writing REVIEW.md
 wrong-writer: build wrote REVIEW.md, which belongs to review
 FAILED examples/plan-build-review/logs/builder-wrote-the-review.jsonl: 2 violations
@@ -36,9 +36,18 @@ The other files in `logs/` cover the remaining rules, and a rework run described
 
 The script exits 0 for a clean run, 1 for a run that broke a rule and 2 for a graph or log it can't use, so a runner or a CI job can stop on anything but 0.
 
+## Decide what to declare
+
+Ask of each step: would you accept a run in which the model skipped it?
+
+- If you would, leave it to the agent. How to split the work, what to read and when to backtrack usually belong here.
+- If you wouldn't, declare it. The check that accepts the result, approvals before anything that can't be undone, and the files a run must leave usually belong here.
+
+If you're still working the problem out with the agent, you don't need a graph yet. When you do, keep it small.
+
 ## Declare the graph
 
-This is the example's graph:
+This is the example's graph, in a file that the agent can't edit:
 
 ```json
 {
@@ -87,7 +96,6 @@ Each step states four things: where it may go `next`, whether an accepted run is
 
 Two more are optional. `writes` lists the files the step must write on every visit, which no other step may write. `on_failure` lists where the step may go if it fails. A failed step may always go to an end that isn't `accepted`.
 
-Keep the graph small. Declare a step if you would reject a run that skipped it, and leave the rest to the agent.
 
 ## Log the run
 
@@ -132,7 +140,7 @@ It checks that the steps happened and left their files. It doesn't read the file
 A rework run may begin at the builder and keep the earlier plan. List that step under `restarts`, with the steps it assumes were done, and name it when you check the run:
 
 ```console
-$ python3 skills/graph-review/scripts/check_run.py check examples/plan-build-review/graph.json examples/plan-build-review/logs/rework.jsonl --from build
+$ python3 check_run.py check examples/plan-build-review/graph.json examples/plan-build-review/logs/rework.jsonl --from build
 ok examples/plan-build-review/logs/rework.jsonl
 ```
 
@@ -143,7 +151,7 @@ Without `--from` the run fails, because a run that skipped its planner by accide
 Give it all your logs, and it lists the steps and routes that never fired:
 
 ```console
-$ python3 skills/graph-review/scripts/check_run.py unused examples/plan-build-review/graph.json examples/plan-build-review/logs/good.jsonl
+$ python3 check_run.py unused examples/plan-build-review/graph.json examples/plan-build-review/logs/good.jsonl
 1 run read
 step never ran: alert
 failure route never taken: review -> alert

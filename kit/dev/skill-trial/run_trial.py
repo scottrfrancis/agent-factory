@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SKILL = HERE.parents[1] / "skills/graph-review"
+SKILL = HERE / "skill"
 BASE_URL = os.environ.get("BASE_URL", "http://dev-ai.local:8000/v1")
 MODEL = os.environ.get("MODEL", "workhorse")
 CASE = Path(sys.argv[3]) if len(sys.argv) > 3 else HERE

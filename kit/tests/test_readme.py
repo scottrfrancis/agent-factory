@@ -11,7 +11,7 @@ from pathlib import Path
 KIT = Path(__file__).parents[1]
 README = KIT / "README.md"
 EXAMPLE = KIT / "examples/plan-build-review"
-CHECKER = "skills/graph-review/scripts/check_run.py"
+CHECKER = "check_run.py"
 
 
 def blocks(language):

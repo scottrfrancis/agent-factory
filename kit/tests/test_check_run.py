@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).parents[1] / "skills/graph-review/scripts/check_run.py"
+SCRIPT = Path(__file__).parents[1] / "check_run.py"
 
 GRAPH = {
     "name": "plan-build-review",
